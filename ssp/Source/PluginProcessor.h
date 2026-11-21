@@ -1,0 +1,211 @@
+// Schwarm SSP plugin: particle-network sampler. Engine in core/, this file wires it to the SSP:
+// parameters, CV/gate inputs, trigger/CV outputs, clock, MIDI, pack loading, saved state.
+#pragma once
+
+#include <atomic>
+#include <mutex>
+#include <thread>
+
+#include "schwarm/Engine.h"
+#include "schwarm/Pack.h"
+#include "ssp/BaseProcessor.h"
+
+using namespace juce;
+
+namespace ID {
+#define PARAMETER_ID(str) constexpr const char* str{ #str };
+// play
+PARAMETER_ID(attrx)
+PARAMETER_ID(attry)
+PARAMETER_ID(radius)
+PARAMETER_ID(velocity)
+// network
+PARAMETER_ID(reach)
+PARAMETER_ID(likeness)
+PARAMETER_ID(spread)
+PARAMETER_ID(rest)
+// motion
+PARAMETER_ID(pattern)
+PARAMETER_ID(motion)
+PARAMETER_ID(rate)
+PARAMETER_ID(swell)
+// sound
+PARAMETER_ID(stretch)
+PARAMETER_ID(grain)
+PARAMETER_ID(gspread)
+PARAMETER_ID(borrow)
+// tone
+PARAMETER_ID(pitch)
+PARAMETER_ID(delay)
+PARAMETER_ID(sync)
+PARAMETER_ID(level)
+// auto
+PARAMETER_ID(autoon)
+PARAMETER_ID(bars)
+PARAMETER_ID(hold)
+PARAMETER_ID(seed)
+// setup
+PARAMETER_ID(clocksrc)
+PARAMETER_ID(bpm)
+PARAMETER_ID(pan)
+PARAMETER_ID(follow)
+// buttons
+PARAMETER_ID(touch)  // touch1..touch6
+PARAMETER_ID(next)
+#undef PARAMETER_ID
+}  // namespace ID
+
+class PluginProcessor : public ssp::BaseProcessor, private juce::Timer {
+public:
+    explicit PluginProcessor();
+    explicit PluginProcessor(const AudioProcessor::BusesProperties& ioLayouts,
+                             AudioProcessorValueTreeState::ParameterLayout layout);
+    ~PluginProcessor() override;
+
+    const String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    void prepareToPlay(double newSampleRate, int estimatedSamplesPerBlock) override;
+    void processBlock(AudioSampleBuffer&, MidiBuffer&) override;
+    AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    // Inputs and outputs share one buffer (SSP API): every input of the block is read
+    // before any output is written.
+    enum {
+        I_CLOCK,
+        I_RESET,
+        I_TOUCH,
+        I_ATTR_X,
+        I_ATTR_Y,
+        I_MOTION,
+        I_STRETCH,
+        I_BORROW,
+        I_HOLD,
+        I_NEXT,
+        I_FOLLOW_L,
+        I_FOLLOW_R,
+        I_MAX
+    };
+    enum { O_MIX_L, O_MIX_R, O_HIT, O_HIT_X, O_HIT_Y, O_ENERGY, O_LEFT, O_RIGHT, O_MAX };
+    enum ClockSource { CLK_AUTO, CLK_INTERNAL, CLK_INPUT, CLK_MIDI };
+    static constexpr int kTouchPads = 6;
+
+    struct PluginParams {
+        using Parameter = juce::RangedAudioParameter;
+        explicit PluginParams(AudioProcessorValueTreeState&);
+        Parameter &attrX, &attrY, &radius, &velocity;
+        Parameter &reach, &likeness, &spread, &rest;
+        Parameter &pattern, &motion, &rate, &swell;
+        Parameter &stretch, &grain, &gspread, &borrow;
+        Parameter &pitch, &delay, &sync, &level;
+        Parameter &autoOn, &bars, &hold, &seed;
+        Parameter &clockSrc, &bpm, &pan, &follow;
+        std::array<Parameter*, kTouchPads> touch{};
+        Parameter& next;
+    } params_;
+
+    static BusesProperties getBusesProperties() {
+        BusesProperties props;
+        for (auto i = 0; i < I_MAX; i++) props.addBus(true, getInputBusName(i), AudioChannelSet::mono());
+        for (auto i = 0; i < O_MAX; i++) props.addBus(false, getOutputBusName(i), AudioChannelSet::mono());
+        return props;
+    }
+
+    // ---- for the UI (message thread) ----
+    void uiSnapshot(schwarm::Snapshot& s);  // latest particle state, copied under a short lock
+    ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
+    void touchPad(int pad);                 // soft buttons: fixed points across the field
+    void nextPhrase() { nextRequest_.store(true); }
+
+    // Packs: folders made by tools/schwarm-pack.py under packsRoot(). Loading runs on a worker thread.
+    static String packsRoot();
+    void loadPackAsync(const String& folder);  // empty = no pack
+    struct PackInfo {
+        String name = "no pack";
+        String path;
+        int fragments = 0;
+        float seconds = 0.0f;
+        String status;
+        bool loading = false;
+    };
+    PackInfo packInfo();
+
+protected:
+    AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    void midiNoteInput(unsigned note, unsigned velocity) override;
+    void onMidiClock(double ts) override;
+    void onMidiStart(double ts) override;
+    void customToXml(XmlElement* xml) override;
+    void customFromXml(XmlElement* xml) override;
+    void midiToXml(XmlElement* xml) override;
+    void midiFromXml(XmlElement* xml) override;
+
+private:
+    bool isBusesLayoutSupported(const BusesLayout&) const override { return true; }
+    static const String getInputBusName(int channelIndex);
+    static const String getOutputBusName(int channelIndex);
+    static float val(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
+
+    void applyParams(float motionCv, float stretchCv, float borrowCv, float ax, float ay, bool holdGate);
+    void applyPendingPack();
+    void loadPackJob(String folder);
+    void timerCallback() override;
+    static String midiInNameFor(const String& id);
+    static String midiInIdFor(const String& name);
+
+    schwarm::Engine engine_;
+    schwarm::Follower follower_;
+    float sampleRate_ = 48000.0f;
+
+    // per-block scratch (sized in prepareToPlay, never resized on the audio thread)
+    std::vector<float> outL_, outR_;
+    struct BlockEvent {
+        int offset;
+        enum Kind { CLOCK, RESET, TOUCH, NEXT, FOLLOW } kind;
+        float a, b, c;
+    };
+    std::vector<BlockEvent> events_;
+
+    // inputs: edge detection, internal clock
+    bool clockHigh_ = false, resetHigh_ = false, touchHigh_ = false, nextHigh_ = false;
+    double internalPhase_ = 0.0;
+    int samplesSinceMidiClock_ = 1 << 30;
+
+    // outputs
+    int hitTrig_ = 0, leftTrig_ = 0, rightTrig_ = 0, trigLength_ = 240;
+    float hitX_ = 0.0f, hitY_ = 0.0f;
+
+    // from other threads
+    std::atomic<int> midiClockTicks_{ 0 };
+    std::atomic<bool> midiStart_{ false };
+    int midiTickCount_ = 0;
+    static constexpr int kNoteFifo = 32;
+    std::array<std::atomic<uint32_t>, kNoteFifo> noteFifo_{};
+    std::atomic<uint32_t> noteWrite_{ 0 };
+    uint32_t noteRead_ = 0;
+    std::atomic<uint32_t> padMask_{ 0 };
+    std::atomic<bool> nextRequest_{ false };
+
+    // auto: seed changes and restored state, applied on the audio thread
+    uint32_t lastSeed_ = 0;
+    std::atomic<uint32_t> restoreCount_{ 0 };  // 0 = nothing pending
+    std::atomic<uint32_t> phraseIndexUi_{ 1 };
+
+    // pack hand-over: worker -> pendingPack_ -> audio (activePack_) -> retired_ -> worker frees it
+    std::atomic<schwarm::Pack*> pendingPack_{ nullptr };
+    std::atomic<schwarm::Pack*> retired_[4] = {};
+    schwarm::Pack* activePack_ = nullptr;  // audio thread only
+    std::thread loader_;
+    std::mutex infoMutex_;
+    PackInfo info_;
+
+    // snapshot for the screen
+    juce::SpinLock snapLock_;
+    schwarm::Snapshot snap_;
+    std::atomic<int> activeClock_{ CLK_INTERNAL };
+
+    // MIDI input by name (ALSA ids change when USB devices come up in another order)
+    String midiInName_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
+};

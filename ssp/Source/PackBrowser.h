@@ -1,0 +1,49 @@
+#pragma once
+
+#include <functional>
+#include <vector>
+
+#include "PluginProcessor.h"
+#include "ssp/editors/BaseEditor.h"
+
+// Pack chooser: lists the folders under PluginProcessor::packsRoot() (made by
+// tools/schwarm-pack.py), shows each pack's sources, and loads the chosen one.
+//   any encoder / up-down buttons : move through the list
+//   encoder push                  : load
+// The outer editor maps the shift buttons to Load and Back.
+class PackBrowser : public ssp::BaseEditor {
+public:
+    PackBrowser(PluginProcessor& p, std::function<void()> onDone);
+
+    void editorShown() override;
+    void drawView(Graphics& g) override;
+
+    void onEncoder(unsigned enc, float v) override;
+    void onEncoderSwitch(unsigned enc, bool v) override;
+    void onUpButton(bool v) override;
+    void onDownButton(bool v) override;
+
+    void loadSelected();
+
+private:
+    using base_type = ssp::BaseEditor;
+
+    struct Entry {
+        String name;
+        String path;          // "" = no pack
+        StringArray summary;  // lines of pack.txt, for the preview
+        bool valid = false;
+    };
+
+    void scan();
+    void move(int delta);
+
+    PluginProcessor& processor_;
+    std::function<void()> onDone_;
+    std::vector<Entry> entries_;
+    int selected_ = 0;
+    int offset_ = 0;
+    static constexpr int kRows = 9;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PackBrowser)
+};

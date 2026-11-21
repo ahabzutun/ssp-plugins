@@ -1,0 +1,492 @@
+#include "PluginProcessor.h"
+
+#include "PluginEditor.h"
+#include "ssp/EditorHost.h"
+
+using namespace schwarm;
+
+namespace {
+
+constexpr float kTrigThreshold = 0.2f;   // ~1 V on the SSP's ±5 V range
+constexpr float kTrigHysteresis = 0.1f;  // falls below 0.1 to re-arm
+constexpr int kMidiTicksPerStep = 6;     // 24 PPQN, 16th-note steps
+constexpr int kMaxBlock = 8192;
+constexpr int kMaxEvents = 512;
+const float kPadX[PluginProcessor::kTouchPads] = { 0.17f, 0.5f, 0.83f, 0.17f, 0.5f, 0.83f };
+const float kPadY[PluginProcessor::kTouchPads] = { 0.3f, 0.3f, 0.3f, 0.7f, 0.7f, 0.7f };
+
+const char* kPackTag = "SCHWARM_PACK";
+const char* kPhraseTag = "SCHWARM_PHRASE";
+const char* kMidiInTag = "MIDI_IN";           // written by ssp::BaseProcessor
+const char* kMidiInNameTag = "MIDI_IN_NAME";  // added here
+
+bool edge(float v, bool& high) {
+    if (!high && v > kTrigThreshold) {
+        high = true;
+        return true;
+    }
+    if (high && v < kTrigHysteresis) high = false;
+    return false;
+}
+
+}  // namespace
+
+PluginProcessor::PluginProcessor() : PluginProcessor(getBusesProperties(), createParameterLayout()) {
+}
+
+PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayouts,
+                                 AudioProcessorValueTreeState::ParameterLayout layout)
+    : BaseProcessor(ioLayouts, std::move(layout)), params_(vts()) {
+    outL_.assign(kMaxBlock, 0.0f);
+    outR_.assign(kMaxBlock, 0.0f);
+    events_.reserve(kMaxEvents);
+    init();
+    startTimer(2000);
+}
+
+PluginProcessor::~PluginProcessor() {
+    stopTimer();
+    if (loader_.joinable()) loader_.join();
+    // audio has stopped by now: free whatever is left in the hand-over chain
+    delete pendingPack_.exchange(nullptr);
+    for (auto& slot : retired_) delete slot.exchange(nullptr);
+    delete activePack_;
+}
+
+PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
+    : attrX(*apvt.getParameter(ID::attrx)),
+      attrY(*apvt.getParameter(ID::attry)),
+      radius(*apvt.getParameter(ID::radius)),
+      velocity(*apvt.getParameter(ID::velocity)),
+      reach(*apvt.getParameter(ID::reach)),
+      likeness(*apvt.getParameter(ID::likeness)),
+      spread(*apvt.getParameter(ID::spread)),
+      rest(*apvt.getParameter(ID::rest)),
+      pattern(*apvt.getParameter(ID::pattern)),
+      motion(*apvt.getParameter(ID::motion)),
+      rate(*apvt.getParameter(ID::rate)),
+      swell(*apvt.getParameter(ID::swell)),
+      stretch(*apvt.getParameter(ID::stretch)),
+      grain(*apvt.getParameter(ID::grain)),
+      gspread(*apvt.getParameter(ID::gspread)),
+      borrow(*apvt.getParameter(ID::borrow)),
+      pitch(*apvt.getParameter(ID::pitch)),
+      delay(*apvt.getParameter(ID::delay)),
+      sync(*apvt.getParameter(ID::sync)),
+      level(*apvt.getParameter(ID::level)),
+      autoOn(*apvt.getParameter(ID::autoon)),
+      bars(*apvt.getParameter(ID::bars)),
+      hold(*apvt.getParameter(ID::hold)),
+      seed(*apvt.getParameter(ID::seed)),
+      clockSrc(*apvt.getParameter(ID::clocksrc)),
+      bpm(*apvt.getParameter(ID::bpm)),
+      pan(*apvt.getParameter(ID::pan)),
+      follow(*apvt.getParameter(ID::follow)),
+      next(*apvt.getParameter(ID::next)) {
+    for (int i = 0; i < kTouchPads; ++i) touch[i] = apvt.getParameter(String(ID::touch) + String(i + 1));
+}
+
+AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
+    using namespace ssp;
+    AudioProcessorValueTreeState::ParameterLayout params;
+    BaseProcessor::addBaseParameters(params);
+    StringArray patterns;
+    for (int i = 0; i < kPatterns; ++i) patterns.add(patternName(i));
+
+    params.add(std::make_unique<BaseFloatParameter>(ID::attrx, "Attract X", 0.0f, 1.0f, 0.5f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::attry, "Attract Y", 0.0f, 1.0f, 0.5f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::radius, "Radius", 0.02f, 0.6f, 0.2f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::velocity, "Velocity", 0.0f, 1.0f, 0.8f));
+
+    params.add(std::make_unique<BaseIntParameter>(ID::reach, "Reach", 2, 6, 3));
+    params.add(std::make_unique<BaseFloatParameter>(ID::likeness, "Likeness", 0.0f, 1.0f, 0.3f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::spread, "Spread", 0.0f, 1.5f, 0.8f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::rest, "Rest s", 0.02f, 2.0f, 0.15f));
+
+    params.add(std::make_unique<BaseChoiceParameter>(ID::pattern, "Pattern", patterns, P_ORBIT));
+    params.add(std::make_unique<BaseFloatParameter>(ID::motion, "Motion", 0.0f, 1.0f, 0.5f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::rate, "Rate", 0.15f, 3.0f, 1.0f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::swell, "Swell", 0.0f, 1.0f, 0.3f));
+
+    params.add(std::make_unique<BaseFloatParameter>(ID::stretch, "Stretch", 0.0f, 1.0f, 0.0f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::grain, "Grain ms", 20.0f, 120.0f, 60.0f, 1.0f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::gspread, "Grain spread", 0.0f, 1.0f, 0.3f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::borrow, "Borrow", 0.0f, 1.0f, 0.3f));
+
+    params.add(std::make_unique<BaseFloatParameter>(ID::pitch, "Pitch", -24.0f, 24.0f, 0.0f, 1.0f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::delay, "Delay", 0.0f, 1.0f, 0.4f));
+    params.add(std::make_unique<BaseBoolParameter>(ID::sync, "Sync", false));
+    params.add(std::make_unique<BaseFloatParameter>(ID::level, "Level", 0.0f, 2.0f, 1.0f));
+
+    params.add(std::make_unique<BaseBoolParameter>(ID::autoon, "Auto", false));
+    params.add(std::make_unique<BaseIntParameter>(ID::bars, "Phrase bars", 1, 16, 4));
+    params.add(std::make_unique<BaseBoolParameter>(ID::hold, "Hold", false));
+    params.add(std::make_unique<BaseIntParameter>(ID::seed, "Seed", 1, 9999, 1));
+
+    params.add(std::make_unique<BaseChoiceParameter>(ID::clocksrc, "Clock",
+                                                     StringArray{ "auto", "internal", "clock in", "midi" }, 0));
+    params.add(std::make_unique<BaseFloatParameter>(ID::bpm, "Int BPM", 60.0f, 240.0f, 120.0f, 1.0f));
+    params.add(std::make_unique<BaseBoolParameter>(ID::pan, "Pan", true));
+    params.add(std::make_unique<BaseBoolParameter>(ID::follow, "Follow", false));
+
+    // momentary soft buttons; the callbacks catch presses shorter than an audio block
+    for (int i = 0; i < kTouchPads; ++i)
+        params.add(std::make_unique<BaseBoolParameter>(String(ID::touch) + String(i + 1), "Touch " + String(i + 1), false,
+                                                       [this, i](const String&, bool on) {
+                                                           if (on) touchPad(i);
+                                                       }));
+    params.add(std::make_unique<BaseBoolParameter>(ID::next, "Next", false, [this](const String&, bool on) {
+        if (on) nextPhrase();
+    }));
+    return params;
+}
+
+const String PluginProcessor::getInputBusName(int i) {
+    static const char* names[I_MAX] = { "Clock",    "Reset",   "Touch",  "Attract X", "Attract Y", "Motion",
+                                        "Stretch", "Borrow",  "Hold",   "Next",      "Follow L",  "Follow R" };
+    return i >= 0 && i < I_MAX ? String(names[i]) : "ZZIn-" + String(i);
+}
+
+const String PluginProcessor::getOutputBusName(int i) {
+    static const char* names[O_MAX] = { "Mix L", "Mix R", "Hit", "Hit X", "Hit Y", "Energy", "Left zone", "Right zone" };
+    return i >= 0 && i < O_MAX ? String(names[i]) : "ZZOut-" + String(i);
+}
+
+void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPerBlock) {
+    BaseProcessor::prepareToPlay(newSampleRate, estimatedSamplesPerBlock);
+    sampleRate_ = float(newSampleRate);
+    engine_.prepare(sampleRate_);
+    follower_.prepare(sampleRate_);
+    trigLength_ = std::max(1, int(sampleRate_ * 0.005f));
+}
+
+// ---- from other threads ----
+
+void PluginProcessor::touchPad(int pad) {
+    if (pad >= 0 && pad < kTouchPads) padMask_.fetch_or(1u << pad, std::memory_order_release);
+}
+
+void PluginProcessor::midiNoteInput(unsigned note, unsigned velocity) {
+    if (velocity == 0) return;
+    const uint32_t w = noteWrite_.load(std::memory_order_relaxed);
+    noteFifo_[w % kNoteFifo].store((note << 8) | (velocity & 0x7f), std::memory_order_relaxed);
+    noteWrite_.store(w + 1, std::memory_order_release);
+}
+
+void PluginProcessor::onMidiClock(double) {
+    midiClockTicks_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void PluginProcessor::onMidiStart(double) {
+    midiStart_.store(true, std::memory_order_relaxed);
+}
+
+// ---- packs ----
+
+String PluginProcessor::packsRoot() {
+    return "/media/BOOT/schwarm/packs";
+}
+
+PluginProcessor::PackInfo PluginProcessor::packInfo() {
+    std::lock_guard<std::mutex> l(infoMutex_);
+    return info_;
+}
+
+void PluginProcessor::loadPackAsync(const String& folder) {
+    if (loader_.joinable()) loader_.join();  // one load at a time
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        info_.loading = true;
+        info_.status = folder.isEmpty() ? String() : "loading " + File(folder).getFileName() + " ...";
+    }
+    loader_ = std::thread([this, folder] { loadPackJob(folder); });
+}
+
+void PluginProcessor::loadPackJob(String folder) {
+    std::unique_ptr<Pack> pack;
+    std::string err;
+    if (folder.isNotEmpty()) pack = loadPack(folder.toStdString(), err);
+
+    PackInfo done;
+    if (pack) {
+        done.name = String(pack->name);
+        done.path = String(pack->path);
+        done.fragments = int(pack->fragments.size());
+        done.seconds = float(pack->audio.size()) / pack->sampleRate;
+    } else if (folder.isNotEmpty()) {
+        done.path = folder;  // keep the path so a preset still points at it
+        done.name = File(folder).getFileName();
+        done.status = String(err);
+    }
+
+    // free packs the audio thread has handed back, then publish (nullptr clears the pack)
+    for (auto& slot : retired_) delete slot.exchange(nullptr, std::memory_order_acq_rel);
+    Pack* publish = pack ? pack.release() : new Pack();  // an empty pack = silence
+    delete pendingPack_.exchange(publish, std::memory_order_acq_rel);
+
+    std::lock_guard<std::mutex> l(infoMutex_);
+    info_ = done;
+}
+
+void PluginProcessor::applyPendingPack() {
+    Pack* p = pendingPack_.exchange(nullptr, std::memory_order_acq_rel);
+    if (!p) return;
+    engine_.setPack(p->fragments.empty() ? nullptr : p);  // the engine stops reading the old pack here
+    Pack* old = activePack_;
+    activePack_ = p;
+    if (!old) return;
+    for (auto& slot : retired_) {  // never free on the audio thread
+        Pack* expected = nullptr;
+        if (slot.compare_exchange_strong(expected, old, std::memory_order_acq_rel)) return;
+    }
+    // all slots full (several loads while audio stalled): leak rather than block
+}
+
+// ---- state ----
+
+void PluginProcessor::customToXml(XmlElement* xml) {
+    xml->setAttribute(kPackTag, packInfo().path);
+    xml->setAttribute(kPhraseTag, int(phraseIndexUi_.load()));
+}
+
+void PluginProcessor::customFromXml(XmlElement* xml) {
+    restoreCount_.store(uint32_t(std::max(1, xml->getIntAttribute(kPhraseTag, 1))));
+    loadPackAsync(xml->getStringAttribute(kPackTag));
+}
+
+String PluginProcessor::midiInNameFor(const String& id) {
+    for (const auto& d : MidiInput::getAvailableDevices())
+        if (d.identifier == id) return d.name;
+    return {};
+}
+
+String PluginProcessor::midiInIdFor(const String& name) {
+    for (const auto& d : MidiInput::getAvailableDevices())
+        if (d.name == name) return d.identifier;
+    return {};
+}
+
+void PluginProcessor::midiToXml(XmlElement* xml) {
+    BaseProcessor::midiToXml(xml);
+    const String name = midiInNameFor(String(getMidiInId()));
+    xml->setAttribute(kMidiInNameTag, name.isNotEmpty() ? name : midiInName_);
+}
+
+void PluginProcessor::midiFromXml(XmlElement* xml) {
+    const String id = xml->getStringAttribute(kMidiInTag);
+    midiInName_ = xml->getStringAttribute(kMidiInNameTag);
+    if (id.isNotEmpty() && midiInName_.isNotEmpty() && midiInNameFor(id) != midiInName_) {
+        const String now = midiInIdFor(midiInName_);
+        if (now.isNotEmpty()) xml->setAttribute(kMidiInTag, now);
+    }
+    BaseProcessor::midiFromXml(xml);
+}
+
+// every 2 s: if the MIDI input's id has gone (USB re-enumerated), reconnect by name
+void PluginProcessor::timerCallback() {
+    const String id(getMidiInId());
+    if (id.isEmpty()) return;
+    const String name = midiInNameFor(id);
+    if (name.isNotEmpty()) {
+        midiInName_ = name;
+        return;
+    }
+    if (midiInName_.isEmpty()) return;
+    const String now = midiInIdFor(midiInName_);
+    if (now.isNotEmpty() && now != id) setMidiInDevice(now.toStdString());
+}
+
+// ---- UI ----
+
+void PluginProcessor::uiSnapshot(Snapshot& s) {
+    const SpinLock::ScopedLockType sl(snapLock_);
+    s = snap_;
+}
+
+// ---- audio ----
+
+void PluginProcessor::applyParams(float motionCv, float stretchCv, float borrowCv, float ax, float ay, bool holdGate) {
+    auto& p = engine_.params;
+    p.attrX = ax;
+    p.attrY = ay;
+    p.radius = val(params_.radius);
+    p.velocity = val(params_.velocity);
+    p.reach = int(val(params_.reach) + 0.5f);
+    p.likeness = val(params_.likeness);
+    p.spread = val(params_.spread);
+    p.rest = val(params_.rest);
+    p.pattern = int(val(params_.pattern) + 0.5f);
+    p.motion = jlimit(0.0f, 1.0f, val(params_.motion) + motionCv);
+    p.rate = val(params_.rate);
+    p.swell = val(params_.swell);
+    p.stretch = jlimit(0.0f, 1.0f, val(params_.stretch) + stretchCv);
+    p.grainMs = val(params_.grain);
+    p.grainSpread = val(params_.gspread);
+    p.borrow = jlimit(0.0f, 1.0f, val(params_.borrow) + borrowCv);
+    p.pitch = val(params_.pitch);
+    p.delay = val(params_.delay);
+    p.sync = val(params_.sync) > 0.5f;
+    p.level = val(params_.level);
+    p.autoOn = val(params_.autoOn) > 0.5f;
+    p.phraseBars = int(val(params_.bars) + 0.5f);
+    p.hold = val(params_.hold) > 0.5f || holdGate;
+    p.pan = val(params_.pan) > 0.5f;
+}
+
+void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMessages) {
+    BaseProcessor::processBlock(buffer, midiMessages);
+    applyPendingPack();
+
+    // seed changes restart the phrase sequence; a restored preset replays its phrases
+    const uint32_t seed = uint32_t(val(params_.seed) + 0.5f);
+    const uint32_t restore = restoreCount_.exchange(0);
+    if (restore) {
+        engine_.restoreAuto(seed, restore);
+        lastSeed_ = seed;
+    } else if (seed != lastSeed_) {
+        engine_.restoreAuto(seed, 1);
+        lastSeed_ = seed;
+    }
+    if (nextRequest_.exchange(false)) engine_.nextPhrase();
+
+    const int sz = std::min(buffer.getNumSamples(), kMaxBlock);
+    events_.clear();
+    auto addEvent = [this](int offset, BlockEvent::Kind kind, float a = 0, float b = 0, float c = 0) {
+        if (int(events_.size()) < kMaxEvents) events_.push_back(BlockEvent{ offset, kind, a, b, c });
+    };
+
+    // CV, read once per block
+    auto cv = [&](int ch) { return isInputEnabled(ch) ? buffer.getSample(ch, 0) : 0.0f; };
+    const float cvX = cv(I_ATTR_X), cvY = cv(I_ATTR_Y);
+    const float ax = jlimit(0.0f, 1.0f, val(params_.attrX) + cvX * 0.5f);
+    const float ay = jlimit(0.0f, 1.0f, val(params_.attrY) + cvY * 0.5f);
+    const bool holdGate = isInputEnabled(I_HOLD) && buffer.getSample(I_HOLD, 0) > kTrigThreshold;
+    const bool follow = val(params_.follow) > 0.5f && isInputEnabled(I_FOLLOW_L);
+    const float vel = val(params_.velocity);
+
+    // MIDI start, clock, notes; soft-button pads (all at the start of the block)
+    if (midiStart_.exchange(false)) {
+        addEvent(0, BlockEvent::RESET);
+        midiTickCount_ = 0;
+    }
+    int midiSteps = 0;
+    const int ticks = midiClockTicks_.exchange(0);
+    if (ticks > 0) samplesSinceMidiClock_ = 0;
+    for (int t = 0; t < ticks; ++t)
+        if (midiTickCount_++ % kMidiTicksPerStep == 0) ++midiSteps;
+    const bool midiClockRunning = samplesSinceMidiClock_ < int(sampleRate_ * 0.5f);
+    samplesSinceMidiClock_ = std::min(samplesSinceMidiClock_ + sz, 1 << 30);
+
+    const uint32_t w = noteWrite_.load(std::memory_order_acquire);
+    if (w - noteRead_ > uint32_t(kNoteFifo)) noteRead_ = w - kNoteFifo;
+    for (; noteRead_ != w; ++noteRead_) {
+        const uint32_t v = noteFifo_[noteRead_ % kNoteFifo].load(std::memory_order_relaxed);
+        const float x = jlimit(0.0f, 1.0f, (float(v >> 8) - 36.0f) / 48.0f);  // C2..C6 across the field
+        addEvent(0, BlockEvent::TOUCH, x, ay, float(v & 0x7f) / 127.0f);
+    }
+    const uint32_t pads = padMask_.exchange(0, std::memory_order_acquire);
+    for (int i = 0; i < kTouchPads; ++i)
+        if (pads & (1u << i)) addEvent(0, BlockEvent::TOUCH, kPadX[i], kPadY[i], vel);
+
+    int clock = jlimit(0, 3, int(val(params_.clockSrc) + 0.5f));
+    if (clock == CLK_AUTO) clock = isInputEnabled(I_CLOCK) ? CLK_INPUT : midiClockRunning ? CLK_MIDI : CLK_INTERNAL;
+    activeClock_.store(clock, std::memory_order_relaxed);
+    if (clock == CLK_MIDI)
+        for (int i = 0; i < midiSteps; ++i) addEvent(0, BlockEvent::CLOCK);
+    const double stepsPerSample = val(params_.bpm) * 4.0 / 60.0 / sampleRate_;
+
+    // scan every input sample before anything is written to the shared buffer
+    for (int s = 0; s < sz; ++s) {
+        if (clock == CLK_INPUT) {
+            if (edge(buffer.getSample(I_CLOCK, s), clockHigh_)) addEvent(s, BlockEvent::CLOCK);
+        } else if (clock == CLK_INTERNAL) {
+            internalPhase_ += stepsPerSample;
+            if (internalPhase_ >= 1.0) {
+                internalPhase_ -= 1.0;
+                addEvent(s, BlockEvent::CLOCK);
+            }
+        }
+        if (isInputEnabled(I_RESET) && edge(buffer.getSample(I_RESET, s), resetHigh_)) {
+            addEvent(s, BlockEvent::RESET);
+            internalPhase_ = 1.0;
+        }
+        if (isInputEnabled(I_TOUCH)) {
+            const float v = buffer.getSample(I_TOUCH, s);
+            if (edge(v, touchHigh_)) addEvent(s, BlockEvent::TOUCH, ax, ay, jlimit(0.3f, 1.0f, v));
+        }
+        if (isInputEnabled(I_NEXT) && edge(buffer.getSample(I_NEXT, s), nextHigh_)) addEvent(s, BlockEvent::NEXT);
+        if (follow) {
+            const float l = buffer.getSample(I_FOLLOW_L, s);
+            const float r = isInputEnabled(I_FOLLOW_R) ? buffer.getSample(I_FOLLOW_R, s) : l;
+            if (follower_.process(l, r))
+                addEvent(s, BlockEvent::FOLLOW, follower_.brightness(), follower_.level(), 0.0f);
+        }
+    }
+
+    // FOLLOW steers the attractor by brightness (x) and level (y); CV still offsets it
+    float fx = ax, fy = ay;
+    if (follow) {
+        fx = jlimit(0.0f, 1.0f, follower_.brightness() + cvX * 0.5f);
+        fy = jlimit(0.0f, 1.0f, follower_.level() + cvY * 0.5f);
+    }
+    applyParams(cv(I_MOTION), cv(I_STRETCH), cv(I_BORROW), fx, fy, holdGate);
+
+    // render in segments between events (events_ is in time order)
+    const uint64_t blockStart = engine_.now();
+    int pos = 0;
+    for (const auto& e : events_) {
+        if (e.offset > pos) {
+            engine_.process(outL_.data() + pos, outR_.data() + pos, e.offset - pos);
+            pos = e.offset;
+        }
+        switch (e.kind) {
+            case BlockEvent::CLOCK: engine_.clockStep(); break;
+            case BlockEvent::RESET: engine_.reset(); break;
+            case BlockEvent::TOUCH: engine_.touch(e.a, e.b, e.c); break;
+            case BlockEvent::NEXT: engine_.nextPhrase(); break;
+            case BlockEvent::FOLLOW: engine_.touch(e.a, e.b, jlimit(0.3f, 1.0f, e.b + 0.3f)); break;
+        }
+    }
+    if (pos < sz) engine_.process(outL_.data() + pos, outR_.data() + pos, sz - pos);
+
+    // outputs
+    const float energy = engine_.energy();
+    int h = 0;
+    const int nh = engine_.hitCount();
+    for (int s = 0; s < sz; ++s) {
+        while (h < nh && int(engine_.hit(h).time - blockStart) <= s) {
+            const auto& hit = engine_.hit(h++);
+            hitTrig_ = trigLength_;
+            hitX_ = hit.x;
+            hitY_ = hit.y;
+            if (hit.x < 1.0f / 3.0f) leftTrig_ = trigLength_;
+            if (hit.x > 2.0f / 3.0f) rightTrig_ = trigLength_;
+        }
+        buffer.setSample(O_MIX_L, s, outL_[s]);
+        buffer.setSample(O_MIX_R, s, outR_[s]);
+        buffer.setSample(O_HIT, s, hitTrig_ > 0 ? 1.0f : 0.0f);
+        buffer.setSample(O_HIT_X, s, hitX_);
+        buffer.setSample(O_HIT_Y, s, hitY_);
+        buffer.setSample(O_ENERGY, s, energy);
+        buffer.setSample(O_LEFT, s, leftTrig_ > 0 ? 1.0f : 0.0f);
+        buffer.setSample(O_RIGHT, s, rightTrig_ > 0 ? 1.0f : 0.0f);
+        if (hitTrig_ > 0) --hitTrig_;
+        if (leftTrig_ > 0) --leftTrig_;
+        if (rightTrig_ > 0) --rightTrig_;
+    }
+    for (int s = sz; s < buffer.getNumSamples(); ++s)  // only if the host sent more than kMaxBlock
+        for (int o = 0; o < O_MAX; ++o) buffer.setSample(o, s, 0.0f);
+    engine_.clearHits();
+
+    phraseIndexUi_.store(engine_.phraseIndex(), std::memory_order_relaxed);
+    const SpinLock::ScopedTryLockType tl(snapLock_);  // skip a frame rather than wait for the UI
+    if (tl.isLocked()) engine_.snapshot(snap_);
+}
+
+AudioProcessorEditor* PluginProcessor::createEditor() {
+    return new ssp::EditorHost(this, new PluginEditor(*this), false);
+}
+
+AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
+    return new PluginProcessor();
+}

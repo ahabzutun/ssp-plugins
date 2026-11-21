@@ -1,0 +1,267 @@
+// Schwarm engine: fragments as particles in a 2D field that set each other off.
+// Plain C++17, no JUCE, no SSP. Fixed memory after construction; process() never
+// allocates, locks or touches files.
+//
+// Time: everything is counted in samples. Events, control (motion 120 Hz, links 30 Hz)
+// and grain spawning are handled at the start of 32-sample chunks.
+#pragma once
+
+#include <array>
+#include <cstdint>
+
+#include "kette/Engine.h"  // kette::Rng
+#include "schwarm/Pack.h"
+
+namespace schwarm {
+
+constexpr int kMaxLinks = 6;
+constexpr int kVoices = 16;      // voices that may sound at once
+constexpr int kVoiceSlots = 20;  // + room for voices fading out
+constexpr int kGrains = 4;
+constexpr int kQueue = 256;
+constexpr int kMaxHops = 12;
+constexpr float kMinStimulus = 0.05f;
+constexpr int kChunk = 32;
+constexpr int kPatterns = 8;
+constexpr int kPhraseSteps = 16;
+constexpr int kHistory = 8;
+constexpr int kCandidates = 8;
+constexpr int kMaxHitsPerSecond = 24;
+
+enum Pattern { P_REST, P_ORBIT, P_CLUSTERS, P_TIDE, P_BREATHE, P_LATTICE, P_SWIRL, P_SCATTER };
+const char* patternName(int p);
+
+enum class State { Apart, Merging, Returning };
+const char* stateName(State s);
+
+// Set by the host before each process() call.
+struct Params {
+    // network
+    int reach = 3;            // links per particle, 2..6
+    float likeness = 0.3f;    // 0..1: how much sound similarity counts in "near"
+    float spread = 0.8f;      // 0..1.5: share of a hit passed on
+    float rest = 0.15f;       // seconds a particle rests after firing
+    float delay = 0.4f;       // 0..1: scales propagation delay (20 ms .. 1 s)
+    bool sync = false;        // snap arrivals to the clock's 16th grid
+    // motion
+    int pattern = P_ORBIT;
+    float motion = 0.5f;      // 0..1: pattern pull against home
+    float rate = 1.0f;        // 0.15..3
+    float swell = 0.3f;       // 0..1
+    // sound
+    float stretch = 0.0f;     // 0..1 -> 1x..8x (times particle size)
+    float grainMs = 60.0f;    // 20..120
+    float grainSpread = 0.3f; // 0..1
+    float borrow = 0.3f;      // 0..1
+    float pitch = 0.0f;       // semitones, -24..24
+    float level = 1.0f;       // 0..2
+    bool pan = true;
+    // play
+    float attrX = 0.5f, attrY = 0.5f;  // 0..1
+    float radius = 0.2f;               // 0.02..0.6
+    float velocity = 0.8f;             // touch velocity 0..1
+    // autonomous
+    bool autoOn = false;
+    bool hold = false;
+    int phraseBars = 4;  // 1..16
+};
+
+struct Snapshot {
+    int n = 0;
+    std::array<float, kMaxFragments> x{}, y{}, size{}, act{};
+    std::array<std::array<uint8_t, kMaxLinks>, kMaxFragments> links{};
+    int nLinks = 0;
+    struct Borrow {
+        uint8_t from, to;
+        float amount;
+    };
+    std::array<Borrow, kVoices> borrows{};
+    int nBorrows = 0;
+    float attrX = 0.5f, attrY = 0.5f, radius = 0.2f;
+    float energy = 1.0f;
+    int state = 0;
+    int phraseStep = 0;
+    uint32_t phraseIndex = 0;
+    int activeVoices = 0;
+    bool autoOn = false, hold = false;
+    int pattern = 0;
+};
+
+struct HitInfo {
+    uint64_t time;  // engine sample time
+    int frag;
+    float x, y, velocity;
+};
+
+// Audio-input follower for FOLLOW: level, brightness and onsets of a stereo signal.
+class Follower {
+public:
+    void prepare(float sr);
+    bool process(float l, float r);  // true on an onset
+    float level() const { return level_; }       // 0..1
+    float brightness() const { return bright_; }  // 0..1
+
+private:
+    float aAtt_ = 0, aRel_ = 0, aSlow_ = 0, aLp_ = 0, aBr_ = 0;
+    float env_ = 0, slow_ = 0, lp_ = 0, brEnv_ = 0, level_ = 0, bright_ = 0;
+    bool armed_ = true;
+    int gap_ = 0, minGap_ = 0;
+};
+
+class Engine {
+public:
+    Engine();
+
+    Params params;
+
+    void prepare(float sampleRate);
+    // Switch pack (audio thread). nullptr = silence. The previous pack is no longer read after this.
+    void setPack(const Pack* pack);
+    const Pack* pack() const { return pack_; }
+
+    // Render n samples (overwrites L and R).
+    void process(float* L, float* R, int n);
+
+    // Play
+    void touch(float x, float y, float velocity);  // the particle nearest (x, y); always sounds
+    void touchFragment(int i, float velocity);
+    void clockStep();  // a 16th-note clock step, now
+    void reset();      // phrase back to step 1, scheduled events dropped
+
+    // Autonomous mode
+    void nextPhrase();                              // Next
+    void restoreAuto(uint32_t seed, uint32_t count);  // seed + phrases played so far
+    uint32_t autoSeed() const { return autoSeed_; }
+    uint32_t phraseIndex() const { return phraseIndex_; }
+
+    // Output
+    void snapshot(Snapshot& s) const;
+    uint64_t now() const { return now_; }
+    float energy() const { return energy_; }
+    State state() const { return state_; }
+    int activeVoices() const;
+    // Hits since the last clearHits(); at most kHitLog are kept.
+    static constexpr int kHitLog = 64;
+    int hitCount() const { return nHits_; }
+    const HitInfo& hit(int i) const { return hits_[i]; }
+    void clearHits() { nHits_ = 0; }
+    uint64_t totalHits() const { return totalHits_; }
+
+private:
+    struct Particle {
+        float x = 0.5f, y = 0.5f, vx = 0, vy = 0;
+        float size = 1.0f, act = 0.0f, charge = 0.0f;
+        uint8_t chargeHops = 0;
+        uint64_t restUntil = 0;
+        std::array<uint8_t, kMaxLinks> link{};
+        std::array<float, kMaxLinks> linkDist{};  // field distance
+        int nLinks = 0;
+        float borrowAmt = 0.0f;
+        uint8_t borrowFrom = 0;
+    };
+    struct Event {
+        uint64_t time = 0;
+        float strength = 0;
+        uint8_t frag = 0, hops = 0;
+        bool used = false;
+    };
+    struct Grain {
+        bool on = false;
+        int frag = 0;
+        double pos = 0;
+        float inc = 1;
+        int len = 1, age = 0;
+    };
+    struct Voice {
+        bool on = false, fading = false, granular = false, reverse = false, plainOn = true;
+        int frag = 0;
+        float vel = 0, gL = 0.7071f, gR = 0.7071f, rate = 1;
+        double plainPos = 0, cursor = 0;
+        float plainFade = 1, stretchSm = 1, stretchFactor = 1, share = 0;
+        int age = 0, grainTimer = 0, borrowFrag = -1;
+        float fade = 1, fadeStep = 0;
+        std::array<Grain, kGrains> grains{};
+    };
+    struct Phrase {
+        struct Step {
+            bool on = false;
+            float x = 0.5f, y = 0.5f, vel = 0.8f;
+        };
+        std::array<Step, kPhraseSteps> steps{};
+        bool reverse = false;
+        int pitchSet = 0;
+        float stretchScale = 1.0f;
+        std::array<float, 7> desc{};
+    };
+
+    // chunk / control
+    void chunkStart();
+    void controlTick();
+    void updateLinks();
+    void updateAuto(float dt);
+    void stepMotion(float dt);
+    // network
+    void stimulate(int i, float s, int hops);
+    void fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse);
+    void schedule(int i, float s, int hops, uint64_t at);
+    // voices
+    void startVoice(int frag, float vel, float pitchOffset, bool reverse);
+    void startFade(Voice& v, float seconds);
+    float renderVoice(Voice& v);
+    float read(int frag, double pos, bool reverse) const;
+    void spawnGrain(Voice& v);
+    // autonomous
+    Phrase makePhrase();
+    void advancePhrase();
+    static float descDistance(const std::array<float, 7>& a, const std::array<float, 7>& b);
+    void playStep();
+    int nearest(float x, float y) const;
+
+    float sr_ = 48000.0f;
+    const Pack* pack_ = nullptr;
+    int n_ = 0;
+    std::array<Particle, kMaxFragments> p_{};
+    std::array<std::array<float, kMaxFragments>, kMaxFragments> featDist_{};
+    std::array<Event, kQueue> queue_{};
+    std::array<Voice, kVoiceSlots> voices_{};
+    kette::Rng rng_;
+
+    uint64_t now_ = 0;
+    int chunkLeft_ = 0;
+    double ctlAcc_ = 0;
+    int ctlCount_ = 0;
+    float tokens_ = float(kMaxHitsPerSecond);
+
+    // motion
+    double motionTime_ = 0;
+    int patFrom_ = P_ORBIT, patTo_ = P_ORBIT;
+    float blend_ = 1.0f;
+
+    // clock
+    uint64_t lastStep_ = 0;
+    uint64_t stepPeriod_ = 0;
+    bool haveStep_ = false;
+
+    // autonomous
+    kette::Rng autoRng_;
+    uint32_t autoSeed_ = 1;
+    uint32_t phraseIndex_ = 0;
+    Phrase phrase_{};
+    std::array<std::array<float, 7>, kHistory> history_{};
+    int nHistory_ = 0, historyPos_ = 0;
+    int stepInPhrase_ = 0;
+    bool wantNext_ = false;
+    float energy_ = 1.0f;
+    State state_ = State::Apart;
+    float stateTime_ = 0;
+    float hitShort_ = 0, hitLong_ = 0;
+    uint64_t lastTotalHits_ = 0;
+    float mScale_ = 1, sScale_ = 1, bScale_ = 1, tScale_ = 1, spScale_ = 1, pull_ = 0;
+
+    // hits
+    std::array<HitInfo, kHitLog> hits_{};
+    int nHits_ = 0;
+    uint64_t totalHits_ = 0;
+};
+
+}  // namespace schwarm

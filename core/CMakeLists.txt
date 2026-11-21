@@ -1,0 +1,12 @@
+# schwarm_core: the engine as a static library, used by the desktop tools and the SSP plugin.
+# Needs kette_core (seeded dice, WAV reader); the parent adds it first.
+add_library(schwarm_core STATIC
+        src/Engine.cpp
+        src/Pack.cpp)
+target_include_directories(schwarm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_features(schwarm_core PUBLIC cxx_std_17)
+target_link_libraries(schwarm_core PUBLIC kette_core)
+set_target_properties(schwarm_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if (NOT MSVC)
+    target_compile_options(schwarm_core PRIVATE -Wall -Wextra)
+endif ()

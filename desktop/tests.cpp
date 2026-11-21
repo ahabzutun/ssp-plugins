@@ -1,0 +1,304 @@
+// Engine tests on a synthetic pack. No framework: each test prints ok / FAIL.
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "schwarm/Engine.h"
+#include "schwarm/Pack.h"
+
+using namespace schwarm;
+
+namespace {
+
+int failures = 0;
+#define CHECK(cond)                                                       \
+    do {                                                                  \
+        if (!(cond)) {                                                    \
+            std::printf("  FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                   \
+            return;                                                       \
+        }                                                                 \
+    } while (0)
+
+constexpr float kSr = 48000.0f;
+
+// n fragments of decaying tones and noise, homes on a loose grid.
+Pack makePack(int n = 24) {
+    Pack p;
+    p.sampleRate = kSr;
+    uint32_t noise = 1234;
+    for (int i = 0; i < n; ++i) {
+        Fragment f;
+        f.start = uint32_t(p.audio.size());
+        f.length = uint32_t(kSr * (0.1f + 0.05f * float(i % 6)));
+        f.source = i % 2;
+        const float hz = 80.0f * float(1 + i % 7);
+        for (uint32_t k = 0; k < f.length; ++k) {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            const float t = float(k) / kSr;
+            const float tone = std::sin(6.2831853f * hz * t);
+            const float nz = float(noise >> 8) / 8388608.0f - 1.0f;
+            p.audio.push_back((i % 3 ? tone : nz) * std::exp(-t * 12.0f) * 0.8f);
+        }
+        f.feat = { 0.5f, float(i % 5) / 4.0f, float(i % 3 == 0), float(i % 6) / 5.0f, 0.0f };
+        f.homeX = 0.1f + 0.8f * float(i % 6) / 5.0f;
+        f.homeY = 0.1f + 0.8f * float(i / 6) / 4.0f;
+        p.fragments.push_back(f);
+    }
+    return p;
+}
+
+struct Run {
+    std::vector<float> l, r;
+    uint64_t hits = 0;
+};
+
+// Renders `seconds`, touching the attractor every `touchEvery` seconds and clocking 16ths at 120 BPM.
+Run render(Engine& e, float seconds, float touchEvery = 0.5f) {
+    Run out;
+    const int block = 64;
+    const int total = int(seconds * kSr);
+    const int stepLen = int(kSr * 60.0f / 120.0f / 4.0f);
+    const int touchLen = touchEvery > 0 ? int(kSr * touchEvery) : 0;
+    std::vector<float> L(block), R(block);
+    for (int s = 0; s < total; s += block) {
+        if (s % stepLen < block) e.clockStep();
+        if (touchLen && s % touchLen < block) e.touch(e.params.attrX, e.params.attrY, 0.9f);
+        e.process(L.data(), R.data(), block);
+        out.l.insert(out.l.end(), L.begin(), L.end());
+        out.r.insert(out.r.end(), R.begin(), R.end());
+        e.clearHits();
+    }
+    out.hits = e.totalHits();
+    return out;
+}
+
+float peak(const Run& r) {
+    float p = 0.0f;
+    for (size_t i = 0; i < r.l.size(); ++i) p = std::max(p, std::max(std::fabs(r.l[i]), std::fabs(r.r[i])));
+    return p;
+}
+
+bool finite(const Run& r) {
+    for (size_t i = 0; i < r.l.size(); ++i)
+        if (!std::isfinite(r.l[i]) || !std::isfinite(r.r[i])) return false;
+    return true;
+}
+
+void parsesFragmentsAndSkipsBadLines() {
+    std::vector<Fragment> f;
+    std::string err;
+    const std::string text =
+        "# comment\n"
+        "0 1000 0 0.5 0.5 0.5 0.5 0 0.2 0.3\n"
+        "900 1000 0 0.5 0.5 0.5 0.5 0 0.2 0.3\n"   // runs past the audio: skipped
+        "1000 10 0 0.5 0.5 0.5 0.5 0 0.2 0.3\n"    // too short: skipped
+        "1000 800 1 2 -1 0.5 0.5 0 1.5 0.3\n";     // out-of-range values: clamped
+    CHECK(parseFragments(text, 1800, f, err));
+    CHECK(f.size() == 2);
+    CHECK(f[1].feat[0] == 1.0f && f[1].feat[1] == 0.0f && f[1].homeX == 1.0f);
+    CHECK(!parseFragments("nothing here\n", 1800, f, err));
+}
+
+void silentWithoutPack() {
+    Engine e;
+    e.prepare(kSr);
+    e.touch(0.5f, 0.5f, 1.0f);
+    auto r = render(e, 0.5f);
+    CHECK(peak(r) == 0.0f);
+}
+
+void touchMakesSoundAndChains() {
+    Pack p = makePack();
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    e.params.spread = 1.0f;
+    auto r = render(e, 4.0f);
+    CHECK(finite(r));
+    CHECK(peak(r) > 0.05f);
+    CHECK(r.hits > 8 * 2);  // 8 touches plus chain hits
+}
+
+void sameSeedSameOutput() {
+    Pack p = makePack();
+    Engine a, b;
+    for (Engine* e : { &a, &b }) {
+        e->prepare(kSr);
+        e->setPack(&p);
+        e->params.stretch = 0.6f;
+        e->params.borrow = 0.8f;
+        e->params.autoOn = true;
+    }
+    auto ra = render(a, 6.0f), rb = render(b, 6.0f);
+    CHECK(ra.l == rb.l && ra.r == rb.r);
+}
+
+void denseSettingsStayBounded() {
+    Pack p = makePack(64);
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    e.params.spread = 1.5f;
+    e.params.rest = 0.02f;
+    e.params.delay = 0.0f;
+    e.params.reach = 6;
+    e.params.stretch = 1.0f;
+    e.params.swell = 1.0f;
+    e.params.borrow = 1.0f;
+    e.params.level = 2.0f;
+    uint64_t lastHits = 0;
+    for (int sec = 0; sec < 20; ++sec) {
+        auto r = render(e, 1.0f, 0.05f);
+        CHECK(finite(r));
+        CHECK(peak(r) <= 1.0f);
+        CHECK(e.activeVoices() <= kVoices);
+        // 20 touches a second plus at most kMaxHitsPerSecond chain hits; the first second may also
+        // spend the full starting allowance
+        CHECK(r.hits - lastHits <= uint64_t(20 + kMaxHitsPerSecond * (sec == 0 ? 2 : 1) + 2));
+        lastHits = r.hits;
+    }
+}
+
+void chainsDieOutWithoutInput() {
+    Pack p = makePack();
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    e.params.spread = 1.0f;
+    e.touch(0.5f, 0.5f, 1.0f);
+    render(e, 6.0f, 0.0f);
+    auto quiet = render(e, 1.0f, 0.0f);
+    CHECK(peak(quiet) < 1e-6f);
+    CHECK(e.activeVoices() == 0);
+}
+
+void stretchMakesItLonger() {
+    auto length = [](float stretch) {
+        Pack p = makePack(6);
+        Engine e;
+        e.prepare(kSr);
+        e.setPack(&p);
+        e.params.spread = 0.0f;
+        e.params.swell = 1.0f;
+        e.params.stretch = stretch;
+        e.touchFragment(1, 1.0f);
+        Run r = render(e, 4.0f, 0.0f);
+        size_t last = 0;
+        for (size_t i = 0; i < r.l.size(); ++i)
+            if (std::fabs(r.l[i]) + std::fabs(r.r[i]) > 1e-4f) last = i;
+        return float(last) / kSr;
+    };
+    const float plain = length(0.0f), stretched = length(1.0f);
+    CHECK(plain > 0.05f);
+    CHECK(stretched > plain * 2.0f);
+}
+
+void motionMovesParticlesWithinField() {
+    Pack p = makePack();
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    Snapshot before, after;
+    e.snapshot(before);
+    e.params.pattern = P_SWIRL;
+    e.params.motion = 1.0f;
+    e.params.rate = 3.0f;
+    render(e, 5.0f, 0.0f);
+    e.snapshot(after);
+    float moved = 0.0f;
+    for (int i = 0; i < after.n; ++i) {
+        CHECK(after.x[i] >= 0.0f && after.x[i] <= 1.0f && after.y[i] >= 0.0f && after.y[i] <= 1.0f);
+        moved += std::fabs(after.x[i] - before.x[i]) + std::fabs(after.y[i] - before.y[i]);
+    }
+    CHECK(moved > 0.5f);
+}
+
+void restoreAutoReplaysPhrases() {
+    Engine a, b;
+    a.restoreAuto(77, 1);
+    for (int i = 0; i < 9; ++i) {
+        a.nextPhrase();
+        a.params.autoOn = false;  // no pack: just advance via restore below
+    }
+    b.restoreAuto(77, 10);
+    Engine c;
+    c.restoreAuto(77, 10);
+    CHECK(b.phraseIndex() == 10);
+    // same seed + count -> same phrase: compare by playing both on the same pack
+    Pack p = makePack();
+    for (Engine* e : { &b, &c }) {
+        e->prepare(kSr);
+        e->setPack(&p);
+        e->params.autoOn = true;
+        e->params.hold = true;
+    }
+    auto rb = render(b, 3.0f, 0.0f), rc = render(c, 3.0f, 0.0f);
+    CHECK(rb.l == rc.l);
+    CHECK(peak(rb) > 0.01f);  // the phrase plays by itself
+}
+
+void autonomousStatesCycle() {
+    Pack p = makePack(48);
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    e.params.autoOn = true;
+    e.params.spread = 1.2f;
+    e.params.stretch = 0.8f;
+    e.params.borrow = 0.6f;
+    bool merged = false, returned = false, apartAgain = false;
+    for (int sec = 0; sec < 180 && !apartAgain; ++sec) {
+        render(e, 1.0f, 0.0f);
+        if (e.state() == State::Merging) merged = true;
+        if (merged && e.state() == State::Returning) returned = true;
+        if (returned && e.state() == State::Apart) apartAgain = true;
+    }
+    CHECK(merged);
+    CHECK(returned);
+    CHECK(apartAgain);
+}
+
+void followerFindsOnsets() {
+    Follower f;
+    f.prepare(kSr);
+    int onsets = 0;
+    for (int beat = 0; beat < 8; ++beat)
+        for (int s = 0; s < int(kSr * 0.25f); ++s) {
+            const float t = float(s) / kSr;
+            const float x = std::sin(6.2831853f * 220.0f * t) * std::exp(-t * 30.0f) * 0.8f;
+            onsets += f.process(x, x);
+        }
+    CHECK(onsets == 8);
+}
+
+}  // namespace
+
+int main() {
+    struct {
+        const char* name;
+        void (*fn)();
+    } tests[] = {
+        { "parses fragments, skips bad lines", parsesFragmentsAndSkipsBadLines },
+        { "silent without a pack", silentWithoutPack },
+        { "a touch sounds and starts chains", touchMakesSoundAndChains },
+        { "same seed, same output", sameSeedSameOutput },
+        { "dense settings stay bounded", denseSettingsStayBounded },
+        { "chains die out without input", chainsDieOutWithoutInput },
+        { "stretch makes fragments longer", stretchMakesItLonger },
+        { "motion moves particles, inside the field", motionMovesParticlesWithinField },
+        { "restoring auto replays the same phrase", restoreAutoReplaysPhrases },
+        { "autonomous states cycle", autonomousStatesCycle },
+        { "follower finds onsets", followerFindsOnsets },
+    };
+    for (auto& t : tests) {
+        const int before = failures;
+        t.fn();
+        std::printf("%s %s\n", failures == before ? "ok  " : "FAIL", t.name);
+    }
+    std::printf("%s\n", failures ? "SOME TESTS FAILED" : "all tests passed");
+    return failures ? 1 : 0;
+}

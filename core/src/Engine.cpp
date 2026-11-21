@@ -1,0 +1,809 @@
+#include "schwarm/Engine.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace schwarm {
+
+namespace {
+
+constexpr float kTwoPi = 6.28318530718f;
+constexpr float kHeadroom = 0.5f;
+
+float clampf(float v, float lo, float hi) {
+    return std::min(hi, std::max(lo, v));
+}
+
+float softLimit(float x) {
+    const float a = std::fabs(x);
+    if (a <= 0.8f) return x;
+    return std::copysign(0.8f + 0.2f * std::tanh((a - 0.8f) / 0.2f), x);
+}
+
+float smoothstep(float t) {
+    t = clampf(t, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+void rotate(float cx, float cy, float a, float& x, float& y) {
+    const float dx = x - cx, dy = y - cy, c = std::cos(a), s = std::sin(a);
+    x = cx + dx * c - dy * s;
+    y = cy + dx * s + dy * c;
+}
+
+// Where pattern `pat` wants particle i (home hx, hy) at motion time t. All bounded to the field.
+void patternPos(int pat, int i, float hx, float hy, float t, float& x, float& y) {
+    x = hx;
+    y = hy;
+    switch (pat) {
+        case P_ORBIT: rotate(0.5f, 0.5f, t * 0.25f, x, y); break;
+        case P_CLUSTERS: {
+            const int g = i % 4;
+            const float a = float(g) * kTwoPi / 4.0f + t * 0.1f;
+            const float cx = 0.5f + 0.25f * std::cos(a), cy = 0.5f + 0.25f * std::sin(a);
+            x = cx + (hx - 0.5f) * 0.3f;
+            y = cy + (hy - 0.5f) * 0.3f;
+            break;
+        }
+        case P_TIDE:
+            x = hx + 0.12f * std::sin(kTwoPi * (0.15f * t + hy));
+            y = hy + 0.08f * std::sin(kTwoPi * (0.10f * t + 2.0f * hx));
+            break;
+        case P_BREATHE: {
+            const float k = 0.55f + 0.45f * std::sin(0.4f * t);
+            x = 0.5f + (hx - 0.5f) * k;
+            y = 0.5f + (hy - 0.5f) * k;
+            break;
+        }
+        case P_LATTICE:
+            x = (float(i % 8) + 0.5f) / 8.0f;
+            y = (float((i / 8) % 8) + 0.5f) / 8.0f;
+            break;
+        case P_SWIRL: {
+            const bool left = hx < 0.5f;
+            rotate(left ? 0.28f : 0.72f, 0.5f, (left ? 1.0f : -1.0f) * t * 0.35f, x, y);
+            break;
+        }
+        case P_SCATTER: {
+            float dx = hx - 0.5f, dy = hy - 0.5f;
+            float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1e-3f) {
+                const float a = float(i) * 2.39996f;  // golden angle
+                dx = std::cos(a);
+                dy = std::sin(a);
+                len = 1.0f;
+            }
+            x = 0.5f + dx / len * 0.45f;
+            y = 0.5f + dy / len * 0.45f;
+            break;
+        }
+        default: break;  // P_REST: home
+    }
+    x = clampf(x, 0.03f, 0.97f);
+    y = clampf(y, 0.03f, 0.97f);
+}
+
+}  // namespace
+
+const char* patternName(int p) {
+    static const char* names[kPatterns] = { "rest", "orbit", "clusters", "tide", "breathe", "lattice", "swirl", "scatter" };
+    return p >= 0 && p < kPatterns ? names[p] : "?";
+}
+
+const char* stateName(State s) {
+    switch (s) {
+        case State::Merging: return "merging";
+        case State::Returning: return "returning";
+        default: return "apart";
+    }
+}
+
+// ---------------------------------------------------------------- follower
+
+void Follower::prepare(float sr) {
+    aAtt_ = 1.0f - std::exp(-1.0f / (0.005f * sr));
+    aRel_ = 1.0f - std::exp(-1.0f / (0.100f * sr));
+    aSlow_ = 1.0f - std::exp(-1.0f / (0.400f * sr));
+    aLp_ = 1.0f - std::exp(-kTwoPi * 2000.0f / sr);
+    aBr_ = 1.0f - std::exp(-1.0f / (0.050f * sr));
+    minGap_ = int(0.06f * sr);
+}
+
+bool Follower::process(float l, float r) {
+    const float x = 0.5f * (l + r), a = std::fabs(x);
+    env_ += (a - env_) * (a > env_ ? aAtt_ : aRel_);
+    slow_ += (env_ - slow_) * aSlow_;
+    lp_ += (x - lp_) * aLp_;
+    brEnv_ += (std::fabs(x - lp_) - brEnv_) * aBr_;
+    level_ = std::min(1.0f, env_ * 2.0f);
+    bright_ = clampf(brEnv_ / (env_ + 1e-4f) * 1.5f, 0.0f, 1.0f);
+    if (gap_ > 0) --gap_;
+    bool onset = false;
+    if (armed_ && gap_ == 0 && env_ > slow_ * 1.6f + 0.02f) {
+        onset = true;
+        armed_ = false;
+        gap_ = minGap_;
+    }
+    if (!armed_ && env_ < slow_ * 1.2f) armed_ = true;
+    return onset;
+}
+
+// ---------------------------------------------------------------- setup
+
+Engine::Engine() {
+    rng_.seed(0x5C4A12u);
+    restoreAuto(1, 1);
+}
+
+void Engine::prepare(float sampleRate) {
+    sr_ = sampleRate > 1000.0f ? sampleRate : 48000.0f;
+}
+
+void Engine::setPack(const Pack* pack) {
+    pack_ = pack;
+    n_ = pack ? std::min(int(pack->fragments.size()), kMaxFragments) : 0;
+    for (auto& v : voices_) v.on = false;
+    for (auto& e : queue_) e.used = false;
+    for (int i = 0; i < n_; ++i) {
+        const auto& f = pack->fragments[i];
+        Particle& P = p_[i];
+        P = Particle{};
+        P.x = f.homeX;
+        P.y = f.homeY;
+    }
+    for (int i = 0; i < n_; ++i)
+        for (int j = 0; j < n_; ++j) {
+            float s = 0.0f;
+            for (int k = 0; k < kFeatures; ++k) {
+                const float d = pack->fragments[i].feat[k] - pack->fragments[j].feat[k];
+                s += d * d;
+            }
+            featDist_[i][j] = std::sqrt(s / float(kFeatures));
+        }
+    updateLinks();
+}
+
+void Engine::reset() {
+    for (auto& e : queue_) e.used = false;
+    for (int i = 0; i < n_; ++i) p_[i].charge = 0.0f;
+    stepInPhrase_ = 0;
+}
+
+// ---------------------------------------------------------------- render
+
+void Engine::process(float* L, float* R, int n) {
+    const float level = clampf(params.level, 0.0f, 2.0f) * kHeadroom;
+    for (int s = 0; s < n; ++s) {
+        if (chunkLeft_ == 0) {
+            chunkStart();
+            chunkLeft_ = kChunk;
+        }
+        float l = 0.0f, r = 0.0f;
+        for (auto& v : voices_) {
+            if (!v.on) continue;
+            const float o = renderVoice(v);
+            l += o * v.gL;
+            r += o * v.gR;
+        }
+        L[s] = softLimit(l * level);
+        R[s] = softLimit(r * level);
+        ++now_;
+        --chunkLeft_;
+    }
+}
+
+void Engine::chunkStart() {
+    ctlAcc_ += kChunk;
+    const double ctlPeriod = sr_ / 120.0;
+    while (ctlAcc_ >= ctlPeriod) {
+        ctlAcc_ -= ctlPeriod;
+        controlTick();
+    }
+
+    for (auto& e : queue_) {
+        if (!e.used || e.time > now_) continue;
+        e.used = false;
+        stimulate(e.frag, e.strength, e.hops);
+    }
+
+    // per voice: smoothed stretch and the share of grains borrowed from the nearest neighbour
+    const float stretch = clampf(params.stretch, 0.0f, 1.0f) * tScale_ * (params.autoOn ? phrase_.stretchScale : 1.0f);
+    const float borrow = clampf(params.borrow, 0.0f, 1.0f) * bScale_;
+    const float coef = 1.0f - std::exp(-float(kChunk) / (0.05f * sr_));
+    for (auto& v : voices_) {
+        if (!v.on || v.frag >= n_) continue;
+        const Particle& P = p_[v.frag];
+        const float sizeK = clampf(0.2f + 0.8f * (P.size - 1.0f) / 1.25f, 0.0f, 1.0f);
+        const float target = 1.0f + 7.0f * stretch * sizeK;
+        v.stretchSm += (target - v.stretchSm) * coef;
+        v.share = 0.0f;
+        v.borrowFrag = -1;
+        if (P.nLinks > 0 && borrow > 0.0f) {
+            const float d = P.linkDist[0];
+            const float thresh = 0.05f + 0.07f * (P.size - 1.0f);
+            v.share = borrow * 0.85f * clampf(1.0f - d / thresh, 0.0f, 1.0f);
+            v.borrowFrag = P.link[0];
+        }
+    }
+}
+
+float Engine::read(int frag, double pos, bool reverse) const {
+    const Fragment& f = pack_->fragments[frag];
+    const double len = double(f.length);
+    if (pos < 0.0 || pos >= len - 1.0) return 0.0f;
+    double a = reverse ? (len - 1.0 - pos) : pos;
+    size_t i = size_t(a);
+    if (i + 1 >= f.length) i = f.length - 2;
+    const float frac = float(a - double(i));
+    const float* d = pack_->audio.data() + f.start;
+    return d[i] + (d[i + 1] - d[i]) * frac;
+}
+
+void Engine::spawnGrain(Voice& v) {
+    Grain* g = nullptr;
+    for (auto& c : v.grains)
+        if (!c.on) {
+            g = &c;
+            break;
+        }
+    int len = std::max(64, int(clampf(params.grainMs, 20.0f, 120.0f) * 0.001f * sr_));
+    v.grainTimer = std::max(1, len / 3);
+    if (!g) return;
+
+    const double ownLen = double(pack_->fragments[v.frag].length);
+    double start = v.cursor + double((rng_.uniform() - 0.5f) * clampf(params.grainSpread, 0.0f, 1.0f) * float(len) * v.rate * 2.0f);
+    int frag = v.frag;
+    if (v.borrowFrag >= 0 && v.borrowFrag < n_ && rng_.uniform() < v.share) {
+        frag = v.borrowFrag;
+        start = start / ownLen * double(pack_->fragments[frag].length);
+        Particle& P = p_[v.frag];
+        P.borrowAmt = std::max(P.borrowAmt, v.share);
+        P.borrowFrom = uint8_t(frag);
+    }
+    const double fl = double(pack_->fragments[frag].length);
+    const double span = double(len) * v.rate;
+    if (span >= fl - 2.0) {  // fragment shorter than a grain: use all of it
+        start = 0.0;
+        len = int((fl - 2.0) / v.rate);
+        if (len < 16) return;
+    } else {
+        start = std::min(std::max(start, 0.0), fl - 2.0 - span);
+    }
+    g->on = true;
+    g->frag = frag;
+    g->pos = start;
+    g->inc = v.rate;
+    g->len = len;
+    g->age = 0;
+}
+
+float Engine::renderVoice(Voice& v) {
+    const Fragment& f = pack_->fragments[v.frag];
+    const double len = double(f.length);
+    float out = 0.0f;
+
+    if (v.plainOn) {
+        float s = read(v.frag, v.plainPos, v.reverse);
+        if (v.granular) {
+            s *= v.plainFade;
+            v.plainFade -= 1.0f / (0.01f * sr_);
+            if (v.plainFade <= 0.0f) v.plainOn = false;
+        }
+        out += s;
+        v.plainPos += v.rate;
+        if (v.plainPos >= len - 1.0) v.plainOn = false;
+    }
+
+    // after the untouched attack, a stretched voice turns into overlapping grains
+    if (!v.granular && v.plainOn && v.age >= int(0.02f * sr_) && v.stretchSm > 1.05f) {
+        v.granular = true;
+        v.cursor = v.plainPos;
+        v.plainFade = 1.0f;
+        v.grainTimer = 0;
+    }
+
+    bool grainsOn = false;
+    if (v.granular) {
+        if (v.cursor < len - 1.0) {
+            if (--v.grainTimer <= 0) spawnGrain(v);
+            v.cursor += double(v.rate / std::max(1.0f, v.stretchSm));
+        }
+        for (auto& g : v.grains) {
+            if (!g.on) continue;
+            const float w = 0.5f - 0.5f * std::cos(kTwoPi * float(g.age) / float(g.len));
+            out += read(g.frag, g.pos, v.reverse) * w * (2.0f / 3.0f);  // 3 Hann windows overlap to 1.5
+            g.pos += g.inc;
+            if (++g.age >= g.len) g.on = false;
+            else grainsOn = true;
+        }
+    }
+    ++v.age;
+
+    if (!v.plainOn && !(v.granular && (v.cursor < len - 1.0 || grainsOn))) {
+        v.on = false;
+        return 0.0f;
+    }
+    out *= v.vel;
+    if (v.fading) {
+        v.fade -= v.fadeStep;
+        if (v.fade <= 0.0f) {
+            v.on = false;
+            return 0.0f;
+        }
+        out *= v.fade;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- voices
+
+void Engine::startFade(Voice& v, float seconds) {
+    if (v.fading) return;
+    v.fading = true;
+    v.fadeStep = 1.0f / std::max(1.0f, seconds * sr_);
+}
+
+int Engine::activeVoices() const {
+    int c = 0;
+    for (const auto& v : voices_) c += (v.on && !v.fading);
+    return c;
+}
+
+void Engine::startVoice(int frag, float vel, float pitchOffset, bool reverse) {
+    if (!pack_ || frag < 0 || frag >= n_) return;
+
+    // retrigger: the old sound of this particle fades out over 2 ms
+    for (auto& v : voices_)
+        if (v.on && !v.fading && v.frag == frag) startFade(v, 0.002f);
+
+    // more than kVoices sounding: the quietest, oldest one fades out over 5 ms
+    if (activeVoices() >= kVoices) {
+        Voice* victim = nullptr;
+        float best = 1e9f;
+        for (auto& v : voices_) {
+            if (!v.on || v.fading) continue;
+            const float score = v.vel * (v.granular ? 0.5f : 1.0f) / (1.0f + float(v.age) / sr_);
+            if (score < best) {
+                best = score;
+                victim = &v;
+            }
+        }
+        if (victim) startFade(*victim, 0.005f);
+    }
+
+    Voice* slot = nullptr;
+    for (auto& v : voices_)
+        if (!v.on) {
+            slot = &v;
+            break;
+        }
+    if (!slot) {  // every slot is fading: take the one closest to silence
+        float lowest = 2.0f;
+        for (auto& v : voices_)
+            if (v.fade < lowest) {
+                lowest = v.fade;
+                slot = &v;
+            }
+    }
+
+    Voice& v = *slot;
+    v = Voice{};
+    v.on = true;
+    v.frag = frag;
+    v.vel = std::sqrt(clampf(vel, 0.0f, 1.0f));
+    v.reverse = reverse;
+    v.rate = std::pow(2.0f, clampf(params.pitch + pitchOffset, -36.0f, 36.0f) / 12.0f) * pack_->sampleRate / sr_;
+    if (params.pan) {
+        const float a = clampf(p_[frag].x, 0.0f, 1.0f) * 1.5707963f;
+        v.gL = std::cos(a);
+        v.gR = std::sin(a);
+    }
+}
+
+// ---------------------------------------------------------------- network
+
+void Engine::touch(float x, float y, float velocity) {
+    touchFragment(nearest(x, y), velocity);
+}
+
+void Engine::touchFragment(int i, float velocity) {
+    if (i < 0 || i >= n_) return;
+    fire(i, clampf(velocity, 0.0f, 1.0f), 0, true, 0.0f, false);
+}
+
+int Engine::nearest(float x, float y) const {
+    int best = -1;
+    float bd = 1e9f;
+    for (int i = 0; i < n_; ++i) {
+        const float dx = p_[i].x - x, dy = p_[i].y - y, d = dx * dx + dy * dy;
+        if (d < bd) {
+            bd = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+void Engine::stimulate(int i, float s, int hops) {
+    if (i < 0 || i >= n_ || s < kMinStimulus) return;
+    Particle& P = p_[i];
+    if (now_ < P.restUntil) {  // resting: keep the stimulus as charge
+        P.charge = std::min(1.5f, P.charge + s);
+        P.chargeHops = uint8_t(std::max<int>(P.chargeHops, hops));
+        return;
+    }
+    fire(i, s, hops, false, 0.0f, false);
+}
+
+void Engine::schedule(int i, float s, int hops, uint64_t at) {
+    for (auto& e : queue_)
+        if (!e.used) {
+            e = Event{ at, s, uint8_t(i), uint8_t(hops), true };
+            return;
+        }
+    // queue full: the stimulus is dropped
+}
+
+void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse) {
+    if (!forced) {
+        if (tokens_ < 1.0f) return;  // hit-rate guard
+        tokens_ -= 1.0f;
+    }
+    Particle& P = p_[i];
+    startVoice(i, s, pitchOffset, reverse);
+    P.act = std::max(P.act, std::min(1.0f, s));
+    P.restUntil = now_ + uint64_t(clampf(params.rest, 0.02f, 2.0f) * sr_);
+    P.charge = 0.0f;
+    if (nHits_ < kHitLog) hits_[nHits_++] = HitInfo{ now_, i, P.x, P.y, s };
+    ++totalHits_;
+
+    // pass the hit on: one link, sometimes two, chosen by dice weighted towards the closest
+    const float spread = clampf(params.spread, 0.0f, 1.5f) * spScale_;
+    if (hops >= kMaxHops || P.nLinks == 0 || spread <= 0.0f) return;
+    const int m = (P.nLinks > 1 && rng_.uniform() < 0.35f * spread) ? 2 : 1;
+    const float per = s * spread / float(m);
+    if (per < kMinStimulus) return;
+
+    float w[kMaxLinks], total = 0.0f;
+    for (int k = 0; k < P.nLinks; ++k) total += (w[k] = 1.0f / (P.linkDist[k] + 0.05f));
+    int chosen = -1;
+    for (int c = 0; c < m; ++c) {
+        float u = rng_.uniform() * total;
+        int k = 0;
+        while (k < P.nLinks - 1 && u >= w[k]) u -= w[k++];
+        if (k == chosen) k = (k + 1) % P.nLinks;
+        chosen = k;
+
+        const float d = P.linkDist[k];
+        float delaySec = 0.02f + std::min(1.0f, d / 0.6f) * clampf(params.delay, 0.0f, 1.0f) * 0.98f;
+        delaySec *= 0.9f + 0.2f * rng_.uniform();
+        uint64_t at = now_ + uint64_t(delaySec * sr_);
+        if (params.sync && haveStep_ && stepPeriod_ > 0) {
+            const uint64_t steps = (at - lastStep_ + stepPeriod_ - 1) / stepPeriod_;
+            at = lastStep_ + std::max<uint64_t>(1, steps) * stepPeriod_;
+        }
+        schedule(P.link[k], per, hops + 1, at);
+    }
+}
+
+void Engine::updateLinks() {
+    const int k = std::min(std::clamp(params.reach, 2, kMaxLinks), n_ - 1);
+    const float like = clampf(params.likeness, 0.0f, 1.0f);
+    for (int i = 0; i < n_; ++i) {
+        Particle& P = p_[i];
+        P.nLinks = 0;
+        if (k <= 0) continue;
+        float bestD[kMaxLinks], bestF[kMaxLinks];
+        int bestI[kMaxLinks], cnt = 0;
+        for (int j = 0; j < n_; ++j) {
+            if (j == i) continue;
+            const float dx = p_[j].x - P.x, dy = p_[j].y - P.y;
+            const float fd = std::sqrt(dx * dx + dy * dy);
+            const float d = fd + like * featDist_[i][j];
+            if (cnt == k && d >= bestD[k - 1]) continue;
+            int pos = cnt < k ? cnt++ : k - 1;
+            while (pos > 0 && bestD[pos - 1] > d) {
+                bestD[pos] = bestD[pos - 1];
+                bestF[pos] = bestF[pos - 1];
+                bestI[pos] = bestI[pos - 1];
+                --pos;
+            }
+            bestD[pos] = d;
+            bestF[pos] = fd;
+            bestI[pos] = j;
+        }
+        for (int c = 0; c < cnt; ++c) {
+            P.link[c] = uint8_t(bestI[c]);
+            P.linkDist[c] = bestF[c];
+        }
+        P.nLinks = cnt;
+    }
+}
+
+// ---------------------------------------------------------------- control
+
+void Engine::controlTick() {
+    const float dt = 1.0f / 120.0f;
+    tokens_ = std::min(float(kMaxHitsPerSecond), tokens_ + float(kMaxHitsPerSecond) * dt);
+    stepMotion(dt);
+    if (++ctlCount_ % 4 == 0) updateLinks();
+
+    const float actDecay = std::exp(-dt / 0.25f), chargeLeak = std::exp(-dt / 0.4f);
+    const float sizeCoef = 1.0f - std::exp(-dt / 0.08f), borrowDecay = std::exp(-dt / 0.15f);
+    const float swell = clampf(params.swell, 0.0f, 1.0f) * sScale_;
+    for (int i = 0; i < n_; ++i) {
+        Particle& P = p_[i];
+        P.act *= actDecay;
+        P.borrowAmt *= borrowDecay;
+        const float target = std::min(2.25f, 1.0f + swell * (0.3f + 0.9f * P.act));
+        P.size += (target - P.size) * sizeCoef;
+        P.charge *= chargeLeak;
+        if (now_ >= P.restUntil && P.charge >= 0.3f) {  // rest over: stored charge fires
+            const float c = std::min(P.charge, 1.0f);
+            P.charge = 0.0f;
+            fire(i, c, P.chargeHops, false, 0.0f, false);
+        }
+    }
+    updateAuto(dt);
+}
+
+void Engine::stepMotion(float dt) {
+    motionTime_ += double(dt * clampf(params.rate, 0.15f, 3.0f));
+    const int want = std::clamp(params.pattern, 0, kPatterns - 1);
+    if (want != patTo_) {
+        patFrom_ = patTo_;
+        patTo_ = want;
+        blend_ = 0.0f;
+    }
+    blend_ = std::min(1.0f, blend_ + dt / 2.0f);
+    const float b = smoothstep(blend_);
+    const float t = float(motionTime_);
+    const float motion = clampf(params.motion * mScale_, 0.0f, 1.0f);
+    const float ax = clampf(params.attrX, 0.0f, 1.0f), ay = clampf(params.attrY, 0.0f, 1.0f);
+    const float radius = clampf(params.radius, 0.02f, 0.6f);
+    const float damp = std::pow(0.88f, dt * 120.0f), maxSpeed = 0.8f;
+
+    for (int i = 0; i < n_; ++i) {
+        Particle& P = p_[i];
+        const auto& f = pack_->fragments[i];
+        float fx, fy, tx, ty;
+        patternPos(patFrom_, i, f.homeX, f.homeY, t, fx, fy);
+        patternPos(patTo_, i, f.homeX, f.homeY, t, tx, ty);
+        float gx = f.homeX + ((fx + (tx - fx) * b) - f.homeX) * motion;
+        float gy = f.homeY + ((fy + (ty - fy) * b) - f.homeY) * motion;
+        gx += (0.5f - gx) * pull_;
+        gy += (0.5f - gy) * pull_;
+        const float dx = P.x - ax, dy = P.y - ay, d = std::sqrt(dx * dx + dy * dy);
+        if (d < radius) {
+            const float k = 0.6f * (1.0f - d / radius);
+            gx += (ax - gx) * k;
+            gy += (ay - gy) * k;
+        }
+        P.vx = (P.vx + (gx - P.x) * 16.0f * dt) * damp;
+        P.vy = (P.vy + (gy - P.y) * 16.0f * dt) * damp;
+        const float sp = std::sqrt(P.vx * P.vx + P.vy * P.vy);
+        if (sp > maxSpeed) {
+            P.vx *= maxSpeed / sp;
+            P.vy *= maxSpeed / sp;
+        }
+        P.x = clampf(P.x + P.vx * dt, 0.02f, 0.98f);
+        P.y = clampf(P.y + P.vy * dt, 0.02f, 0.98f);
+    }
+}
+
+// ---------------------------------------------------------------- autonomous
+
+void Engine::clockStep() {
+    if (haveStep_) {
+        const uint64_t per = now_ - lastStep_;
+        if (per > 0 && per < uint64_t(2.0f * sr_)) stepPeriod_ = per;
+    }
+    lastStep_ = now_;
+    haveStep_ = true;
+    if (!params.autoOn || n_ == 0) return;
+    const int bars = std::clamp(params.phraseBars, 1, 16);
+    if (wantNext_ || (!params.hold && stepInPhrase_ >= bars * kPhraseSteps)) {
+        advancePhrase();
+        stepInPhrase_ = 0;
+        wantNext_ = false;
+    }
+    playStep();
+    ++stepInPhrase_;
+}
+
+void Engine::playStep() {
+    const int step = stepInPhrase_ % kPhraseSteps;
+    const auto& st = phrase_.steps[step];
+    if (!st.on) return;
+    if (state_ == State::Returning && step % 4 != 0) return;  // returning: only on the beat
+    const int i = nearest(st.x, st.y);
+    if (i < 0) return;
+    float offset = 0.0f;
+    if (phrase_.pitchSet == 1) {
+        const float set[3] = { 0.0f, 12.0f, -12.0f };
+        offset = set[rng_.next() % 3];
+    } else if (phrase_.pitchSet == 2) {
+        offset = (rng_.next() & 1) ? 7.0f : 0.0f;
+    }
+    fire(i, st.vel * clampf(params.velocity, 0.0f, 1.0f), 0, true, offset, phrase_.reverse);
+}
+
+void Engine::nextPhrase() {
+    wantNext_ = true;
+}
+
+Engine::Phrase Engine::makePhrase() {
+    Phrase ph;
+    float axs[4], ays[4];
+    const int nA = 2 + int(autoRng_.next() % 3);
+    for (int a = 0; a < nA; ++a) {
+        axs[a] = 0.1f + 0.8f * autoRng_.uniform();
+        ays[a] = 0.1f + 0.8f * autoRng_.uniform();
+    }
+    const float density = 0.2f + 0.5f * autoRng_.uniform();
+    int on = 0;
+    float mx = 0, my = 0;
+    for (int s = 0; s < kPhraseSteps; ++s) {
+        auto& st = ph.steps[s];
+        st.on = s == 0 || autoRng_.uniform() < density;
+        const int a = int(autoRng_.next() % uint32_t(nA));
+        st.x = clampf(axs[a] + (autoRng_.uniform() - 0.5f) * 0.1f, 0.0f, 1.0f);
+        st.y = clampf(ays[a] + (autoRng_.uniform() - 0.5f) * 0.1f, 0.0f, 1.0f);
+        st.vel = std::min(1.0f, 0.55f + 0.35f * autoRng_.uniform() + (s % 4 == 0 ? 0.1f : 0.0f));
+        if (st.on) {
+            ++on;
+            mx += st.x;
+            my += st.y;
+        }
+    }
+    ph.reverse = autoRng_.uniform() < 0.25f;
+    ph.pitchSet = int(autoRng_.next() % 3);
+    ph.stretchScale = 0.3f + 0.7f * autoRng_.uniform();
+    mx /= float(on);
+    my /= float(on);
+    float spread = 0.0f;
+    for (const auto& st : ph.steps)
+        if (st.on) spread += std::sqrt((st.x - mx) * (st.x - mx) + (st.y - my) * (st.y - my));
+    spread = std::min(1.0f, 2.0f * spread / float(on));
+    ph.desc = { float(on) / float(kPhraseSteps), mx, my, spread, float(ph.pitchSet) / 2.0f, ph.reverse ? 1.0f : 0.0f,
+                ph.stretchScale };
+    return ph;
+}
+
+float Engine::descDistance(const std::array<float, 7>& a, const std::array<float, 7>& b) {
+    float s = 0.0f;
+    for (size_t k = 0; k < a.size(); ++k) s += (a[k] - b[k]) * (a[k] - b[k]);
+    return std::sqrt(s / float(a.size()));
+}
+
+// Picks the candidate least like the recent phrases, as long as it is not too far from the current one.
+void Engine::advancePhrase() {
+    Phrase best{};
+    float bestScore = -1e9f;
+    for (int c = 0; c < kCandidates; ++c) {
+        Phrase cand = makePhrase();
+        float novelty = 1.0f;
+        for (int h = 0; h < nHistory_; ++h) novelty = std::min(novelty, descDistance(cand.desc, history_[h]));
+        const float change = phraseIndex_ > 0 ? descDistance(cand.desc, phrase_.desc) : 0.0f;
+        const float score = novelty - std::max(0.0f, change - 0.6f) * 2.0f;
+        if (score > bestScore) {
+            bestScore = score;
+            best = cand;
+        }
+    }
+    if (phraseIndex_ > 0) {
+        history_[historyPos_] = phrase_.desc;
+        historyPos_ = (historyPos_ + 1) % kHistory;
+        nHistory_ = std::min(nHistory_ + 1, kHistory);
+    }
+    phrase_ = best;
+    ++phraseIndex_;
+}
+
+void Engine::restoreAuto(uint32_t seed, uint32_t count) {
+    autoSeed_ = seed;
+    autoRng_.seed(seed * 2654435761u + 0x9E37u);
+    nHistory_ = historyPos_ = 0;
+    phraseIndex_ = 0;
+    phrase_ = Phrase{};
+    stepInPhrase_ = 0;
+    const uint32_t n = std::min<uint32_t>(std::max<uint32_t>(count, 1), 4096);
+    for (uint32_t i = 0; i < n; ++i) advancePhrase();
+}
+
+// Energy is spent by sound and recovers in quiet; it moves the swarm between three states.
+void Engine::updateAuto(float dt) {
+    const float rate = float(totalHits_ - lastTotalHits_) / dt;
+    lastTotalHits_ = totalHits_;
+    hitShort_ += (rate - hitShort_) * (1.0f - std::exp(-dt / 0.5f));
+    hitLong_ += (rate - hitLong_) * (1.0f - std::exp(-dt / 4.0f));
+
+    int voices = 0, grains = 0;
+    float borrow = 0.0f;
+    for (const auto& v : voices_) {
+        if (!v.on || v.fading) continue;
+        ++voices;
+        borrow += v.share;
+        for (const auto& g : v.grains) grains += g.on;
+    }
+    const float work = float(voices) / kVoices * 0.6f + float(grains) / (kVoices * kGrains) * 0.4f +
+                       (voices ? borrow / float(voices) : 0.0f) * 0.3f;
+    // spent by work above a quiet baseline, recovered by everything below full load
+    // merging is expensive in itself, so it always ends; returning rests
+    const float mergeCost = state_ == State::Merging ? 0.05f : 0.0f;
+    energy_ = clampf(energy_ + dt * (-0.15f * std::max(0.0f, work - 0.25f) - mergeCost +
+                                     0.06f * (1.0f - std::min(1.0f, work))),
+                     0.0f, 1.0f);
+
+    stateTime_ += dt;
+    if (params.autoOn) {
+        switch (state_) {
+            case State::Apart:
+                if (energy_ > 0.7f && hitShort_ > hitLong_ * 1.1f && stateTime_ > 2.0f) {
+                    state_ = State::Merging;
+                    stateTime_ = 0.0f;
+                }
+                break;
+            case State::Merging:
+                if ((energy_ < 0.25f && stateTime_ > 2.0f) || stateTime_ > 60.0f) {  // 60 s: safety cap
+                    state_ = State::Returning;
+                    stateTime_ = 0.0f;
+                }
+                break;
+            case State::Returning:
+                if (energy_ > 0.65f && stateTime_ > 3.0f) {
+                    state_ = State::Apart;
+                    stateTime_ = 0.0f;
+                }
+                break;
+        }
+    }
+
+    // motion, swell, borrow, stretch and spread scales and pull to the centre, per state
+    float m = 1, s = 1, b = 1, t = 1, sp = 1, pull = 0;
+    if (params.autoOn) {
+        switch (state_) {
+            case State::Apart: m = 0.5f, s = 0.3f, b = 0.2f, t = 0.5f, sp = 0.8f, pull = 0.0f; break;
+            case State::Merging: m = 1.0f, s = 1.0f, b = 1.0f, t = 1.0f, sp = 1.0f, pull = 0.35f; break;
+            case State::Returning: m = 0.15f, s = 0.0f, b = 0.0f, t = 0.2f, sp = 0.4f, pull = 0.0f; break;
+        }
+    }
+    spScale_ = sp;  // applied per hit, no smoothing needed
+    const float c = 1.0f - std::exp(-dt / 1.5f);
+    mScale_ += (m - mScale_) * c;
+    sScale_ += (s - sScale_) * c;
+    bScale_ += (b - bScale_) * c;
+    tScale_ += (t - tScale_) * c;
+    pull_ += (pull - pull_) * c;
+}
+
+// ---------------------------------------------------------------- snapshot
+
+void Engine::snapshot(Snapshot& s) const {
+    s.n = n_;
+    s.nBorrows = 0;
+    s.nLinks = n_ > 0 ? p_[0].nLinks : 0;
+    for (int i = 0; i < n_; ++i) {
+        const Particle& P = p_[i];
+        s.x[i] = P.x;
+        s.y[i] = P.y;
+        s.size[i] = P.size;
+        s.act[i] = P.act;
+        for (int k = 0; k < kMaxLinks; ++k) s.links[i][k] = k < P.nLinks ? P.link[k] : uint8_t(i);
+        if (P.borrowAmt > 0.02f && s.nBorrows < kVoices)
+            s.borrows[s.nBorrows++] = Snapshot::Borrow{ P.borrowFrom, uint8_t(i), P.borrowAmt };
+    }
+    s.attrX = params.attrX;
+    s.attrY = params.attrY;
+    s.radius = params.radius;
+    s.energy = energy_;
+    s.state = int(state_);
+    s.phraseStep = stepInPhrase_ % kPhraseSteps;
+    s.phraseIndex = phraseIndex_;
+    s.activeVoices = activeVoices();
+    s.autoOn = params.autoOn;
+    s.hold = params.hold;
+    s.pattern = patTo_;
+}
+
+}  // namespace schwarm

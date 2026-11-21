@@ -1,0 +1,144 @@
+#include "PackBrowser.h"
+
+#include <algorithm>
+
+PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone)
+    : base_type(&p), processor_(p), onDone_(std::move(onDone)) {
+    setSize(1600, 480);
+    upBtn_.label("^");
+    downBtn_.label("v");
+}
+
+void PackBrowser::scan() {
+    entries_.clear();
+    Entry none;
+    none.name = "(no pack)";
+    none.valid = true;
+    entries_.push_back(none);
+
+    const File root(PluginProcessor::packsRoot());
+    auto dirs = root.findChildFiles(File::findDirectories, false, "*");
+    std::sort(dirs.begin(), dirs.end(),
+              [](const File& a, const File& b) { return a.getFileName().compareIgnoreCase(b.getFileName()) < 0; });
+    for (const auto& d : dirs) {
+        if (d.isHidden() || d.getFileName().startsWithChar('.')) continue;
+        Entry e;
+        e.name = d.getFileName();
+        e.path = d.getFullPathName();
+        e.valid = d.getChildFile("audio.wav").existsAsFile() && d.getChildFile("fragments.txt").existsAsFile();
+        const File info = d.getChildFile("pack.txt");
+        if (info.existsAsFile()) e.summary.addLines(info.loadFileAsString());
+        e.summary.removeEmptyStrings();
+        entries_.push_back(e);
+    }
+
+    // start on the pack that is loaded now
+    const String current = processor_.packInfo().path;
+    selected_ = 0;
+    for (int i = 0; i < int(entries_.size()); ++i)
+        if (entries_[i].path == current) selected_ = i;
+    offset_ = std::max(0, selected_ - kRows / 2);
+}
+
+void PackBrowser::editorShown() {
+    base_type::editorShown();
+    scan();
+}
+
+void PackBrowser::move(int delta) {
+    if (entries_.empty()) return;
+    selected_ = std::clamp(selected_ + delta, 0, int(entries_.size()) - 1);
+    if (selected_ < offset_) offset_ = selected_;
+    if (selected_ >= offset_ + kRows) offset_ = selected_ - kRows + 1;
+}
+
+void PackBrowser::loadSelected() {
+    if (selected_ >= 0 && selected_ < int(entries_.size())) processor_.loadPackAsync(entries_[selected_].path);
+    if (onDone_) onDone_();
+}
+
+void PackBrowser::onEncoder(unsigned, float v) {
+    if (v > 0.01f) move(1);
+    else if (v < -0.01f) move(-1);
+}
+
+void PackBrowser::onEncoderSwitch(unsigned enc, bool v) {
+    base_type::onEncoderSwitch(enc, v);
+    if (!v) loadSelected();  // on release
+}
+
+void PackBrowser::onUpButton(bool v) {
+    base_type::onUpButton(v);
+    if (!v) move(-1);
+}
+
+void PackBrowser::onDownButton(bool v) {
+    base_type::onDownButton(v);
+    if (!v) move(1);
+}
+
+void PackBrowser::drawView(Graphics& g) {
+    base_type::drawView(g);
+    const Colour accent(0xffff9a1f);
+    const auto mono = Font(FontOptions(Font::getDefaultMonospacedFontName(), 26, Font::plain));
+
+    g.setColour(accent);
+    g.setFont(Font(FontOptions(30, Font::bold)));
+    g.drawText("PACKS", 20, 10, 200, 40, Justification::left);
+    g.setColour(Colours::grey);
+    g.setFont(Font(FontOptions(20, Font::plain)));
+    g.drawText(PluginProcessor::packsRoot(), 140, 10, 700, 40, Justification::left);
+
+    // list
+    g.setFont(mono);
+    const int rowH = 34, y0 = 60;
+    for (int r = 0; r < kRows; ++r) {
+        const int i = offset_ + r;
+        if (i >= int(entries_.size())) break;
+        const int y = y0 + r * rowH;
+        if (i == selected_) {
+            g.setColour(accent);
+            g.fillRect(16, y, 860, rowH - 2);
+            g.setColour(Colours::black);
+        } else {
+            g.setColour(entries_[i].valid ? Colours::white : Colours::grey);
+        }
+        g.drawText(entries_[i].name, 26, y, 840, rowH, Justification::centredLeft, true);
+    }
+    if (entries_.size() == 1) {
+        g.setColour(Colours::grey);
+        g.setFont(Font(FontOptions(20, Font::plain)));
+        g.drawText("no packs found - make them with tools/schwarm-pack.py, copy to " + PluginProcessor::packsRoot(), 26,
+                   y0 + rowH * 2, 860, rowH, Justification::centredLeft, true);
+    }
+
+    // preview: pack.txt (name, sources, fragments, seconds)
+    if (selected_ > 0 && selected_ < int(entries_.size())) {
+        const auto& e = entries_[selected_];
+        g.setFont(Font(FontOptions(22, Font::plain)));
+        int y = 60;
+        if (!e.valid) {
+            g.setColour(Colours::red);
+            g.drawText("not a pack: needs audio.wav and fragments.txt", 910, y, 680, 32, Justification::centredLeft);
+            y += 34;
+        }
+        for (const auto& line : e.summary) {
+            if (y > 400) break;
+            const String key = line.upToFirstOccurrenceOf(" ", false, false);
+            g.setColour(accent);
+            g.drawText(key, 910, y, 120, 32, Justification::centredLeft);
+            g.setColour(Colours::white);
+            g.drawText(line.fromFirstOccurrenceOf(" ", false, false), 1030, y, 560, 32, Justification::centredLeft, true);
+            y += 34;
+        }
+    }
+
+    // what is loaded now
+    const auto info = processor_.packInfo();
+    g.setFont(Font(FontOptions(20, Font::plain)));
+    g.setColour(Colours::grey);
+    String line = "loaded: " + info.name;
+    if (info.loading) line = info.status;
+    else if (info.status.isNotEmpty()) line += "  (" + info.status.replaceCharacters("\n", " ") + ")";
+    g.drawText(line, 20, 440, 860, 30, Justification::centredLeft, true);
+}
