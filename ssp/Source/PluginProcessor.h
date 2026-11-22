@@ -51,6 +51,7 @@ PARAMETER_ID(pan)
 PARAMETER_ID(follow)
 PARAMETER_ID(msync)
 PARAMETER_ID(tcircle)
+PARAMETER_ID(notes)
 // buttons
 PARAMETER_ID(touch)  // touch1..touch6
 PARAMETER_ID(next)
@@ -102,7 +103,7 @@ public:
         Parameter &stretch, &grain, &gspread, &borrow;
         Parameter &pitch, &delay, &sync, &level;
         Parameter &autoOn, &bars, &hold, &seed;
-        Parameter &clockSrc, &bpm, &pan, &follow, &msync, &tcircle;
+        Parameter &clockSrc, &bpm, &pan, &follow, &msync, &tcircle, &notes;
         std::array<Parameter*, kTouchPads> touch{};
         Parameter& next;
     } params_;

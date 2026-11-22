@@ -80,7 +80,7 @@ Push an encoder while turning for fine steps.
 | TONE    | Pitch     | Delay       | Level        | Pan         |
 | AUTO    | Auto      | Phrase bars | Hold         | Seed        |
 | CLOCK   | Clock     | Int BPM     | Sync         | Motion sync |
-| INPUT   | Follow    |             |              |             |
+| INPUT   | Follow    | Touch circle | Notes       |             |
 
 **PLAY**
 - *Attract X / Y*: where the attractor sits (0–1 across / down the field).
@@ -142,11 +142,42 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
 **INPUT**
 - *Follow*: with audio in Follow L (and R), every onset in that audio touches the swarm, and the
   attractor follows the audio: brightness moves it across, loudness up and down.
+- *Touch circle*: a trigger that plays a particle inside the circle. Turn the encoder to fire it;
+  mainly here so MIDI learn can find it (see MIDI).
+- *Notes*: what incoming MIDI notes do (note input on in the MIDI settings). *place*: C2–C6 play
+  across the field, left to right. *pitch*: every note plays inside the circle, transposed by the
+  note (C4 = as recorded, C5 = an octave up); the chain it starts keeps that transposition.
 
 **Buttons**
 - 1–6: touch pads (fixed spots). 7: **Hold** (on/off). 8: **Next** phrase.
-- *Touch circle* has no button: it is for MIDI learn (see MIDI).
+- *Touch circle* has no button; it is on the INPUT page (encoder 2) for MIDI learn.
 - Left arrow: **STOP**. Right shift: **PACKS** / **LOAD** / **MAKE**. Left shift: **BACK**.
+
+---
+
+## How triggering works
+
+**What starts a hit.** A *touch* plays one particle, always at full strength, even if it is
+resting:
+- **pads 1–6**: their fixed spot, the nearest of the 4 closest particles that is not resting;
+- **Touch input, Touch circle, notes in *pitch* mode**: a particle inside the circle, by dice;
+- **notes in *place* mode**: the spot the note points at (left = low, right = high);
+- **Follow**: every onset in the audio, at the spot the audio steers the attractor to;
+- **Auto**: each step of the phrase, at its spot (nearest particle that is not resting).
+
+**What a particle does when it plays.** It sounds its fragment (stretched by Stretch and Swell),
+lights up, and rests for *Rest* seconds. Then it passes the hit on: one link, sometimes two
+(more likely with high Spread), picked by dice with closer links more likely. What travels is
+the hit's strength × *Spread*; it arrives after *Delay* × the length of the link (on the next 16th
+with Sync).
+
+**What a particle does when a hit arrives.** Awake: it plays at the strength that arrived
+(quieter as the chain goes on) and passes it on again. Resting: it stores the hit and plays
+once its rest is over, if enough was stored. A chain ends when the strength falls below 5 %,
+after 12 links, or at the hit-rate limit (24 chain hits a second; touches do not count).
+
+So: Spread sets how far chains go, Delay how fast they travel, Reach and Likeness which way, Rest
+how often the same particle can sound, and the pattern which particles are neighbours right now.
 
 ---
 
@@ -193,9 +224,13 @@ Schwarm takes MIDI in three ways. Set them on Schwarm's MIDI page (TheTechnobear
 5. **MIDI learn** (CC → parameter) for continuous controls: Attract X / Y (move the circle around
    with two knobs), Radius, Motion, Spread, Stretch, Borrow, Rate, Pitch. Map a button to **Hold**
    or **Next** if you like.
-6. **A note or pad that plays "here"**: map it to **Touch circle** (last parameter in the MIDI
-   learn list, no knob on screen). Every note then plays a particle inside the circle, so the
-   circle (Attract X/Y on two knobs) is where you play. Touch 1–6 always play their fixed spots.
+6. **A trigger that plays "here"**: MIDI learn on **Touch circle** (INPUT page, encoder 2: start
+   learn, turn that encoder, send the CC). Every message then plays a particle inside the circle,
+   so the circle (Attract X/Y on two faders) is where you play. Touch 1–6 always play their fixed
+   spots.
+7. **Playing in key**: note input on, *Notes* = *pitch*. Notes play inside the circle at the
+   note's pitch, and their chains follow in that key. With *Notes* = *place*, the note picks
+   where in the field to play instead.
 
 **Avoid** mapping a stream of notes or a moving CC (a sequencer track, an LFO) to the touch pads:
 every message becomes a touch, so the same spot plays over and over. Use note input for that.

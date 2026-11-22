@@ -98,6 +98,7 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       follow(*apvt.getParameter(ID::follow)),
       msync(*apvt.getParameter(ID::msync)),
       tcircle(*apvt.getParameter(ID::tcircle)),
+      notes(*apvt.getParameter(ID::notes)),
       next(*apvt.getParameter(ID::next)) {
     for (int i = 0; i < kTouchPads; ++i) touch[i] = apvt.getParameter(String(ID::touch) + String(i + 1));
 }
@@ -160,6 +161,9 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseBoolParameter>(ID::tcircle, "Touch circle", false, [this](const String&, bool on) {
         if (on) circleRequest_.store(true);
     }));
+    // MIDI notes (note input on in the MIDI settings): "place" = C2..C6 across the field,
+    // "pitch" = play inside the circle, transposed by the note (C4 = as recorded)
+    params.add(std::make_unique<BaseChoiceParameter>(ID::notes, "Notes", StringArray{ "place", "pitch" }, 0));
     return params;
 }
 
@@ -568,8 +572,14 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     if (w - noteRead_ > uint32_t(kNoteFifo)) noteRead_ = w - kNoteFifo;
     for (; noteRead_ != w; ++noteRead_) {
         const uint32_t v = noteFifo_[noteRead_ % kNoteFifo].load(std::memory_order_relaxed);
-        const float x = jlimit(0.0f, 1.0f, (float(v >> 8) - 36.0f) / 48.0f);  // C2..C6 across the field
-        addEvent(0, BlockEvent::TOUCH, x, ay, float(v & 0x7f) / 127.0f);
+        const int note = int(v >> 8);
+        const float velocity = float(v & 0x7f) / 127.0f;
+        if (val(params_.notes) > 0.5f) {
+            addEvent(0, BlockEvent::CIRCLE, velocity, float(note - 60));  // pitch: C4 = as recorded
+        } else {
+            const float x = jlimit(0.0f, 1.0f, (float(note) - 36.0f) / 48.0f);  // place: C2..C6 across the field
+            addEvent(0, BlockEvent::TOUCH, x, ay, velocity);
+        }
         noteEvents_.fetch_add(1, std::memory_order_relaxed);
     }
     if (circleRequest_.exchange(false)) addEvent(0, BlockEvent::CIRCLE, vel);
@@ -644,7 +654,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             case BlockEvent::NEXT: engine_.nextPhrase(); break;
             case BlockEvent::FOLLOW: engine_.touch(e.a, e.b, jlimit(0.3f, 1.0f, e.b + 0.3f)); break;
             case BlockEvent::STOP: engine_.stop(); break;
-            case BlockEvent::CIRCLE: engine_.touchCircle(e.a); break;
+            case BlockEvent::CIRCLE: engine_.touchCircle(e.a, e.b); break;
         }
     }
     if (pos < sz) engine_.process(outL_.data() + pos, outR_.data() + pos, sz - pos);

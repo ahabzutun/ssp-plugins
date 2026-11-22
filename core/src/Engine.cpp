@@ -346,7 +346,7 @@ void Engine::chunkStart() {
     for (auto& e : queue_) {
         if (!e.used || e.time > now_) continue;
         e.used = false;
-        stimulate(e.frag, e.strength, e.hops);
+        stimulate(e.frag, e.strength, e.hops, e.pitch);
     }
 
     // per voice: smoothed stretch and the share of grains borrowed from the nearest neighbour
@@ -580,8 +580,8 @@ void Engine::startVoice(int frag, float vel, float pitchOffset, bool reverse) {
 
 // ---------------------------------------------------------------- network
 
-void Engine::touch(float x, float y, float velocity) {
-    touchFragment(pickNear(x, y), velocity);
+void Engine::touch(float x, float y, float velocity, float pitch) {
+    touchFragment(pickNear(x, y), velocity, pitch);
 }
 
 // Of the 4 particles nearest (x, y), the closest that is not resting; if all rest, the nearest.
@@ -608,7 +608,7 @@ int Engine::pickNear(float x, float y) const {
 
 // A particle inside the circle, chosen by dice weighted towards the cross, preferring ones that
 // are not resting. Nothing inside: as touch() at the cross.
-void Engine::touchCircle(float velocity) {
+void Engine::touchCircle(float velocity, float pitch) {
     const float ax = params.attrX, ay = params.attrY, r = clampf(params.radius, 0.02f, 0.6f);
     float w[kMaxFragments], total = 0.0f, totalAwake = 0.0f;
     for (int i = 0; i < n_; ++i) {
@@ -618,7 +618,7 @@ void Engine::touchCircle(float velocity) {
         if (now_ >= p_[i].restUntil) totalAwake += w[i];
     }
     if (total <= 0.0f) {
-        touch(ax, ay, velocity);
+        touch(ax, ay, velocity, pitch);
         return;
     }
     const bool awakeOnly = totalAwake > 0.0f;
@@ -627,16 +627,16 @@ void Engine::touchCircle(float velocity) {
         if (w[i] <= 0.0f || (awakeOnly && now_ < p_[i].restUntil)) continue;
         u -= w[i];
         if (u <= 0.0f) {
-            touchFragment(i, velocity);
+            touchFragment(i, velocity, pitch);
             return;
         }
     }
-    touch(ax, ay, velocity);
+    touch(ax, ay, velocity, pitch);
 }
 
-void Engine::touchFragment(int i, float velocity) {
+void Engine::touchFragment(int i, float velocity, float pitch) {
     if (i < 0 || i >= n_) return;
-    fire(i, clampf(velocity, 0.0f, 1.0f), 0, true, 0.0f, false);
+    fire(i, clampf(velocity, 0.0f, 1.0f), 0, true, pitch, false);
 }
 
 int Engine::nearestAwake(float x, float y) const {
@@ -666,21 +666,22 @@ int Engine::nearest(float x, float y) const {
     return best;
 }
 
-void Engine::stimulate(int i, float s, int hops) {
+void Engine::stimulate(int i, float s, int hops, float pitch) {
     if (i < 0 || i >= n_ || s < kMinStimulus) return;
     Particle& P = p_[i];
     if (now_ < P.restUntil) {  // resting: keep the stimulus as charge
         P.charge = std::min(1.5f, P.charge + s);
         P.chargeHops = uint8_t(std::max<int>(P.chargeHops, hops));
+        P.chargePitch = pitch;
         return;
     }
-    fire(i, s, hops, false, 0.0f, false);
+    fire(i, s, hops, false, pitch, false);
 }
 
-void Engine::schedule(int i, float s, int hops, uint64_t at) {
+void Engine::schedule(int i, float s, int hops, uint64_t at, float pitch) {
     for (auto& e : queue_)
         if (!e.used) {
-            e = Event{ at, s, uint8_t(i), uint8_t(hops), true };
+            e = Event{ at, s, uint8_t(i), uint8_t(hops), true, pitch };
             return;
         }
     // queue full: the stimulus is dropped
@@ -725,7 +726,7 @@ void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool
             const uint64_t steps = (at - lastStep_ + stepPeriod_ - 1) / stepPeriod_;
             at = lastStep_ + std::max<uint64_t>(1, steps) * stepPeriod_;
         }
-        schedule(P.link[k], per, hops + 1, at);
+        schedule(P.link[k], per, hops + 1, at, pitchOffset);
     }
 }
 
@@ -784,7 +785,7 @@ void Engine::controlTick() {
         if (now_ >= P.restUntil && P.charge >= 0.3f) {  // rest over: stored charge fires
             const float c = std::min(P.charge, 1.0f);
             P.charge = 0.0f;
-            fire(i, c, P.chargeHops, false, 0.0f, false);
+            fire(i, c, P.chargeHops, false, P.chargePitch, false);
         }
     }
     updateAuto(dt);

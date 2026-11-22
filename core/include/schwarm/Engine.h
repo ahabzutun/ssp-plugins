@@ -132,9 +132,10 @@ public:
     void process(float* L, float* R, int n);
 
     // Play
-    void touch(float x, float y, float velocity);  // near (x, y): the nearest awake of the 4 nearest; always sounds
-    void touchCircle(float velocity);              // a particle inside the attractor's circle
-    void touchFragment(int i, float velocity);
+    // pitch: semitones on top of Pitch, for this hit and the chain it starts
+    void touch(float x, float y, float velocity, float pitch = 0.0f);  // near (x, y): nearest awake of the 4 nearest
+    void touchCircle(float velocity, float pitch = 0.0f);              // a particle inside the attractor's circle
+    void touchFragment(int i, float velocity, float pitch = 0.0f);
     void clockStep();  // a 16th-note clock step, now
     void reset();      // phrase back to step 1, scheduled events dropped
     void stop();       // silence: every voice fades out over 5 ms, chains and charges dropped
@@ -168,6 +169,7 @@ private:
         float x = 0.5f, y = 0.5f, vx = 0, vy = 0;
         float size = 1.0f, act = 0.0f, charge = 0.0f;
         uint8_t chargeHops = 0;
+        float chargePitch = 0;
         uint64_t restUntil = 0;
         std::array<uint8_t, kMaxLinks> link{};
         std::array<float, kMaxLinks> linkDist{};  // field distance
@@ -180,6 +182,7 @@ private:
         float strength = 0;
         uint8_t frag = 0, hops = 0;
         bool used = false;
+        float pitch = 0;  // semitones, carried along the chain
     };
     struct Grain {
         bool on = false;
@@ -221,9 +224,9 @@ private:
     void updateAuto(float dt);
     void stepMotion(float dt);
     // network
-    void stimulate(int i, float s, int hops);
+    void stimulate(int i, float s, int hops, float pitch);
     void fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse);
-    void schedule(int i, float s, int hops, uint64_t at);
+    void schedule(int i, float s, int hops, uint64_t at, float pitch);
     // voices
     void startVoice(int frag, float vel, float pitchOffset, bool reverse);
     void startFade(Voice& v, float seconds);

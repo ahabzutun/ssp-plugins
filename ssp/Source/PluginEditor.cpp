@@ -49,7 +49,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
                  c(pr.pan, 1.0f, 1.0f));
     addParamPage(c(pr.autoOn, 1.0f, 1.0f), c(pr.bars, 1.0f, 1.0f), c(pr.hold, 1.0f, 1.0f), c(pr.seed, 1.0f, 1.0f));
     addParamPage(c(pr.clockSrc, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f), c(pr.sync, 1.0f, 1.0f), c(pr.msync, 1.0f, 1.0f));
-    addParamPage(c(pr.follow, 1.0f, 1.0f), nullptr, nullptr, nullptr);
+    addParamPage(c(pr.follow, 1.0f, 1.0f), c(pr.tcircle, 1.0f, 1.0f), c(pr.notes, 1.0f, 1.0f), nullptr);
 
     std::shared_ptr<bcontrol_type> b[8];
     for (int i = 0; i < PluginProcessor::kTouchPads; ++i)
