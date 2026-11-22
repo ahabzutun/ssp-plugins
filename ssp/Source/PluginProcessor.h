@@ -47,6 +47,7 @@ PARAMETER_ID(hold)
 PARAMETER_ID(seed)
 // setup
 PARAMETER_ID(clocksrc)
+PARAMETER_ID(clkrate)
 PARAMETER_ID(bpm)
 PARAMETER_ID(pan)
 PARAMETER_ID(follow)
@@ -116,7 +117,7 @@ public:
         Parameter &stretch, &grain, &gspread, &borrow;
         Parameter &pitch, &delay, &sync, &level;
         Parameter &autoOn, &bars, &hold, &seed;
-        Parameter &clockSrc, &bpm, &pan, &follow, &msync, &tcircle, &notes, &depth, &attrZ, &view;
+        Parameter &clockSrc, &clkRate, &bpm, &pan, &follow, &msync, &tcircle, &notes, &depth, &attrZ, &view;
         std::array<Parameter*, kTouchPads> touch{};
         Parameter *pull = nullptr, *tilt = nullptr;
         Parameter *mode = nullptr, *memory = nullptr, *explore = nullptr, *chop = nullptr, *gate = nullptr;
@@ -133,6 +134,7 @@ public:
     // ---- for the UI (message thread) ----
     void uiSnapshot(schwarm::Snapshot& s);  // latest particle state, copied under a short lock
     ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
+    float uiMidiBpm() const { return uiMidiBpm_.load(std::memory_order_relaxed); }  // 0 = no MIDI clock
     void touchPad(int pad);                 // TOUCH (and the old pads 2-6): play at the point
     void nextPhrase() { nextRequest_.store(true); }
     // screen: touch /tmp/hypha-nogl on the SSP to draw the cloud without the GPU
@@ -223,6 +225,13 @@ private:
     std::atomic<uint32_t> midiClockSeen_{ 0 };  // diagnostics: all ticks since the last dump
     std::atomic<bool> midiStart_{ false };
     int midiTickCount_ = 0;
+    // MIDI clk: what one pulse is (24 ppqn, or a 16th / 8th / quarter, e.g. Teletype's I2M.CLK);
+    // 8ths and quarters are split into 16ths spaced by the time between the last two pulses
+    int samplesSinceTick_ = 1 << 30;
+    int tickInterval_ = 0;
+    int subStepsLeft_ = 0;
+    double subStepIn_ = 0.0, subStepLen_ = 0.0;
+    std::atomic<float> uiMidiBpm_{ 0.0f };
     static constexpr int kNoteFifo = 32;
     std::array<std::atomic<uint32_t>, kNoteFifo> noteFifo_{};
     std::atomic<uint32_t> noteWrite_{ 0 };

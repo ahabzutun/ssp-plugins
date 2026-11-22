@@ -57,7 +57,8 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
                  c(pr.rest, 0.05f, 0.01f));
     addParamPage(c(pr.pitch, 1.0f, 1.0f), c(pr.level, 0.05f, 0.01f), c(pr.pan, 1.0f, 1.0f), c(pr.delay, 0.05f, 0.01f));
     addParamPage(c(pr.autoOn, 1.0f, 1.0f), c(pr.bars, 1.0f, 1.0f), c(pr.hold, 1.0f, 1.0f), c(pr.seed, 1.0f, 1.0f));
-    addParamPage(c(pr.clockSrc, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f), c(pr.sync, 1.0f, 1.0f), c(pr.msync, 1.0f, 1.0f));
+    addParamPage(c(pr.clockSrc, 1.0f, 1.0f), c(pr.clkRate, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f), c(pr.sync, 1.0f, 1.0f));
+    addParamPage(c(pr.msync, 1.0f, 1.0f), nullptr, nullptr, nullptr);
     addParamPage(c(pr.follow, 1.0f, 1.0f), c(*pr.gate, 3.0f, 1.0f), c(pr.notes, 1.0f, 1.0f), c(pr.velocity, 0.05f, 0.01f));
     addParamPage(c(pr.depth, 0.05f, 0.01f), c(pr.view, 5.0f, 1.0f), c(*pr.tilt, 2.0f, 1.0f), c(*pr.pull, 0.05f, 0.01f));
     addParamPage(c(pr.reach, 1.0f, 1.0f), c(pr.likeness, 0.05f, 0.01f), c(pr.grain, 5.0f, 1.0f),
@@ -178,6 +179,10 @@ void MainView::drawStatus(Graphics& g) {
     const auto clock = processor_.activeClock();
     String right = String(s.activeVoices) + " VOICES  -  CLOCK " + String(kClockNames[clock]).toUpperCase();
     if (clock == PluginProcessor::CLK_INTERNAL) right << " " << int(val(pr.bpm) + 0.5f) << " BPM";
+    if (clock == PluginProcessor::CLK_MIDI) {
+        const float midiBpm = processor_.uiMidiBpm();
+        right << (midiBpm > 0.0f ? " " + String(midiBpm, 1) + " BPM" : String(" - NO PULSES"));
+    }
     if (val(pr.msync) > 0.5f) right << "  MOTION x" << String(s.tempo, 2);
     right << "  -  " << (builtForGpu_ ? "GPU " : "CPU ") << String(buildMs_, 1) << " MS";
     label(g, right, x1 - 700, bottom, 700, 22, Justification::centredRight, kTextDim);

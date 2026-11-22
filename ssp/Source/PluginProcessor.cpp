@@ -44,6 +44,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     outR_.assign(kMaxBlock, 0.0f);
     events_.reserve(kMaxEvents);
     init();
+    midiTransportInput(true);  // MIDI start (e.g. I2M.START) resets; off by default in the base class
     house_ = std::thread([this] {
         int tick = 0;
         while (!quit_.load()) {
@@ -130,6 +131,7 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       hold(*apvt.getParameter(ID::hold)),
       seed(*apvt.getParameter(ID::seed)),
       clockSrc(*apvt.getParameter(ID::clocksrc)),
+      clkRate(*apvt.getParameter(ID::clkrate)),
       bpm(*apvt.getParameter(ID::bpm)),
       pan(*apvt.getParameter(ID::pan)),
       follow(*apvt.getParameter(ID::follow)),
@@ -189,6 +191,8 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
 
     params.add(std::make_unique<BaseChoiceParameter>(ID::clocksrc, "Clock",
                                                      StringArray{ "auto", "internal", "clock in", "midi" }, 0));
+    params.add(std::make_unique<BaseChoiceParameter>(ID::clkrate, "MIDI clk",
+                                                     StringArray{ "24 ppqn", "16ths", "8ths", "quarters" }, 0));
     params.add(std::make_unique<BaseFloatParameter>(ID::bpm, "Int BPM", 60.0f, 240.0f, 120.0f, 1.0f));
     params.add(std::make_unique<BaseBoolParameter>(ID::pan, "Pan", true));
     params.add(std::make_unique<BaseBoolParameter>(ID::follow, "Follow", false));
@@ -644,14 +648,37 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     if (midiStart_.exchange(false)) {
         addEvent(0, BlockEvent::RESET);
         midiTickCount_ = 0;
+        subStepsLeft_ = 0;
     }
+    const int rate = jlimit(0, 3, int(val(params_.clkRate) + 0.5f));
     int midiSteps = 0;
     const int ticks = midiClockTicks_.exchange(0);
-    if (ticks > 0) samplesSinceMidiClock_ = 0;
-    for (int t = 0; t < ticks; ++t)
-        if (midiTickCount_++ % kMidiTicksPerStep == 0) ++midiSteps;
-    const bool midiClockRunning = samplesSinceMidiClock_ < int(sampleRate_ * 0.5f);
+    if (ticks > 0) {
+        samplesSinceMidiClock_ = 0;
+        if (samplesSinceTick_ < int(sampleRate_ * 4.0f)) tickInterval_ = samplesSinceTick_ / ticks;
+        samplesSinceTick_ = 0;
+    }
+    samplesSinceTick_ = std::min(samplesSinceTick_ + sz, 1 << 30);
+    for (int t = 0; t < ticks; ++t) {
+        if (rate == 0) {
+            if (midiTickCount_++ % kMidiTicksPerStep == 0) ++midiSteps;
+        } else {
+            ++midiSteps;
+            const int per = rate == 1 ? 1 : rate == 2 ? 2 : 4;
+            subStepsLeft_ = per - 1;  // a late pulse drops what was left of the last one
+            subStepLen_ = tickInterval_ > 0 ? double(tickInterval_) / per : 0.0;
+            subStepIn_ = subStepLen_;
+        }
+    }
+    const bool midiClockRunning = samplesSinceMidiClock_ < int(sampleRate_ * (rate >= 2 ? 1.6f : 0.6f));
     samplesSinceMidiClock_ = std::min(samplesSinceMidiClock_ + sz, 1 << 30);
+    {
+        static const float pulsesPerQuarter[] = { 24.0f, 4.0f, 2.0f, 1.0f };
+        uiMidiBpm_.store(midiClockRunning && tickInterval_ > 0
+                             ? 60.0f * sampleRate_ / (float(tickInterval_) * pulsesPerQuarter[rate])
+                             : 0.0f,
+                         std::memory_order_relaxed);
+    }
 
     const uint32_t w = noteWrite_.load(std::memory_order_acquire);
     if (w - noteRead_ > uint32_t(kNoteFifo)) noteRead_ = w - kNoteFifo;
@@ -680,7 +707,13 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
 
     // scan every input sample before anything is written to the shared buffer
     for (int s = 0; s < sz; ++s) {
-        if (clock == CLK_INPUT) {
+        if (clock == CLK_MIDI) {
+            if (subStepsLeft_ > 0 && subStepLen_ > 0.0 && (subStepIn_ -= 1.0) <= 0.0) {
+                addEvent(s, BlockEvent::CLOCK);  // the 16ths inside an 8th / quarter pulse
+                --subStepsLeft_;
+                subStepIn_ += subStepLen_;
+            }
+        } else if (clock == CLK_INPUT) {
             if (edge(buffer.getSample(I_CLOCK, s), clockHigh_)) addEvent(s, BlockEvent::CLOCK);
         } else if (clock == CLK_INTERNAL) {
             internalPhase_ += stepsPerSample;
