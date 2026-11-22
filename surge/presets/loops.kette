@@ -1,0 +1,19 @@
+# Loop-heavy stress graph: every box feeds two others, several delay-0 wires.
+# Used by the runaway test; also a busy breakcore starting point.
+seed 7
+lock 0
+density 1.4
+chaos 0.5
+seeds 1 x.........x.....
+seeds 2 ....x.......x...
+wire 1 2 90 0 90
+wire 2 3 90 0 90
+wire 3 1 90 0 90
+wire 1 4 70 1 95
+wire 4 5 80 1 95
+wire 5 6 80 1 95
+wire 6 4 80 1 95
+wire 6 7 60 2 100
+wire 7 8 70 0 100
+wire 8 7 70 1 100
+wire 8 1 50 3 100
