@@ -48,7 +48,7 @@ private:
     std::map<String, double> lengths_;
     int selected_ = 0;
     int offset_ = 0;
-    int fragments_ = 64;
+    int fragments_ = 128;
     bool wasBusy_ = false;
     static constexpr int kRows = 9;
 

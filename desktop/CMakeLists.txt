@@ -26,3 +26,6 @@ target_link_libraries(schwarm-bench PRIVATE schwarm_core)
 
 add_executable(schwarm-make make.cpp)
 target_link_libraries(schwarm-make PRIVATE schwarm_core)
+
+add_executable(schwarm-cloud cloud.cpp)
+target_link_libraries(schwarm-cloud PRIVATE schwarm_core)

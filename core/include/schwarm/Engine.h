@@ -27,7 +27,6 @@ constexpr int kPhraseSteps = 16;
 constexpr int kHistory = 8;
 constexpr int kCandidates = 8;
 constexpr int kMaxHitsPerSecond = 24;
-constexpr int kRings = 6;
 
 enum Pattern {
     P_REST, P_ORBIT, P_CLUSTERS, P_TIDE, P_BREATHE, P_LATTICE, P_SWIRL, P_SCATTER,
@@ -72,17 +71,7 @@ struct Params {
     // sounds quieter and darker. attrZ: the attractor's depth (0 = front, 1 = back)
     float depth = 0.5f;
     float attrZ = 0.5f;
-    // rings (0.5): ring 1 is the attractor (attrX/Y/Z); rings 2..6 have their own centre. Each
-    // ring has a trigger point on its edge at `angle` (turns, 0 = right, counter-clockwise),
-    // moved in towards the centre by `inset` and turned by `orbit` (turns per bar).
-    struct Ring {
-        float x = 0.5f, y = 0.5f, z = 0.5f, angle = 0.0f;
-    };
-    std::array<Ring, kRings> ring{};  // ring[0].x/y/z unused: ring 1 sits at attrX/Y/Z
-    int rings = 1;        // rings in use, 1..6 (the others neither pull nor play)
-    float inset = 0.0f;   // 0 = trigger point on the edge .. 1 = at the centre
-    float orbit = 0.0f;   // -2..2 turns per bar (120 bpm without a clock)
-    float pull = 0.5f;    // 0..1: gravity of each ring (0.75 = before 0.5)
+    float pull = 0.5f;    // 0..1: gravity of the play point (0.75 = before 0.5)
     // autonomous
     bool autoOn = false;
     bool hold = false;
@@ -110,8 +99,8 @@ struct Snapshot {
     int pattern = 0;
     float tempo = 1.0f;  // motion speed factor from the clock (1 without Motion sync)
     float depth = 0.5f, attrZ = 0.5f;
-    int rings = 1;
-    std::array<float, kRings> ringX{}, ringY{}, ringZ{}, pointX{}, pointY{}, pointZ{}, ringHeat{};
+    float pointHeat = 0.0f;  // flashes when the play point is triggered
+    float stretchNow = 1.0f, mixNow = 0.0f;  // over the sounding voices: mean stretch, mean exchange
 };
 
 struct HitInfo {
@@ -155,10 +144,9 @@ public:
     void touch(float x, float y, float velocity, float pitch = 0.0f);  // near (x, y): nearest awake of the 4 nearest
     void touchCircle(float velocity, float pitch = 0.0f);              // a particle inside the attractor's circle
     void touchFragment(int i, float velocity, float pitch = 0.0f);
-    // ring k (0..5): the fragment nearest its trigger point (in 3D); nothing if k >= rings
-    void triggerRing(int k, float velocity, float pitch = 0.0f);
-    void ringCentre(int k, float& x, float& y, float& z) const;
-    void ringPoint(int k, float& x, float& y, float& z) const;
+    // the play point (attrX/Y/Z): a particle inside its radius (in 3D), by dice weighted to the
+    // centre, preferring ones that are not resting
+    void touchPoint(float velocity, float pitch = 0.0f);
     void clockStep();  // a 16th-note clock step, now
     void reset();      // phrase back to step 1, scheduled events dropped
     void stop();       // silence: every voice fades out over 5 ms, chains and charges dropped
@@ -199,6 +187,8 @@ private:
         int nLinks = 0;
         float borrowAmt = 0.0f;
         uint8_t borrowFrom = 0;
+        uint8_t nearest = 0;     // nearest other particle in 3D (updated with the links)
+        float nearestDist = 1.0f;
     };
     struct Event {
         uint64_t time = 0;
@@ -217,6 +207,11 @@ private:
         const float* data = nullptr;  // the fragment's audio, its length
         double flen = 0;
         uint32_t ilen = 0;
+        // exchange: the same window also reads the neighbour's audio, mixed in by `mix`
+        const float* nbData = nullptr;
+        double nbLen = 0, nbPos = 0;
+        uint32_t nbIlen = 0;
+        float mix = 0;
     };
     struct Voice {
         bool on = false, fading = false, granular = false, reverse = false, plainOn = true;
@@ -226,6 +221,7 @@ private:
         double plainPos = 0, cursor = 0;
         float plainFade = 1, stretchSm = 1, stretchFactor = 1, share = 0;
         int age = 0, grainTimer = 0, borrowFrag = -1;
+        float mix = 0, mixTarget = 0;  // exchange with borrowFrag, smoothed per chunk
         float fade = 1, fadeStep = 0;
         std::array<Grain, kGrains> grains{};
     };
@@ -285,8 +281,7 @@ private:
     // motion
     double motionTime_ = 0;
     float tempoScale_ = 1.0f;
-    double orbitPhase_ = 0;  // turns
-    std::array<float, kRings> ringHeat_{};
+    float pointHeat_ = 0.0f;
     int patFrom_ = P_ORBIT, patTo_ = P_ORBIT;
     float blend_ = 1.0f;
 

@@ -332,7 +332,6 @@ void Engine::reset() {
     for (auto& e : queue_) e.used = false;
     for (int i = 0; i < n_; ++i) p_[i].charge = 0.0f;
     stepInPhrase_ = 0;
-    orbitPhase_ = 0;  // trigger points back to their angles
 }
 
 void Engine::stop() {
@@ -394,13 +393,31 @@ void Engine::chunkStart() {
         const float sizeK = clampf(0.2f + 0.8f * (P.size - 1.0f) / 1.25f, 0.0f, 1.0f);
         const float target = 1.0f + 7.0f * stretch * sizeK;
         v.stretchSm += (target - v.stretchSm) * coef;
-        v.share = 0.0f;
-        v.borrowFrag = -1;
-        if (P.nLinks > 0 && borrow > 0.0f) {
-            const float d = P.linkDist[0];
-            const float thresh = 0.05f + 0.07f * (P.size - 1.0f);
-            v.share = borrow * 0.85f * clampf(1.0f - d / thresh, 0.0f, 1.0f);
-            v.borrowFrag = P.link[0];
+        // exchange: the nearest particle in 3D, mixed in as they come close (0.28 apart: none,
+        // 0.06 apart: 85 % of Exch). Its real distance is followed while the voice sounds; a new
+        // neighbour starts from zero so nothing jumps.
+        float xt = 0.0f;
+        if (n_ > 1 && borrow > 0.0f) {
+            const int j = P.nearest;
+            const float ex = p_[j].x - P.x, ey = p_[j].y - P.y, ez = (p_[j].z - P.z) * clampf(params.depth, 0.0f, 1.0f);
+            const float d = std::sqrt(ex * ex + ey * ey + ez * ez);
+            xt = borrow * 0.85f * smoothstep((0.28f - d) / 0.22f);
+            if (j != v.borrowFrag) {
+                if (v.mix > 0.01f) xt = 0.0f;  // fade the old one out first
+                else {
+                    v.borrowFrag = j;
+                    v.mix = 0.0f;
+                }
+            }
+        }
+        v.mixTarget = xt;
+        const float step = float(kChunk) / (0.02f * sr_);  // linear, 20 ms full scale
+        v.mix += clampf(v.mixTarget - v.mix, -step, step);
+        v.share = v.mix;
+        if (v.mix > 0.02f && v.borrowFrag >= 0) {
+            Particle& Q = p_[v.frag];
+            Q.borrowAmt = std::max(Q.borrowAmt, v.mix);
+            Q.borrowFrom = uint8_t(v.borrowFrag);
         }
     }
 }
@@ -418,14 +435,8 @@ void Engine::spawnGrain(Voice& v) {
 
     const double ownLen = double(pack_->fragments[v.frag].length);
     double start = v.cursor + double((rng_.uniform() - 0.5f) * clampf(params.grainSpread, 0.0f, 1.0f) * float(len) * v.rate * 2.0f);
-    int frag = v.frag;
-    if (v.borrowFrag >= 0 && v.borrowFrag < n_ && rng_.uniform() < v.share) {
-        frag = v.borrowFrag;
-        start = start / ownLen * double(pack_->fragments[frag].length);
-        Particle& P = p_[v.frag];
-        P.borrowAmt = std::max(P.borrowAmt, v.share);
-        P.borrowFrom = uint8_t(frag);
-    }
+    const int frag = v.frag;
+    (void)ownLen;
     const double fl = double(pack_->fragments[frag].length);
     const double span = double(len) * v.rate;
     if (span >= fl - 2.0) {  // fragment shorter than a grain: use all of it
@@ -446,6 +457,18 @@ void Engine::spawnGrain(Voice& v) {
     g->flen = fl;
     g->ilen = uint32_t(pack_->fragments[frag].length);
     g->wInc = float(kWindow) / float(len);
+    g->mix = 0.0f;
+    g->nbData = nullptr;
+    if (v.mix > 0.005f && v.borrowFrag >= 0 && v.borrowFrag < n_) {
+        const auto& nf = pack_->fragments[v.borrowFrag];
+        g->nbLen = double(nf.length);
+        if (g->nbLen > span + 4.0) {  // the neighbour at the same place, as far as it reaches
+            g->nbData = pack_->audio.data() + nf.start;
+            g->nbIlen = uint32_t(nf.length);
+            g->nbPos = std::min(start, g->nbLen - 2.0 - span);
+            g->mix = v.mix;
+        }
+    }
 }
 
 void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
@@ -455,6 +478,19 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
     const uint32_t ilen = uint32_t(f.length);
     const float plainFadeStep = 1.0f / float(plainFadeLen_);
     const double cursorInc = double(v.rate / std::max(1.0f, v.stretchSm));
+
+    // exchange in the plain part: the neighbour at the same offset, its end faded over 5 ms
+    const float* nb = nullptr;
+    double nbLen = 0;
+    uint32_t nbIlen = 0;
+    if (v.mix > 0.005f && v.borrowFrag >= 0 && v.borrowFrag < n_) {
+        const auto& nf = pack_->fragments[v.borrowFrag];
+        nb = pack_->audio.data() + nf.start;
+        nbLen = double(nf.length);
+        nbIlen = uint32_t(nf.length);
+    }
+    const double nbFade = 0.005 * double(sr_);
+    auto nbAvail = [&](double p) { return float(std::clamp((nbLen - 2.0 - p) / nbFade, 0.0, 1.0)); };
 
     // fast path: a plain voice (not granular yet) up to where it would switch to grains or end
     int s = 0;
@@ -467,6 +503,7 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
         const double end = len - 1.0;
         for (; s < m; ++s) {
             float x = readFrag(own, len, ilen, p, v.reverse);
+            if (nb) x += v.mix * nbAvail(p) * (readFrag(nb, nbLen, nbIlen, p, v.reverse) - x);
             v.lp += v.lpA * (x - v.lp);
             x = v.lp;
             p += v.rate;
@@ -496,6 +533,7 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
         float out = 0.0f;
         if (v.plainOn) {
             float x = readFrag(own, len, ilen, v.plainPos, v.reverse);
+            if (nb) x += v.mix * nbAvail(v.plainPos) * (readFrag(nb, nbLen, nbIlen, v.plainPos, v.reverse) - x);
             if (v.granular) {
                 x *= v.plainFade;
                 v.plainFade -= plainFadeStep;
@@ -522,7 +560,11 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
             }
             for (auto& g : v.grains) {
                 if (!g.on) continue;
-                const float x = readFrag(g.data, g.flen, g.ilen, g.pos, v.reverse);
+                float x = readFrag(g.data, g.flen, g.ilen, g.pos, v.reverse);
+                if (g.nbData) {
+                    x += g.mix * (readFrag(g.nbData, g.nbLen, g.nbIlen, g.nbPos, v.reverse) - x);
+                    g.nbPos += g.inc;
+                }
                 out += x * hann(g.wPos) * (2.0f / 3.0f);  // 3 Hann windows overlap to 1.5
                 g.pos += g.inc;
                 g.wPos += g.wInc;
@@ -655,19 +697,23 @@ int Engine::pickNear(float x, float y, float z) const {
     return idx[0];
 }
 
-// A particle inside the circle, chosen by dice weighted towards the cross, preferring ones that
-// are not resting. Nothing inside: as touch() at the cross.
-void Engine::touchCircle(float velocity, float pitch) {
-    const float ax = params.attrX, ay = params.attrY, r = clampf(params.radius, 0.02f, 0.6f);
+// A particle inside the play point's radius (3D, depth-scaled), chosen by dice weighted towards
+// the centre, preferring ones that are not resting. Nothing inside: the nearest to the point.
+void Engine::touchPoint(float velocity, float pitch) {
+    if (n_ == 0) return;
+    pointHeat_ = 1.0f;
+    const float ax = params.attrX, ay = params.attrY, az = params.attrZ;
+    const float r = clampf(params.radius, 0.02f, 0.6f), dz = clampf(params.depth, 0.0f, 1.0f);
     float w[kMaxFragments], total = 0.0f, totalAwake = 0.0f;
     for (int i = 0; i < n_; ++i) {
-        const float dx = p_[i].x - ax, dy = p_[i].y - ay, d = std::sqrt(dx * dx + dy * dy);
+        const float ex = p_[i].x - ax, ey = p_[i].y - ay, ez = (p_[i].z - az) * dz;
+        const float d = std::sqrt(ex * ex + ey * ey + ez * ez);
         w[i] = d < r ? 1.0f - 0.7f * d / r : 0.0f;
         total += w[i];
         if (now_ >= p_[i].restUntil) totalAwake += w[i];
     }
     if (total <= 0.0f) {
-        touch(ax, ay, velocity, pitch);
+        touchFragment(pickNear(ax, ay, az), velocity, pitch);
         return;
     }
     const bool awakeOnly = totalAwake > 0.0f;
@@ -680,42 +726,11 @@ void Engine::touchCircle(float velocity, float pitch) {
             return;
         }
     }
-    touch(ax, ay, velocity, pitch);
+    touchFragment(pickNear(ax, ay, az), velocity, pitch);
 }
 
-void Engine::ringCentre(int k, float& x, float& y, float& z) const {
-    if (k <= 0) {
-        x = params.attrX;
-        y = params.attrY;
-        z = params.attrZ;
-    } else {
-        const auto& r = params.ring[std::min(k, kRings - 1)];
-        x = r.x;
-        y = r.y;
-        z = r.z;
-    }
-    x = clampf(x, 0.0f, 1.0f);
-    y = clampf(y, 0.0f, 1.0f);
-    z = clampf(z, 0.0f, 1.0f);
-}
-
-// On the ring's edge (in the front plane, at the ring's depth), `inset` of the way to the centre.
-// Screen y grows downwards, so angle 0.25 is the top of the ring.
-void Engine::ringPoint(int k, float& x, float& y, float& z) const {
-    ringCentre(k, x, y, z);
-    const float r = clampf(params.radius, 0.02f, 0.6f) * (1.0f - clampf(params.inset, 0.0f, 1.0f));
-    const double turns = double(params.ring[std::clamp(k, 0, kRings - 1)].angle) + orbitPhase_;
-    const float th = float(kTwoPi * (turns - std::floor(turns)));
-    x = clampf(x + r * std::cos(th), 0.0f, 1.0f);
-    y = clampf(y - r * std::sin(th), 0.0f, 1.0f);
-}
-
-void Engine::triggerRing(int k, float velocity, float pitch) {
-    if (k < 0 || k >= std::clamp(params.rings, 1, kRings) || n_ == 0) return;
-    float x, y, z;
-    ringPoint(k, x, y, z);
-    ringHeat_[k] = 1.0f;
-    touchFragment(pickNear(x, y, z), velocity, pitch);
+void Engine::touchCircle(float velocity, float pitch) {
+    touchPoint(velocity, pitch);
 }
 
 void Engine::touchFragment(int i, float velocity, float pitch) {
@@ -824,10 +839,16 @@ void Engine::updateLinks() {
         if (k <= 0) continue;
         float bestD[kMaxLinks], bestF[kMaxLinks];
         int bestI[kMaxLinks], cnt = 0;
+        float nd = 1e9f;
         for (int j = 0; j < n_; ++j) {
             if (j == i) continue;
             const float dx = p_[j].x - P.x, dy = p_[j].y - P.y, dz = (p_[j].z - P.z) * depth;
             const float fd = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (fd < nd) {
+                nd = fd;
+                P.nearest = uint8_t(j);
+                P.nearestDist = fd;
+            }
             const float d = fd + like * featDist_[i][j];
             if (cnt == k && d >= bestD[k - 1]) continue;
             int pos = cnt < k ? cnt++ : k - 1;
@@ -860,8 +881,7 @@ void Engine::controlTick() {
     const float actDecay = std::exp(-dt / 0.25f), chargeLeak = std::exp(-dt / 0.4f);
     const float sizeCoef = 1.0f - std::exp(-dt / 0.08f), borrowDecay = std::exp(-dt / 0.15f);
     const float swell = clampf(params.swell, 0.0f, 1.0f) * sScale_;
-    const float heatDecay = std::exp(-dt / 0.3f);
-    for (auto& hv : ringHeat_) hv *= heatDecay;
+    pointHeat_ *= std::exp(-dt / 0.3f);
     for (int i = 0; i < n_; ++i) {
         Particle& P = p_[i];
         P.act *= actDecay;
@@ -887,11 +907,7 @@ void Engine::stepMotion(float dt) {
     }
     tempoScale_ += (tempo - tempoScale_) * (1.0f - std::exp(-dt / 0.5f));
     motionTime_ += double(dt * clampf(params.rate, 0.15f, 3.0f) * tempoScale_);
-    {  // ring trigger points: turns per bar, a bar = 4 beats of the clock (120 bpm without one)
-        const float bpm = clockBpm() > 0.0f ? clockBpm() : 120.0f;
-        orbitPhase_ += double(clampf(params.orbit, -2.0f, 2.0f) * dt * bpm / 240.0f);
-        orbitPhase_ -= std::floor(orbitPhase_);
-    }
+
     const int want = std::clamp(params.pattern, 0, kPatterns - 1);
     if (want != patTo_) {
         patFrom_ = patTo_;
@@ -905,10 +921,7 @@ void Engine::stepMotion(float dt) {
     const float ax = clampf(params.attrX, 0.0f, 1.0f), ay = clampf(params.attrY, 0.0f, 1.0f);
     const float radius = clampf(params.radius, 0.02f, 0.6f);
     const float az = clampf(params.attrZ, 0.0f, 1.0f);
-    const int nRings = std::clamp(params.rings, 1, kRings);
     const float pull = clampf(params.pull, 0.0f, 1.0f), dScale = clampf(params.depth, 0.0f, 1.0f);
-    float rx[kRings], ry[kRings], rz[kRings];
-    for (int k = 0; k < nRings; ++k) ringCentre(k, rx[k], ry[k], rz[k]);
     const float damp = std::pow(0.88f, dt * 120.0f), maxSpeed = 0.8f;
 
     for (int i = 0; i < n_; ++i) {
@@ -925,15 +938,16 @@ void Engine::stepMotion(float dt) {
         gx += (ax - gx) * pull_;  // merging: the swarm gathers at the attractor
         gy += (ay - gy) * pull_;
         gz += (az - gz) * pull_;
-        // gravity of each ring: full pull inside it, fading out to twice its radius (in 3D)
-        for (int r = 0; r < nRings && pull > 0.0f; ++r) {
-            const float dx = P.x - rx[r], dy = P.y - ry[r], dz = (P.z - rz[r]) * dScale;
+        // gravity of the play point: full pull inside its radius, fading out to twice it (3D)
+        if (pull > 0.0f) {
+            const float dx = P.x - ax, dy = P.y - ay, dz = (P.z - az) * dScale;
             const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 >= 4.0f * radius * radius) continue;
-            const float k = pull * smoothstep(2.0f - std::sqrt(d2) / radius);
-            gx += (rx[r] - gx) * k;
-            gy += (ry[r] - gy) * k;
-            gz += (rz[r] - gz) * k;
+            if (d2 < 4.0f * radius * radius) {
+                const float k = pull * smoothstep(2.0f - std::sqrt(d2) / radius);
+                gx += (ax - gx) * k;
+                gy += (ay - gy) * k;
+                gz += (az - gz) * k;
+            }
         }
         P.vz = (P.vz + (gz - P.z) * 16.0f * dt) * damp;
         P.z = clampf(P.z + P.vz * dt, 0.0f, 1.0f);
@@ -1169,11 +1183,18 @@ void Engine::snapshot(Snapshot& s) const {
     s.tempo = tempoScale_;
     s.depth = params.depth;
     s.attrZ = params.attrZ;
-    s.rings = std::clamp(params.rings, 1, kRings);
-    for (int k = 0; k < kRings; ++k) {
-        ringCentre(k, s.ringX[k], s.ringY[k], s.ringZ[k]);
-        ringPoint(k, s.pointX[k], s.pointY[k], s.pointZ[k]);
-        s.ringHeat[k] = ringHeat_[k];
+    s.pointHeat = pointHeat_;
+    {
+        float st = 0.0f, mx = 0.0f;
+        int c = 0;
+        for (const auto& v : voices_)
+            if (v.on && !v.fading) {
+                st += v.stretchSm;
+                mx += v.mix;
+                ++c;
+            }
+        s.stretchNow = c ? st / float(c) : 1.0f;
+        s.mixNow = c ? mx / float(c) : 0.0f;
     }
 }
 

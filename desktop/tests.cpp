@@ -517,9 +517,8 @@ void depthIsHeard() {
     CHECK(peaks[1] < peaks[0] * 0.6f);
 }
 
-// a ring plays near its trigger point: angle 0 is the right edge, 0.5 the left; inset 1 the centre;
-// rings beyond Rings stay silent; Orbit turns the point
-void ringsPlayAtTheirPoint() {
+// the play point plays inside its radius, in 3D
+void pointPlaysInsideRadius() {
     Pack p = makePack(48);
     Engine e;
     e.prepare(kSr);
@@ -528,57 +527,66 @@ void ringsPlayAtTheirPoint() {
     e.params.spread = 0.0f;
     e.params.pull = 0.0f;
     e.params.depth = 0.0f;
-    e.params.radius = 0.3f;
-    e.params.rings = 2;
-    e.params.ring[1] = { 0.2f, 0.7f, 0.5f, 0.25f };  // top of a ring at (0.2, 0.7)
-    auto hitAt = [&](int k, float& x, float& y) {
+    e.params.attrX = 0.2f;
+    e.params.attrY = 0.7f;
+    e.params.radius = 0.15f;
+    for (int k = 0; k < 8; ++k) {
         e.clearHits();
-        e.triggerRing(k, 0.9f);
-        if (e.hitCount() == 0) return false;
-        x = e.hit(e.hitCount() - 1).x;
-        y = e.hit(e.hitCount() - 1).y;
-        return true;
-    };
-    float x, y;
-    e.params.ring[0].angle = 0.0f;
-    CHECK(hitAt(0, x, y) && x > 0.7f);
-    e.params.ring[0].angle = 0.5f;
-    CHECK(hitAt(0, x, y) && x < 0.3f);
-    e.params.inset = 1.0f;
-    CHECK(hitAt(0, x, y) && std::fabs(x - 0.5f) < 0.15f);
-    e.params.inset = 0.0f;
-    CHECK(hitAt(1, x, y) && std::hypot(x - 0.2f, y - 0.4f) < 0.15f);
-    CHECK(!hitAt(2, x, y));  // only 2 rings in use
-    // orbit: one turn per bar = a quarter turn in one beat (0.5 s at 120 bpm)
-    e.params.ring[0].angle = 0.0f;
-    e.params.orbit = 1.0f;
-    std::vector<float> L(64), R(64);
-    for (int s = 0; s < int(0.5f * kSr); s += 64) e.process(L.data(), R.data(), 64);
-    float px, py, pz;
-    e.ringPoint(0, px, py, pz);
-    CHECK(std::fabs(px - 0.5f) < 0.03f && py < 0.25f);  // at the top
+        e.touchPoint(0.9f);
+        CHECK(e.hitCount() > 0);
+        const auto& h = e.hit(e.hitCount() - 1);
+        CHECK(std::hypot(h.x - 0.2f, h.y - 0.7f) < 0.15f);
+    }
 }
 
-// each ring in use gathers particles; a ring past Rings does not
-void ringsPull() {
-    Pack p = makePack(48);
-    auto near = [&](int rings) {
+// exchange: a particle's sound takes on its neighbour's as they come close in 3D
+float goertzel(const std::vector<float>& x, float hz) {
+    const float w = 6.2831853f * hz / kSr, c = 2.0f * std::cos(w);
+    float s1 = 0, s2 = 0;
+    for (float v : x) {
+        const float s0 = v + c * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    return std::sqrt(s1 * s1 + s2 * s2 - c * s1 * s2) / float(x.size());
+}
+
+void exchangeFollowsDistance() {
+    auto run = [&](float apart) {
+        Pack p;
+        p.sampleRate = kSr;
+        const float hz[2] = { 220.0f, 1320.0f };
+        for (int i = 0; i < 2; ++i) {
+            Fragment f;
+            f.start = uint32_t(p.audio.size());
+            f.length = uint32_t(kSr * 0.6f);
+            for (uint32_t k = 0; k < f.length; ++k) p.audio.push_back(0.5f * std::sin(6.2831853f * hz[i] * float(k) / kSr));
+            f.feat = { 0.8f, 0.5f, 0.0f, 0.5f, 0.0f };
+            f.homeX = 0.5f + (i ? apart : 0.0f);
+            f.homeY = 0.5f;
+            p.fragments.push_back(f);
+        }
         Engine e;
         e.prepare(kSr);
         e.setPack(&p);
         e.params.pattern = P_REST;
-        e.params.radius = 0.15f;
-        e.params.attrX = 0.25f;
-        e.params.rings = rings;
-        e.params.ring[1] = { 0.75f, 0.5f, 0.5f, 0.0f };
-        render(e, 3.0f, 0.0f);
-        Snapshot s;
-        e.snapshot(s);
-        int c = 0;
-        for (int i = 0; i < s.n; ++i) c += std::hypot(s.x[i] - 0.75f, s.y[i] - 0.5f) < 0.15f;
-        return c;
+        e.params.motion = 0.0f;
+        e.params.pull = 0.0f;
+        e.params.spread = 0.0f;
+        e.params.borrow = 1.0f;
+        e.params.stretch = 0.0f;
+        std::vector<float> L(64), R(64), out;
+        for (int s = 0; s < int(0.2f * kSr); s += 64) e.process(L.data(), R.data(), 64);  // settle, links
+        e.touchFragment(0, 1.0f);
+        for (int s = 0; s < int(0.4f * kSr); s += 64) {
+            e.process(L.data(), R.data(), 64);
+            if (s > int(0.1f * kSr)) out.insert(out.end(), L.begin(), L.end());
+        }
+        return goertzel(out, 1320.0f) / (goertzel(out, 220.0f) + 1e-6f);
     };
-    CHECK(near(2) > near(1) + 3);
+    const float close = run(0.03f), far = run(0.4f);
+    CHECK(far < 0.05f);
+    CHECK(close > 0.5f);
 }
 
 int main() {
@@ -604,8 +612,8 @@ int main() {
         { "the attractor gathers, breathe centres on it", attractorGathers },
         { "touches move through the neighbourhood", touchesVary },
         { "depth is heard", depthIsHeard },
-        { "rings play at their point", ringsPlayAtTheirPoint },
-        { "rings pull", ringsPull },
+        { "the play point plays inside its radius", pointPlaysInsideRadius },
+        { "exchange follows 3D distance", exchangeFollowsDistance },
     };
     for (auto& t : tests) {
         const int before = failures;

@@ -16,7 +16,7 @@ constexpr float kMakerMaxFileSeconds = 300.0f;  // longer files are read up to h
 constexpr int kMakerMaxFiles = 32;
 
 struct MakeSettings {
-    int fragments = 64;  // 2..kMaxFragments
+    int fragments = 128;  // 2..kMaxFragments (MYCEL: 128 chops)
     std::string name;    // shown on the SSP; empty = folder name
 };
 

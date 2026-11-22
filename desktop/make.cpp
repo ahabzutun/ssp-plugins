@@ -1,5 +1,5 @@
 // schwarm-make: the SSP's pack maker on the desktop (same code as on the module).
-//   schwarm-make <pack-folder> <file.wav> [<file.wav> ...] [--fragments 64] [--name NAME]
+//   schwarm-make <pack-folder> <file.wav> [<file.wav> ...] [--fragments 128] [--name NAME]
 #include <cstdio>
 #include <cstdlib>
 #include <string>

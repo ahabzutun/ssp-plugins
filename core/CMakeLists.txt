@@ -2,6 +2,7 @@
 # Needs kette_core (seeded dice, WAV reader); the parent adds it first.
 add_library(schwarm_core STATIC
         src/Engine.cpp
+        src/Cloud.cpp
         src/Pack.cpp
         src/PackMaker.cpp)
 target_include_directories(schwarm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

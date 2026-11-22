@@ -55,10 +55,8 @@ PARAMETER_ID(notes)
 PARAMETER_ID(depth)
 PARAMETER_ID(attrz)
 PARAMETER_ID(view)
-PARAMETER_ID(rings)
-PARAMETER_ID(inset)
-PARAMETER_ID(orbit)
 PARAMETER_ID(pull)
+PARAMETER_ID(tilt)
 // buttons
 PARAMETER_ID(touch)  // touch1..touch6
 PARAMETER_ID(next)
@@ -97,12 +95,6 @@ public:
         I_STOP,  // trigger: silence now; while high: nothing new sounds
         I_DEPTH,
         I_ATTR_Z,
-        I_RING2,  // 0.5: trigger rings 2..6 (Touch triggers ring 1)
-        I_RING3,
-        I_RING4,
-        I_RING5,
-        I_RING6,
-        I_ANGLE,  // added to every ring's angle: +1 (5 V) = a full turn
         I_MAX
     };
     enum { O_MIX_L, O_MIX_R, O_HIT, O_HIT_X, O_HIT_Y, O_ENERGY, O_LEFT, O_RIGHT, O_MAX };
@@ -120,9 +112,7 @@ public:
         Parameter &autoOn, &bars, &hold, &seed;
         Parameter &clockSrc, &bpm, &pan, &follow, &msync, &tcircle, &notes, &depth, &attrZ, &view;
         std::array<Parameter*, kTouchPads> touch{};
-        // rings: ring 1 is attrX/attrY/attrZ; ringX[0] etc. point at those
-        std::array<Parameter*, schwarm::kRings> ringX{}, ringY{}, ringZ{}, ringAngle{};
-        Parameter *rings = nullptr, *inset = nullptr, *orbit = nullptr, *pull = nullptr;
+        Parameter *pull = nullptr, *tilt = nullptr;
         Parameter& next;
     } params_;
 
@@ -136,10 +126,7 @@ public:
     // ---- for the UI (message thread) ----
     void uiSnapshot(schwarm::Snapshot& s);  // latest particle state, copied under a short lock
     ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
-    void touchPad(int pad);                 // soft buttons: trigger ring 1..6 (and select it)
-    int selectedRing() const { return selectedRing_.load(std::memory_order_relaxed); }
-    void selectRing(int k) { selectedRing_.store(jlimit(0, schwarm::kRings - 1, k), std::memory_order_relaxed); }
-    int ringsInUse() const { return jlimit(1, schwarm::kRings, int(val(*params_.rings) + 0.5f)); }
+    void touchPad(int pad);                 // PLAY (and the old pads 2-6): play at the point
     void nextPhrase() { nextRequest_.store(true); }
     void stop();  // STOP button: silence everything now and switch Auto off (message thread)
 
@@ -201,20 +188,19 @@ private:
     std::vector<float> outL_, outR_;
     struct BlockEvent {
         int offset;
-        enum Kind { CLOCK, RESET, TOUCH, NEXT, FOLLOW, STOP, CIRCLE, RING } kind;
+        enum Kind { CLOCK, RESET, TOUCH, NEXT, FOLLOW, STOP, CIRCLE } kind;
         float a, b, c;
     };
     std::vector<BlockEvent> events_;
 
     // inputs: edge detection, internal clock
-    std::array<bool, schwarm::kRings> ringHigh_{};
     bool clockHigh_ = false, resetHigh_ = false, touchHigh_ = false, nextHigh_ = false, stopHigh_ = false;
     double internalPhase_ = 0.0;
     int samplesSinceMidiClock_ = 1 << 30;
 
     // outputs
     int hitTrig_ = 0, leftTrig_ = 0, rightTrig_ = 0, trigLength_ = 240;
-    float depthCv_ = 0.0f, attrZCv_ = 0.0f, angleCv_ = 0.0f;  // read once per block
+    float depthCv_ = 0.0f, attrZCv_ = 0.0f;  // read once per block
     float hitX_ = 0.0f, hitY_ = 0.0f;
 
     // from other threads
@@ -227,7 +213,6 @@ private:
     uint32_t noteRead_ = 0;
     std::atomic<uint32_t> padMask_{ 0 };
     std::atomic<bool> nextRequest_{ false };
-    std::atomic<int> selectedRing_{ 0 };
 
     // auto: seed changes and restored state, applied on the audio thread
     uint32_t lastSeed_ = 0;
@@ -253,7 +238,7 @@ private:
     int recPos_ = 0;                   // audio thread
     std::array<std::atomic<uint32_t>, schwarm::kMaxFragments> fragHits_{};
     std::atomic<uint32_t> directHits_{ 0 }, chainHits_{ 0 };
-    std::array<std::atomic<uint32_t>, 8> eventCount_{};  // by BlockEvent::Kind
+    std::array<std::atomic<uint32_t>, 7> eventCount_{};  // by BlockEvent::Kind
     std::atomic<bool> circleRequest_{ false };
     std::atomic<uint32_t> padEvents_{ 0 }, noteEvents_{ 0 }, touchInEvents_{ 0 };
     std::atomic<bool> holdGateUi_{ false }, followUi_{ false };
