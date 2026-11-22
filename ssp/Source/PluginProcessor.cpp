@@ -233,11 +233,8 @@ void PluginProcessor::onMidiStart(double) {
 
 // ---- packs ----
 
-// Hypha's packs; packs made while it was called Schwarm are still found where they are
 String PluginProcessor::packsRoot() {
-    static const String hypha = "/media/BOOT/hypha/packs", schwarm = "/media/BOOT/schwarm/packs";
-    if (File(hypha).isDirectory() || !File(schwarm).isDirectory()) return hypha;
-    return schwarm;
+    return "/media/BOOT/hypha/packs";
 }
 
 PluginProcessor::PackInfo PluginProcessor::packInfo() {
@@ -329,6 +326,10 @@ void PluginProcessor::loadPackAsync(const String& folder) {
 void PluginProcessor::loadPackJob(String folder) {
     std::unique_ptr<Pack> pack;
     std::string err;
+    // patches saved while the packs lived in /media/BOOT/schwarm/packs
+    const String oldRoot = "/media/BOOT/schwarm/packs/";
+    if (folder.startsWith(oldRoot) && !File(folder).isDirectory())
+        folder = packsRoot() + "/" + folder.substring(oldRoot.length());
     if (folder.isNotEmpty()) pack = loadPack(folder.toStdString(), err);
 
     PackInfo done;

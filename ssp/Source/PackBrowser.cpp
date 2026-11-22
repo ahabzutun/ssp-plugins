@@ -131,14 +131,23 @@ void PackBrowser::drawView(Graphics& g) {
             g.drawText("not a pack: needs audio.wav and fragments.txt", 910, y, 600, 32, Justification::centredLeft);
             y += 34;
         }
-        for (const auto& line : e.summary) {
-            if (y > 400) break;
+        // the SSP's button grid starts at y 379 below this column: stop above it
+        const int yMax = 372, rowH2 = 34;
+        const int rows = (yMax - y) / rowH2;
+        const int n = e.summary.size();
+        for (int k = 0; k < n; ++k) {
+            if (k == rows - 1 && n > rows) {
+                g.setColour(Colours::grey);
+                g.drawText("+ " + String(n - k) + " more", 1030, y, 480, 32, Justification::centredLeft);
+                break;
+            }
+            const String& line = e.summary[k];
             const String key = line.upToFirstOccurrenceOf(" ", false, false);
             g.setColour(accent);
             g.drawText(key, 910, y, 120, 32, Justification::centredLeft);
             g.setColour(Colours::white);
             g.drawText(line.fromFirstOccurrenceOf(" ", false, false), 1030, y, 480, 32, Justification::centredLeft, true);
-            y += 34;
+            y += rowH2;
         }
     }
 

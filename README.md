@@ -303,10 +303,12 @@ of the list, so mappings stay where they are across updates.
 
 ## Packs
 
-A pack is a folder in `/media/BOOT/hypha/packs/` (packs made while Hypha was called Schwarm, in
-`/media/BOOT/schwarm/packs/`, are used from there as long as no `hypha/packs` folder exists) with `audio.wav` (all fragments back to back),
+A pack is a folder in `/media/BOOT/hypha/packs/` with `audio.wav` (all fragments back to back),
 `fragments.txt` (one line per fragment) and `pack.txt` (name and sources). Up to 128 fragments and
 3 minutes of audio.
+
+Coming from Schwarm: move `/media/BOOT/schwarm/packs` to `/media/BOOT/hypha/packs`. Patches that
+still point at the old folder find their pack in the new one.
 
 **On the module**: copy WAVs to `/media/BOOT/samples` (subfolders are fine). PACKS →
 *+ new pack from samples*. Push an encoder to open a folder or pick a file (`*` = picked); push

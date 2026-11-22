@@ -194,18 +194,18 @@ void MakeView::drawView(Graphics& g) {
                                        Justification::centredLeft);
 
     // status / progress
-    const int sy = 340;
+    const int sy = 328;  // status stays above the SSP's button grid (y 379)
     if (info.busy) {
         g.setColour(Colour(0xff1c2a2e));
         g.fillRect(x, sy, 600, 10);
         g.setColour(kParticle);
         g.fillRect(float(x), float(sy), 600.0f * info.progress, 10.0f);
     }
-    g.setFont(Font(FontOptions(18, Font::plain)));
+    g.setFont(Font(FontOptions(16, Font::plain)));
     g.setColour(info.status.startsWith("failed") ? Colours::red : Colours::white);
     g.drawFittedText(info.busy ? info.status : (info.status.isEmpty() ? String("push an encoder to pick files, MAKE when ready")
                                                                        : info.status),
-                     x, sy + 14, 600, 44, Justification::centredLeft, 2);
+                     x, sy + 12, 600, 36, Justification::centredLeft, 2);
 
     g.setColour(Colours::darkgrey);
     g.drawText("push: open / pick    push enc 2: pick whole folder    enc 4: fragments", 20, 440, 860, 30,
