@@ -581,6 +581,20 @@ void Engine::touchFragment(int i, float velocity) {
     fire(i, clampf(velocity, 0.0f, 1.0f), 0, true, 0.0f, false);
 }
 
+int Engine::nearestAwake(float x, float y) const {
+    int best = -1;
+    float bd = 1e9f;
+    for (int i = 0; i < n_; ++i) {
+        if (now_ < p_[i].restUntil) continue;
+        const float dx = p_[i].x - x, dy = p_[i].y - y, d = dx * dx + dy * dy;
+        if (d < bd) {
+            bd = d;
+            best = i;
+        }
+    }
+    return best >= 0 ? best : nearest(x, y);
+}
+
 int Engine::nearest(float x, float y) const {
     int best = -1;
     float bd = 1e9f;
@@ -794,7 +808,9 @@ void Engine::playStep() {
     const auto& st = phrase_.steps[step];
     if (!st.on) return;
     if (state_ == State::Returning && step % 4 != 0) return;  // returning: only on the beat
-    const int i = nearest(st.x, st.y);
+    // the nearest particle that is not resting: a repeated step moves on to the neighbours
+    // instead of playing the same fragment every time
+    const int i = nearestAwake(st.x, st.y);
     if (i < 0) return;
     float offset = 0.0f;
     if (phrase_.pitchSet == 1) {

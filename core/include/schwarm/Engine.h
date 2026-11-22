@@ -234,6 +234,7 @@ private:
     static float descDistance(const std::array<float, 7>& a, const std::array<float, 7>& b);
     void playStep();
     int nearest(float x, float y) const;
+    int nearestAwake(float x, float y) const;  // nearest that is not resting (else nearest)
 
     float sr_ = 48000.0f;
     const Pack* pack_ = nullptr;

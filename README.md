@@ -1,73 +1,263 @@
 # Schwarm
 
-A particle-network sampler for the Percussa SSP. A pack of short fragments lives as a swarm of particles in a 2D field. Particles that are close to each other (in the field, and by how alike they sound if Likeness is up) are linked. When one sounds, part of the hit travels down one or two of its links and sets off the neighbours after a delay that grows with distance. Motion patterns move the swarm around, so the links and the music keep changing.
+A particle-network sampler for the Percussa SSP.
 
-Spec: https://claude.ai/artifact/AxUzzjUgm6eCfDuq3m569w
+A pack of short sound fragments lives on screen as a swarm of particles. Each particle is one
+fragment. Particles that are close to each other are linked. When a particle sounds, part of the
+hit travels down one or two of its links and sets off a neighbour a little later, which may set
+off its own neighbours, and so on. Motion patterns move the swarm around, so the links, and with
+them the music, keep changing.
 
-## Layout
+Design spec: https://claude.ai/artifact/AxUzzjUgm6eCfDuq3m569w
+
+---
+
+## Quick start
+
+1. Add Schwarm to a slot and **patch Mix L and Mix R** to outputs (or into a mixer). The SSP only
+   runs modules that are patched; until then the field says *not running*.
+2. Right shift **PACKS**, pick a pack, right shift **LOAD**. No packs yet? Pick
+   *+ new pack from samples* (see [Packs](#packs)).
+3. Press soft buttons **1–6** to touch the swarm. Each press plays a particle; chains follow.
+4. For sound without touching: AUTO page, **Auto** on. Schwarm plays phrases on the clock.
+5. **STOP** (left arrow) silences everything and switches Auto off.
+
+---
+
+## The screen
+
+```
+ schwarm : particle-network sampler @ ahabzutun         (SSP title line)
+ MELODIC  64 fragments                    apart  [====    ]  6 voices
+ PLAY 1/8    pattern: orbit      o o o o ...  phrase 3   clock: internal 120 bpm
++--------------------------------------------------------------------------+
+|        .   o       o --- O         (o)                .                   |
+|   (o)      o --- o          +            (o)       o                      |
+|        o        o     \   ( + )   <- the circle      o                    |
+|   (o)        o         O       (o)                (o)                     |
++--------------------------------------------------------------------------+
+ [ Attract X ] [ Attract Y ] [ Radius ] [ Velocity ]      [1][2][3][4]
+                                                          [5][6][H][N]
+```
+
+**Particles** (filled dots): one per fragment. Bigger = currently swelling; bright = just played.
+**Lines**: links. They light up as a hit runs along them. Orange lines: one particle is borrowing
+sound from its neighbour (Borrow).
+
+**The circle with the cross** is the **attractor**. Its centre is *Attract X / Attract Y* and its
+size is *Radius* (PLAY page, or the Attract X/Y inputs). It does three things:
+- particles that wander inside the circle are pulled towards its centre, so sounds gather there;
+- the **Touch input** plays the particle nearest the cross;
+- with **Follow** on, the attractor is moved by the incoming audio (see Follow).
+
+With a tiny Radius (0.02) the circle has almost no pull; turn it up to make the swarm gather.
+
+**The six small faint circles** are where the **touch pads** strike: buttons 1–3 are the top row
+(left, middle, right), 4–6 the bottom row. A pad plays whichever particle is nearest its spot at
+that moment. Because the swarm moves, the same pad plays different fragments over time; in a
+still swarm (pattern *rest*, Motion 0) a pad always plays the same one.
+
+**Status rows**: pack and fragment count; the state of the swarm (*apart*, *merging*, *returning*,
+see Auto) with its energy bar; voices sounding; current page and pattern; in Auto, the 16 phrase
+steps and the phrase number; the clock.
+
+---
+
+## Controls
+
+Up / down change the parameter page; the four encoders change the four parameters shown.
+Push an encoder while turning for fine steps.
+
+| page    | encoder 1 | encoder 2   | encoder 3    | encoder 4   |
+|---------|-----------|-------------|--------------|-------------|
+| PLAY    | Attract X | Attract Y   | Radius       | Velocity    |
+| NETWORK | Reach     | Likeness    | Spread       | Rest        |
+| MOTION  | Pattern   | Motion      | Rate         | Swell       |
+| SOUND   | Stretch   | Grain ms    | Grain spread | Borrow      |
+| TONE    | Pitch     | Delay       | Level        | Pan         |
+| AUTO    | Auto      | Phrase bars | Hold         | Seed        |
+| CLOCK   | Clock     | Int BPM     | Sync         | Motion sync |
+| INPUT   | Follow    |             |              |             |
+
+**PLAY**
+- *Attract X / Y*: where the attractor sits (0–1 across / down the field).
+- *Radius*: how far the attractor pulls (0.02 = hardly at all, 0.6 = most of the field).
+- *Velocity*: how hard pads and the Touch input play (also scales phrase steps).
+
+**NETWORK**: how hits travel.
+- *Reach*: links per particle (2–6). More links = more possible paths.
+- *Likeness*: 0 = links go to the nearest particles on screen; higher = to particles that also
+  *sound* alike.
+- *Spread*: how much of a hit is passed on. Low: single notes. Around 0.8: short chains.
+  Above 1: long, branching cascades (Schwarm limits them, they always die out).
+- *Rest*: how long a particle stays quiet after it played (0.02–2 s). A resting particle stores
+  what reaches it and fires once rested. Long Rest = sparser, more varied; short = busier.
+
+**MOTION**
+- *Pattern*: 24 ways of moving the swarm (rest, orbit, clusters, tide, breathe, lattice, swirl,
+  scatter, ring, spiral, pendulum, lanes, split, pulse, snake, blob, shear, vortex, rain, planets,
+  weave, mirror, tangle, columns). Changing pattern blends over 2 s.
+- *Motion*: 0 = particles stay at their home (placed by sound: brighter to the right, noisier
+  lower down); 1 = they follow the pattern fully.
+- *Rate*: speed of the pattern (0.15–3).
+- *Swell*: how much particles grow when they play (and so how much they stretch, see Stretch).
+
+**SOUND**
+- *Stretch*: 0 = fragments play as recorded. Higher = after the first 20 ms (the attack stays
+  intact) a fragment turns into overlapping grains and lasts up to 8× longer; bigger (swollen)
+  particles stretch more.
+- *Grain ms / Grain spread*: grain length (20–120 ms) and how much each grain wanders from the
+  play position.
+- *Borrow*: a stretched particle mixes in grains of its nearest neighbour when they are close.
+
+**TONE**
+- *Pitch*: −24 to +24 semitones (speed changes with it, like tape).
+- *Delay*: how long hits take to travel along links (scaled by distance; 20 ms – 1 s).
+- *Level*, *Pan* (on = position across the field sets the stereo position).
+
+**AUTO**: Schwarm plays by itself.
+- *Auto*: on = a 16-step phrase plays on the clock. Each step plays the particle nearest one of a
+  few points in the field (skipping resting ones), and the chains do the rest.
+- *Phrase bars*: how many bars a phrase repeats before Schwarm picks a new one (1–16).
+  Each new phrase is chosen to differ from the last eight.
+- *Hold*: keep the current phrase (motion and chains go on). After releasing Hold the next
+  phrase comes at the end of the current one's bars (at once if they have already passed while
+  held); press **Next** to change right away.
+- *Seed*: picks a different sequence of phrases. The same seed and pack replay the same sequence.
+
+In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) → *merging*
+(denser, more stretch and borrowing, pulled together) → *returning* (thin, quiet, recovering) →
+*apart*. Busy playing uses up energy and moves it on; quiet lets it recover.
+
+**CLOCK**
+- *Clock*: auto (Clock input if patched, else MIDI clock if running, else internal), internal,
+  clock in, midi.
+- *Int BPM*: tempo of the internal clock.
+- *Sync*: hits travelling along links arrive on the clock's 16ths.
+- *Motion sync*: the swarm moves with the tempo (Rate 1.00 = speed at 120 bpm).
+
+**INPUT**
+- *Follow*: with audio in Follow L (and R), every onset in that audio touches the swarm, and the
+  attractor follows the audio: brightness moves it across, loudness up and down.
+
+**Buttons**
+- 1–6: touch pads. 7: **Hold** (on/off). 8: **Next** phrase.
+- Left arrow: **STOP**. Right shift: **PACKS** / **LOAD** / **MAKE**. Left shift: **BACK**.
+
+---
+
+## Inputs and outputs
+
+| input | |
+|---|---|
+| Clock | 16th-note clock (trigger) |
+| Reset | phrase back to step 1, travelling hits dropped |
+| Touch | gate: plays the particle nearest the attractor; the voltage sets velocity |
+| Attract X, Attract Y | CV added to the knobs (±5 V = ±half the field) |
+| Motion, Stretch, Borrow | CV added to the knobs |
+| Hold | gate: holds the phrase while high |
+| Next | trigger: next phrase |
+| Follow L, Follow R | audio for Follow |
+| Stop | trigger: silence now. While high, nothing new sounds |
+
+| output | |
+|---|---|
+| Mix L, Mix R | audio |
+| Hit | 5 ms trigger whenever a particle plays |
+| Hit X, Hit Y | position of the last particle that played (0–1, held) |
+| Energy | the swarm's energy (Auto), 0–1 |
+| Left zone, Right zone | Hit triggers for the left and right third of the field |
+
+Hit, Hit X/Y and the zones are good for driving other voices from the swarm.
+
+---
+
+## MIDI
+
+Schwarm takes MIDI in three ways. Set them on Schwarm's MIDI page (TheTechnobear's system menu).
+
+**A setup that works well**
+1. **MIDI in**: your controller or sequencer. Schwarm remembers it by name and reconnects when
+   USB devices come up in another order.
+2. **Channel**: give Schwarm its **own channel** (not "all"). On "all" every message meant for
+   other modules reaches Schwarm too.
+3. **Note input on** if you want to play it from keys: notes C2–C6 play across the field from
+   left to right (height = Attract Y), velocity = loudness. Every note plays the nearest particle,
+   so playing a melody walks through the swarm.
+4. **Clock**: send MIDI clock and set Clock to *auto* or *midi* (24 clocks per quarter, Schwarm
+   steps on 16ths). A MIDI Start resets the phrase when transport input is on in the MIDI settings.
+5. **MIDI learn** (CC → parameter) for continuous controls: Attract X / Y (move the circle around
+   with two knobs), Radius, Motion, Spread, Stretch, Borrow, Rate, Pitch. Map a button to **Hold**
+   or **Next** if you like.
+
+**Avoid** mapping a stream of notes or a moving CC (a sequencer track, an LFO) to the touch pads:
+every message becomes a touch, so the same spot plays over and over. Use note input for that.
+
+The SSP keeps MIDI mappings by parameter position. New parameters are only ever added at the end
+of the list, so mappings stay where they are across updates.
+
+---
+
+## Packs
+
+A pack is a folder in `/media/BOOT/schwarm/packs/` with `audio.wav` (all fragments back to back),
+`fragments.txt` (one line per fragment) and `pack.txt` (name and sources). Up to 128 fragments and
+3 minutes of audio.
+
+**On the module**: copy WAVs to `/media/BOOT/samples` (subfolders are fine). PACKS →
+*+ new pack from samples*. Push an encoder to open a folder or pick a file (`*` = picked); push
+encoder 2 to pick every WAV in the folder; encoder 4 sets the number of fragments. Right shift
+**MAKE**: the pack is written (named after the folder) and loaded. Up to 32 files, the first 5
+minutes of each.
+
+**On a computer**:
+```
+python3 tools/schwarm-pack.py packs/mine a.wav b.wav --fragments 64 --name "mine"
+scripts/deploy-packs.sh ssp-wifi packs
+```
+
+Material with clear attacks chops cleanly; long smooth sounds are cut evenly. Mixing a few
+contrasting sources (a loop, a pad, a voice) gives the most interesting swarms.
+
+---
+
+## When something seems wrong
+
+- **"not running – patch Mix L / Mix R"**: the SSP does not run unpatched modules.
+- **It plays although nothing is touching it**: Auto is on, or something is coming in: the Touch
+  or Follow input, MIDI notes, MIDI mappings on the pads.
+- **The same sample over and over**: a pad (or a MIDI mapping on a pad) is being hit in a still
+  swarm, or the pattern gathers everything in one place (*blob*) with a large Radius. Raise
+  Motion, change the pattern, or shorten Rest.
+- **Hold seems to do nothing**: Hold keeps the phrase; the change only shows at the end of the
+  phrase. Press Next.
+
+**Diagnostics** (from a shell on the SSP):
+```
+touch /tmp/schwarm-debug   # every 2 s: /tmp/schwarm-state.txt (settings, inputs, MIDI, hits)
+touch /tmp/schwarm-rec     # the next 10 s of Mix L/R in /tmp/schwarm-rec.wav
+```
+`rm /tmp/schwarm-debug` stops the state file.
+
+---
+
+## Building
 
 ```
 core/      engine (plain C++17, no JUCE): Pack, PackMaker, Engine
-desktop/   schwarm-tests, schwarm-render (offline renderer), schwarm-make, schwarm-bench
+desktop/   schwarm-tests, schwarm-render, schwarm-make, schwarm-bench
 ssp/       the SSP plugin (TheTechnobear's framework)
-tools/     schwarm-pack.py: audio files -> pack folder
+tools/     schwarm-pack.py
 scripts/   build-ssp.sh, deploy.sh, deploy-packs.sh, test.sh
 toolchain/ xcSSP-appleclang.cmake (cross-compile from macOS)
 ```
 
-Next to this folder it expects `../kette` (its core provides the dice and the WAV reader) and `../SSP-technobear`. `KETTE_ROOT` and `TB_SSP_ROOT` override both.
-
-## Use
+Next to this folder it expects `../kette` (its core provides the dice and the WAV reader) and
+`../SSP-technobear`; `KETTE_ROOT` and `TB_SSP_ROOT` override both.
 
 ```
-scripts/test.sh                                  # engine tests
-python3 tools/schwarm-pack.py packs/mine a.wav b.wav --fragments 48
-scripts/test.sh packs/mine                       # tests + 30 s renders of auto and touch mode
-scripts/build-ssp.sh                             # -> build-ssp/schwarm.so
-scripts/deploy.sh ssp-wifi                       # -> /media/BOOT/plugins/schwarm.so
-scripts/deploy-packs.sh ssp-wifi packs           # -> /media/BOOT/schwarm/packs/<name>
+scripts/test.sh                  # engine tests
+scripts/test.sh packs/mine       # + 30 s renders of auto and touch mode
+scripts/build-ssp.sh             # -> build-ssp/schwarm.so
+scripts/deploy.sh ssp-wifi       # -> /media/BOOT/plugins/schwarm.so, then restart the SSP
 ```
-
-Restart the SSP after deploying the plugin. Packs can also be made on the module itself (below);
-`build-desktop/schwarm-make` runs that same code on the desktop.
-
-## On the SSP
-
-The SSP only runs modules that are patched: connect Mix L/R (or anything that ends at an output).
-
-Main view: the field, two status rows above it, one row of four parameters below. Up/down change the page:
-
-| page    | 1         | 2           | 3      | 4           |
-|---------|-----------|-------------|--------|-------------|
-| PLAY    | Attract X | Attract Y   | Radius | Velocity    |
-| NETWORK | Reach     | Likeness    | Spread | Rest        |
-| MOTION  | Pattern   | Motion      | Rate   | Swell       |
-| SOUND   | Stretch   | Grain ms    | Grain spread | Borrow |
-| TONE    | Pitch     | Delay       | Level  | Pan         |
-| AUTO    | Auto      | Phrase bars | Hold   | Seed        |
-| CLOCK   | Clock     | Int BPM     | Sync   | Motion sync |
-| INPUT   | Follow    |             |        |             |
-
-Sync snaps chain arrivals to the clock's 16ths. Motion sync makes the swarm move with the clock's tempo:
-Rate 1.00 is the speed at 120 bpm, 240 bpm moves twice as fast.
-
-Soft buttons: 1-6 touch fixed spots in the field (top row left/middle/right, bottom row left/middle/right),
-7 Hold (latching), 8 Next phrase. Left arrow: STOP (silences everything including tails, switches Auto off).
-Right shift: PACKS, then LOAD in the pack list; left shift: BACK.
-
-**Making a pack on the module:** copy WAVs to `/media/BOOT/samples` (subfolders are fine). PACKS, pick
-"+ new pack from samples", then browse: push an encoder to open a folder or pick a file (encoder 2 push picks
-the whole folder), encoder 4 sets the number of fragments, right shift MAKE. The pack is written to
-`/media/BOOT/schwarm/packs/<folder name>` and loaded. Up to 32 files, 5 minutes each are read.
-
-Inputs: Clock, Reset, Touch (gate; touches at the attractor, level = velocity), Attract X/Y, Motion, Stretch,
-Borrow (CV, added to the knob), Hold (gate), Next (trigger), Follow L/R (audio: onsets touch the swarm,
-brightness and level steer the attractor when Follow is on), Stop (trigger silences; while high nothing new sounds).
-
-Outputs: Mix L/R, Hit (5 ms trigger per sounding particle), Hit X/Y (held), Energy, Left zone / Right zone
-(hit triggers for the outer thirds of the field).
-
-MIDI: notes touch the field (C2 left to C6 right, at Attract Y), MIDI clock and start drive the clock when Clock is
-`auto` or `midi`. The MIDI input is saved by name, so it reconnects when USB devices come up in another order.
-
-Clock `auto` uses the Clock input if it is patched, else MIDI clock if it is running, else the internal clock.
