@@ -310,6 +310,11 @@ A pack is a folder in `/media/BOOT/hypha/packs/` with `audio.wav` (all fragments
 Coming from Schwarm: move `/media/BOOT/schwarm/packs` to `/media/BOOT/hypha/packs`. Patches that
 still point at the old folder find their pack in the new one.
 
+**Deleting a pack**: on the PACKS page, select it and push soft button 8 (DELETE) twice; the first
+push only asks (SURE?), any other button keeps the pack. The folder is removed from the card. A
+pack that is loaded stays in memory until you load another, but patches that use it will not find
+it next time.
+
 **On the module**: copy WAVs to `/media/BOOT/samples` (subfolders are fine). PACKS →
 *+ new pack from samples*. Push an encoder to open a folder or pick a file (`*` = picked); push
 encoder 2 to pick every WAV in the folder; encoder 4 sets the number of fragments (128, as in

@@ -1,6 +1,7 @@
 #include "PackBrowser.h"
 
 #include <algorithm>
+#include <cstdio>
 
 PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake)
     : base_type(&p), processor_(p), onDone_(std::move(onDone)), onMake_(std::move(onMake)) {
@@ -47,17 +48,68 @@ void PackBrowser::scan() {
 
 void PackBrowser::editorShown() {
     base_type::editorShown();
+    armed_ = -1;
+    note_.clear();
     scan();
 }
 
 void PackBrowser::move(int delta) {
+    if (delta != 0) {
+        armed_ = -1;
+        note_.clear();
+    }
     if (entries_.empty()) return;
     selected_ = std::clamp(selected_ + delta, 0, int(entries_.size()) - 1);
     if (selected_ < offset_) offset_ = selected_;
     if (selected_ >= offset_ + kRows) offset_ = selected_ - kRows + 1;
 }
 
+bool PackBrowser::deletable(int i) const {
+    return i >= 0 && i < int(entries_.size()) && entries_[size_t(i)].path.isNotEmpty() && !entries_[size_t(i)].make;
+}
+
+// Deletes the selected pack folder, but only one directly inside packsRoot().
+void PackBrowser::deleteSelected() {
+    armed_ = -1;
+    if (!deletable(selected_)) return;
+    const File dir(entries_[size_t(selected_)].path);
+    const File root(PluginProcessor::packsRoot());
+    const String name = dir.getFileName();
+    if (!dir.isDirectory() || dir.getParentDirectory() != root) {
+        note_ = "not deleted: " + name + " is not in " + root.getFullPathName();
+        return;
+    }
+    const bool loaded = processor_.packInfo().path == dir.getFullPathName();
+    if (dir.deleteRecursively()) {
+        note_ = "deleted " + name + (loaded ? " (it stays loaded until you load another)" : "");
+        fprintf(stderr, "hypha: deleted pack %s\n", dir.getFullPathName().toRawUTF8());
+    } else {
+        note_ = "could not delete " + name;
+    }
+    const int keep = selected_;
+    scan();
+    selected_ = std::clamp(keep, 0, int(entries_.size()) - 1);
+    offset_ = std::clamp(offset_, 0, std::max(0, selected_));
+    if (selected_ < offset_ || selected_ >= offset_ + kRows) offset_ = std::max(0, selected_ - kRows / 2);
+}
+
+void PackBrowser::onButton(unsigned btn, bool v) {
+    base_type::onButton(btn, v);
+    if (v) return;  // act on release
+    if (btn != 7) {
+        armed_ = -1;
+        return;
+    }
+    if (!deletable(selected_)) return;
+    if (armed_ == selected_) deleteSelected();
+    else {
+        armed_ = selected_;
+        note_.clear();
+    }
+}
+
 void PackBrowser::loadSelected() {
+    armed_ = -1;
     if (selected_ >= 0 && selected_ < int(entries_.size()) && entries_[selected_].make) {
         if (onMake_) onMake_();
         return;
@@ -151,12 +203,27 @@ void PackBrowser::drawView(Graphics& g) {
         }
     }
 
-    // what is loaded now
+    // soft button 8 (bottom right of the SSP's button grid): DELETE, then SURE? once armed
+    if (deletable(selected_)) {
+        const bool armed = armed_ == selected_;
+        g.setColour(armed ? Colours::red : Colours::grey);
+        g.setFont(Font(FontOptions(22, Font::bold)));
+        g.drawText(armed ? "SURE?" : "DELETE", 1200, 429, 100, 50, Justification::centred);
+    }
+
+    // what is loaded now, or what DELETE is about to do / did
     const auto info = processor_.packInfo();
     g.setFont(Font(FontOptions(20, Font::plain)));
     g.setColour(Colours::grey);
     String line = "loaded: " + info.name;
     if (info.loading) line = info.status;
     else if (info.status.isNotEmpty()) line += "  (" + info.status.replaceCharacters("\n", " ") + ")";
+    if (armed_ >= 0 && armed_ == selected_) {
+        g.setColour(Colours::red);
+        line = "push DELETE again to delete " + entries_[size_t(armed_)].name + " for good - any other button keeps it";
+    } else if (note_.isNotEmpty()) {
+        g.setColour(Colours::white);
+        line = note_;
+    }
     g.drawText(line, 20, 440, 860, 30, Justification::centredLeft, true);
 }
