@@ -176,11 +176,9 @@ void MakeView::drawView(Graphics& g) {
     // right: what will go in (the column ends left of the SSP's menu buttons, x 1529)
     const int x = 910, w = 600;
     double total = 0;
-    int oneShots = 0;
     for (const auto& p : picked_) {
         const double s = seconds(File(p));
         total += std::min(double(kette::kKitMakerMaxFileSeconds), s);
-        if (s > 0.0 && s <= kette::kOneShotSeconds) ++oneShots;
     }
     g.setFont(Font(FontOptions(22, Font::plain)));
     g.setColour(Colours::white);
@@ -195,10 +193,10 @@ void MakeView::drawView(Graphics& g) {
                                        Justification::centredLeft);
     g.setColour(kAccent);
     String plan;
-    if (picked_.isEmpty()) plan = "up to 8 hits: short files as they are, longer ones chopped at their attacks";
-    else if (oneShots == picked_.size() && oneShots <= 8) plan = String(oneShots) + " hits, in the order picked";
-    else plan = "chopped at the attacks, the 8 most different hits kept, low to high";
-    g.drawFittedText(plan, x, 296, w, 26, Justification::centredLeft, 1);
+    if (picked_.isEmpty()) plan = "short files are hits as they are, long ones are chopped at their attacks";
+    else plan = "sorted by sound: 1 kick 2 rim 3 snare 4 clap 5 perc 6 tom 7 hat 8 open hat";
+    g.setFont(Font(FontOptions(16, Font::plain)));
+    g.drawFittedText(plan, x, 300, w, 24, Justification::centredLeft, 1);
 
     // status / progress
     const int sy = 328;  // status stays above the SSP's button grid (y 379)

@@ -14,7 +14,9 @@ namespace {
 constexpr float kTrigThreshold = 0.2f;   // ~1 V on the SSP's ±5 V range
 constexpr float kTrigHysteresis = 0.1f;  // falls below 0.1 to re-arm
 constexpr int kMidiTicksPerStep = 6;     // 24 PPQN clock, 16th-note steps
-constexpr int kDefaultNoteBox1 = 36;     // notes 36..43 fire boxes 1..8 by default (GM kick upwards)
+// default MIDI notes per box, General MIDI drums as the kit maker lays them out:
+// kick, side stick, snare, clap, electric snare (perc), low tom, closed hat, open hat
+constexpr int kDefaultNotes[8] = { 36, 37, 38, 39, 40, 41, 42, 46 };
 const int kLockChoices[] = { 0, 1, 2, 4, 8 };
 
 // The example graph from the design spec, until there is an editor for graphs.
@@ -106,7 +108,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::level, "Level", 0.0f, 2.0f, 1.0f));
     for (int b = 0; b < kBoxes; ++b)
         params.add(std::make_unique<ssp::BaseIntParameter>(boxParamId(ID::note, b), "Note " + String(b + 1), 0, 127,
-                                                           kDefaultNoteBox1 + b));
+                                                           kDefaultNotes[b]));
     // momentary soft buttons; the callback catches presses shorter than an audio block
     for (int b = 0; b < kBoxes; ++b)
         params.add(std::make_unique<ssp::BaseBoolParameter>(boxParamId(ID::hit, b), "Hit " + String(b + 1), false,

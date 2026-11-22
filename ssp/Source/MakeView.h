@@ -8,7 +8,8 @@
 #include "ssp/editors/BaseEditor.h"
 
 // Make a kit on the module: browse PluginProcessor::samplesRoot(), pick WAV files, make
-// (kette::buildKit: short files are hits as they are, longer ones are chopped, 8 hits kept).
+// (kette::buildKit: short files are hits as they are, longer ones are chopped, and each hit goes
+// to the box of the drum it sounds most like).
 //   any encoder / up-down : move through the list
 //   encoder push          : open folder / pick or unpick a file
 //   encoder 2 push        : (on a file) pick or unpick every WAV in this folder

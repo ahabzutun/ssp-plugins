@@ -316,23 +316,56 @@ void resamplesToOutputRate() {
 // ---- kit maker ----
 
 // drum-like test sounds at 48 kHz
+enum Drum { KICK, SNARE, HAT, CLAP, RIM, TOM, OPENHAT, COWBELL };
 std::vector<double> drum(int kind, double seconds, uint32_t seed) {
     Rng r;
     r.seed(seed);
     const size_t n = size_t(seconds * 48000);
     std::vector<double> x(n);
-    double lp = 0, ph = 0;
+    double lp = 0, bp1 = 0, bp2 = 0, ph = 0;
+    const double tau = 2.0 * 3.14159265;
     for (size_t i = 0; i < n; ++i) {
         const double t = double(i) / 48000.0, noise = r.uniform() * 2.0 - 1.0;
         double v = 0;
-        if (kind == 0) {  // kick: falling sine
-            ph += 2.0 * 3.14159265 * (50.0 + 120.0 * std::exp(-t * 30.0)) / 48000.0;
-            v = std::sin(ph) * std::exp(-t * 7.0);
-        } else if (kind == 1) {  // snare: tone + noise
-            v = (0.5 * std::sin(2.0 * 3.14159265 * 190.0 * t) + 0.7 * noise) * std::exp(-t * 18.0);
-        } else {  // hat: high-passed noise
-            lp += 0.3 * (noise - lp);
-            v = (noise - lp) * std::exp(-t * 60.0);
+        switch (kind) {
+            case KICK:  // falling sine
+                ph += tau * (50.0 + 120.0 * std::exp(-t * 30.0)) / 48000.0;
+                v = std::sin(ph) * std::exp(-t * 7.0);
+                break;
+            case SNARE:  // tone + noise
+                v = (0.5 * std::sin(tau * 190.0 * t) + 0.7 * noise) * std::exp(-t * 18.0);
+                break;
+            case HAT:
+            case OPENHAT:  // high-passed noise
+                lp += 0.3 * (noise - lp);
+                v = (noise - lp) * std::exp(-t * (kind == HAT ? 60.0 : 7.0));
+                break;
+            case CLAP: {  // three noise bursts 10 ms apart, band-passed around 1.2 kHz, then a tail
+                // state-variable filter, f = 1.2 kHz, q = 1
+                const double fc = 2.0 * std::sin(3.14159265 * 1200.0 / 48000.0);
+                bp2 += fc * bp1;                       // low
+                const double hpv = noise - bp2 - bp1;  // high
+                bp1 += fc * hpv;                       // band
+                const double band = 2.0 * bp1;
+                double env = std::exp(-t * 25.0) * 0.5;
+                for (int k = 0; k < 3; ++k) {
+                    const double tk = t - 0.011 * k;
+                    if (tk >= 0 && tk < 0.009) env = std::max(env, std::exp(-tk * 400.0));
+                }
+                v = 3.0 * band * env;
+                break;
+            }
+            case RIM:  // short click + 1.7 kHz ping
+                v = (0.8 * std::sin(tau * 1700.0 * t) + (t < 0.002 ? noise : 0.0)) * std::exp(-t * 90.0);
+                break;
+            case TOM:  // tonal, 140 Hz falling a little
+                ph += tau * (130.0 + 40.0 * std::exp(-t * 20.0)) / 48000.0;
+                v = std::sin(ph) * std::exp(-t * 9.0);
+                break;
+            case COWBELL:  // two metallic square-ish tones
+                v = 0.5 * (std::tanh(4.0 * std::sin(tau * 540.0 * t)) + std::tanh(4.0 * std::sin(tau * 800.0 * t))) *
+                    std::exp(-t * 14.0);
+                break;
         }
         x[i] = 0.8 * v;
     }
@@ -351,7 +384,7 @@ std::vector<std::string> listWavs(const std::string& dir) {
     return out;
 }
 
-double zeroCrossings(const std::string& path) {
+[[maybe_unused]] double zeroCrossings(const std::string& path) {
     Sample s;
     std::string err;
     if (!loadWav(path, s, err)) return -1;
@@ -360,14 +393,42 @@ double zeroCrossings(const std::string& path) {
     return z / double(s.data.size());
 }
 
-void kitFromOneLoop() {
+std::string freshDir(const char* name) {
     namespace fs = std::filesystem;
-    const std::string tmp = (fs::temp_directory_path() / "kette-kitmaker").string();
+    const std::string tmp = (fs::temp_directory_path() / name).string();
     fs::remove_all(tmp);
     fs::create_directories(tmp);
+    return tmp;
+}
+
+void rolesGoToTheirBoxes() {
+    const std::string tmp = freshDir("surge-kitmaker-roles");
+    // picked in a scrambled order, each named after something it is not
+    const struct { int kind; double sec; const char* file; } in[] = {
+        { HAT, 0.15, "a" }, { COWBELL, 0.4, "b" }, { TOM, 0.6, "c" }, { CLAP, 0.4, "d" },
+        { KICK, 0.8, "e" }, { OPENHAT, 0.9, "f" }, { RIM, 0.1, "g" }, { SNARE, 0.4, "h" },
+    };
+    std::vector<std::string> files;
+    for (const auto& i : in) {
+        files.push_back(tmp + "/" + i.file + ".wav");
+        writeWav(files.back(), drum(i.kind, i.sec, 7));
+    }
+    const auto r = buildKit(files, tmp + "/kit");
+    CHECK(r.ok);
+    CHECK(r.hits == kBoxes);
+    const char* expect[kBoxes] = { "1-kick e", "2-rim g", "3-snare h", "4-clap d", "5-perc b", "6-tom c", "7-hat a", "8-open hat f" };
+    for (int b = 0; b < kBoxes; ++b) {
+        if (r.boxes[size_t(b)] != expect[b]) std::printf("  box %d: %s (expected %s)\n", b + 1, r.boxes[size_t(b)].c_str(), expect[b]);
+        CHECK(r.boxes[size_t(b)] == expect[b]);
+    }
+    CHECK(assignKitFiles(listWavs(tmp + "/kit"))[6] == "7-hat a.wav");
+}
+
+void kitFromOneLoop() {
+    const std::string tmp = freshDir("surge-kitmaker-loop");
     // 4 bars of kick / hat / snare / hat at 120 bpm, every hit a bit different
     std::vector<double> loop(size_t(8.0 * 48000), 0.0);
-    const int kinds[4] = { 0, 2, 1, 2 };
+    const int kinds[4] = { KICK, HAT, SNARE, HAT };
     for (int k = 0; k < 16; ++k) {
         const auto h = drum(kinds[k % 4], 0.45, uint32_t(k + 1));
         const size_t at = size_t(k * 0.5 * 48000) + 2000;
@@ -377,30 +438,25 @@ void kitFromOneLoop() {
     const auto r = buildKit({ tmp + "/loop.wav" }, tmp + "/kit");
     CHECK(r.ok);
     CHECK(r.candidates >= 12);
-    CHECK(r.hits == kBoxes);
-    const auto files = listWavs(tmp + "/kit");
-    CHECK(files.size() == size_t(kBoxes));
-    const auto boxes = assignKitFiles(files);
-    for (int b = 0; b < kBoxes; ++b) CHECK(!boxes[b].empty() && boxes[b][0] == char('1' + b));
-    // low to high: box 1 is a kick, box 8 a hat
-    CHECK(zeroCrossings(tmp + "/kit/" + boxes[0]) < 0.02);
-    CHECK(zeroCrossings(tmp + "/kit/" + boxes[7]) > 0.3);
+    CHECK(r.hits == kBoxes);  // eight boxes filled even with three kinds of sound
+    // the hit at k (0..15) is file number k + 1: kicks are 1, 5, 9, 13; snares 3, 7, ...; hats even
+    auto hitNo = [](const std::string& name) { return std::atoi(name.substr(name.size() - 2).c_str()); };
+    CHECK((hitNo(r.boxes[0]) - 1) % 4 == 0);  // kick
+    CHECK((hitNo(r.boxes[2]) - 3) % 4 == 0);  // snare
+    CHECK(hitNo(r.boxes[6]) % 2 == 0);        // hat
     Sample s;
     std::string err;
-    CHECK(loadWav(tmp + "/kit/" + boxes[0], s, err));
+    CHECK(loadWav(tmp + "/kit/" + r.boxes[0] + ".wav", s, err));
     CHECK(s.data.size() < size_t(0.6 * 48000));  // cut at the next attack
 }
 
-void oneShotsKeepTheirOrder() {
-    namespace fs = std::filesystem;
-    const std::string tmp = (fs::temp_directory_path() / "kette-kitmaker2").string();
-    fs::remove_all(tmp);
-    fs::create_directories(tmp);
-    std::vector<double> lead(4800, 0.0), hat = drum(2, 0.2, 3);
+void fewHitsLeaveBoxesFree() {
+    const std::string tmp = freshDir("surge-kitmaker-few");
+    std::vector<double> lead(4800, 0.0), hat = drum(HAT, 0.2, 3);
     hat.insert(hat.begin(), lead.begin(), lead.end());  // 100 ms of silence first: trimmed
     writeWav(tmp + "/hat.wav", hat);
-    writeWav(tmp + "/kick.wav", drum(0, 0.8, 1));
-    writeWav(tmp + "/snare.wav", drum(1, 0.4, 2));
+    writeWav(tmp + "/kick.wav", drum(KICK, 0.8, 1));
+    writeWav(tmp + "/snare.wav", drum(SNARE, 0.4, 2));
     writeWav(tmp + "/silent.wav", std::vector<double>(4800, 0.0));
     const auto r = buildKit({ tmp + "/hat.wav", tmp + "/kick.wav", tmp + "/silent.wav", tmp + "/snare.wav" }, tmp + "/kit");
     CHECK(r.ok);
@@ -408,12 +464,12 @@ void oneShotsKeepTheirOrder() {
     CHECK(r.error.find("silent.wav") != std::string::npos);
     const auto files = listWavs(tmp + "/kit");
     CHECK(files.size() == 3);
-    CHECK(files[0] == "1-hat.wav");
-    CHECK(files[1] == "2-kick.wav");
-    CHECK(files[2] == "3-snare.wav");
+    CHECK(files[0] == "1-kick kick.wav");
+    CHECK(files[1] == "3-snare snare.wav");
+    CHECK(files[2] == "7-hat hat.wav");
     Sample s;
     std::string err;
-    CHECK(loadWav(tmp + "/kit/1-hat.wav", s, err));
+    CHECK(loadWav(tmp + "/kit/7-hat hat.wav", s, err));
     CHECK(s.data.size() < size_t(0.21 * 48000));  // leading silence gone
     float peak = 0;
     for (float v : s.data) peak = std::max(peak, std::fabs(v));
@@ -443,8 +499,9 @@ int main() {
         { "assigns numbered files first", assignsNumberedFilesFirst },
         { "player falls back to test voices", playerFallsBackToTestVoices },
         { "resamples to the output rate", resamplesToOutputRate },
-        { "kit maker: one loop becomes 8 hits, low to high", kitFromOneLoop },
-        { "kit maker: one-shots keep their order", oneShotsKeepTheirOrder },
+        { "kit maker: each role goes to its box", rolesGoToTheirBoxes },
+        { "kit maker: one loop fills all 8 boxes", kitFromOneLoop },
+        { "kit maker: few hits leave boxes free", fewHitsLeaveBoxesFree },
     };
     for (auto& t : tests) {
         int before = failures;

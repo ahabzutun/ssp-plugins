@@ -3,9 +3,11 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 
@@ -97,7 +99,8 @@ std::vector<double> frameDb(const float* x, size_t n) {
     return db;
 }
 
-// Attack points: strong rises over the quietest of the previous 15 ms, at least 60 ms apart,
+// Attack points: strong rises over the quietest of the previous 15 ms, no more than 30 dB under
+// the loudest point, at least 60 ms apart,
 // strongest first, then each moved back to the quiet point just before it.
 std::vector<size_t> attacks(const std::vector<float>& x) {
     const auto db = frameDb(x.data(), x.size());
@@ -108,7 +111,7 @@ std::vector<size_t> attacks(const std::vector<float>& x) {
     for (size_t f = 0; f < frames; ++f) {
         double prev = 1e9;
         for (size_t k = 1; k <= 3; ++k) prev = std::min(prev, f >= k ? db[f - k] : -200.0);
-        if (db[f] > dbMax - 40.0) rise[f] = std::max(0.0, db[f] - prev);
+        if (db[f] > dbMax - 30.0) rise[f] = std::max(0.0, db[f] - prev);
     }
     const long minGap = long(0.06 / 0.005);
     std::vector<size_t> order(frames);
@@ -199,11 +202,17 @@ struct Cut {
     int index = 0;       // which hit of its file (0 for a one-shot)
     bool oneShot = false;
     std::vector<float> audio;
-    double loud = 0;     // dB, loudest 10 ms
+    double loud = 0;     // dB, loudest 5 ms
     double centroid = 0; // log2 Hz
     double noisy = 0;    // zero-crossing rate
     double length = 0;   // seconds
-    double decay = 0;    // seconds until 20 dB under the peak
+    double decay = 0;    // seconds from the peak until 20 dB under it
+    // energy shares of the attack and body: < 120 Hz, 120-400, 400-2k, 2k-6k, > 6k
+    double sub = 0, lowMid = 0, mid = 0, high = 0, air = 0;
+    double flat = 0;     // spectral flatness 200 Hz-16 kHz: 0 tonal .. 1 noise
+    double tonal = 0;    // autocorrelation peak strength, 0..1
+    double f0 = 0;       // Hz, when tonal
+    int bursts = 1;      // separate peaks in the first 60 ms (a clap has 3 or more)
 };
 
 void measure(Cut& h) {
@@ -218,84 +227,240 @@ void measure(Cut& h) {
     while (f20 + 1 < db.size() && db[f20] > h.loud - 20.0) ++f20;
     h.decay = double(f20 - pk) * 0.005;
 
-    // centroid and noisiness over the first 4096 samples (85 ms): the attack and body
-    const size_t m = std::min<size_t>(a.size(), 4096);
+    // spectrum of the first 8192 samples (170 ms): the attack and body
+    const size_t m = std::min<size_t>(a.size(), 8192);
     size_t n = 1;
     while (n < m) n <<= 1;
     std::vector<std::complex<double>> s(n);
     for (size_t i = 0; i < m; ++i) s[i] = double(a[i]) * (0.5 - 0.5 * std::cos(2.0 * kPi * double(i) / double(m)));
     fft(s);
-    double num = 0, den = 1e-12;
+    double num = 0, den = 1e-12, band[5] = {}, logSum = 0, linSum = 0;
+    int flatBins = 0;
     for (size_t k = 1; k <= n / 2; ++k) {
-        const double e = std::norm(s[k]);
-        num += e * std::log2(double(k) * kSr / double(n));
+        const double hz = double(k) * kSr / double(n), e = std::norm(s[k]);
+        num += e * std::log2(hz);
         den += e;
+        band[hz < 120 ? 0 : hz < 400 ? 1 : hz < 2000 ? 2 : hz < 6000 ? 3 : 4] += e;
+        if (hz >= 200 && hz <= 16000) {
+            logSum += std::log(e + 1e-14);
+            linSum += e;
+            ++flatBins;
+        }
     }
     h.centroid = num / den;
+    h.sub = band[0] / den;
+    h.lowMid = band[1] / den;
+    h.mid = band[2] / den;
+    h.high = band[3] / den;
+    h.air = band[4] / den;
+    h.flat = flatBins ? std::exp(logSum / flatBins) / (linSum / flatBins + 1e-14) : 0.0;
+
     double zc = 0;
-    for (size_t i = 1; i < m; ++i) zc += (a[i] >= 0.0f) != (a[i - 1] >= 0.0f) ? 1.0 : 0.0;
-    h.noisy = m > 1 ? zc / double(m - 1) : 0.0;
+    const size_t mz = std::min<size_t>(a.size(), 4096);
+    for (size_t i = 1; i < mz; ++i) zc += (a[i] >= 0.0f) != (a[i - 1] >= 0.0f) ? 1.0 : 0.0;
+    h.noisy = mz > 1 ? zc / double(mz - 1) : 0.0;
+
+    // tonality: normalised autocorrelation, 40 Hz .. 1 kHz, on the body (from 5 ms in)
+    const size_t off = std::min<size_t>(a.size(), 240), w = std::min<size_t>(a.size() - off, 4096);
+    if (w > 1400) {
+        const int lo = kSr / 1000, hi = std::min(kSr / 40, int(w) / 2);
+        double best = 0;
+        int bestK = 0;
+        for (int k = lo; k < hi; ++k) {
+            double c = 0, e1 = 0, e2 = 0;
+            for (size_t i = 0; i + size_t(k) < w; ++i) {
+                const double x = a[off + i], y = a[off + i + size_t(k)];
+                c += x * y;
+                e1 += x * x;
+                e2 += y * y;
+            }
+            const double r = c / std::sqrt(e1 * e2 + 1e-18);
+            if (r > best) {
+                best = r;
+                bestK = k;
+            }
+        }
+        h.tonal = std::max(0.0, best);
+        h.f0 = bestK ? double(kSr) / bestK : 0.0;
+    }
+
+    // bursts: separate peaks in the first 60 ms of the envelope above 400 Hz (2 ms windows,
+    // 1 ms apart); peaks above 45 % of the loudest, at least 6 ms apart, count when the level
+    // between one and the next fell below 75 % of the lower of the two
+    const size_t ms = kSr / 1000, frames = std::min<size_t>(a.size() / ms, 60);
+    std::vector<double> env(frames, 0.0);
+    {
+        double hp = 0, prev = 0;
+        const double k = std::exp(-2.0 * kPi * 400.0 / kSr);
+        std::vector<double> y(std::min(a.size(), (frames + 1) * ms));
+        for (size_t i = 0; i < y.size(); ++i) {
+            hp = k * (hp + a[i] - prev);  // one-pole high-pass
+            prev = a[i];
+            y[i] = hp * hp;
+        }
+        for (size_t f = 0; f < frames; ++f) {
+            double sum = 0;
+            size_t cnt = 0;
+            for (size_t i = f * ms; i < std::min(y.size(), f * ms + 2 * ms); ++i, ++cnt) sum += y[i];
+            env[f] = std::sqrt(sum / double(std::max<size_t>(cnt, 1)));
+        }
+    }
+    const double envMax = frames ? *std::max_element(env.begin(), env.end()) : 0.0;
+    std::vector<size_t> peakAt;
+    for (size_t f = 1; f + 1 < frames; ++f)
+        if (env[f] >= env[f - 1] && env[f] > env[f + 1] && env[f] > 0.45 * envMax) {
+            if (!peakAt.empty() && f - peakAt.back() < 6) {  // closer than 6 ms: one peak
+                if (env[f] > env[peakAt.back()]) peakAt.back() = f;
+                continue;
+            }
+            peakAt.push_back(f);
+        }
+    if (frames > 1 && env[0] > env[1] && env[0] > 0.45 * envMax && (peakAt.empty() || peakAt.front() >= 6)) peakAt.insert(peakAt.begin(), 0);
+    int peaks = peakAt.empty() ? 1 : 1;
+    for (size_t j = 1; j < peakAt.size(); ++j) {
+        double dip = 1e9;
+        for (size_t f = peakAt[j - 1]; f <= peakAt[j]; ++f) dip = std::min(dip, env[f]);
+        if (dip < 0.75 * std::min(env[peakAt[j - 1]], env[peakAt[j]])) ++peaks;
+    }
+    h.bursts = std::max(1, peaks);
 }
 
-// scaled to 0..1 over a fixed, musical span, so near-identical hits stay close together
-std::vector<double> span(const std::vector<double>& v, double lo, double hi) {
-    std::vector<double> r(v.size());
-    for (size_t i = 0; i < v.size(); ++i) r[i] = std::clamp((v[i] - lo) / (hi - lo), 0.0, 1.0);
+// ---- roles ----
+
+double up(double x, double a, double b) { return std::clamp((x - a) / (b - a), 0.0, 1.0); }
+double down(double x, double a, double b) { return 1.0 - up(x, a, b); }
+double inside(double x, double a, double b, double c, double d) { return up(x, a, b) * down(x, c, d); }
+
+// How much a hit sounds like the role of each box (0..1). Box 5 (perc) has no profile: it
+// takes what differs most from the other seven.
+constexpr int kPercBox = 4;
+const char* const kRoleNames[kBoxes] = { "kick", "rim", "snare", "clap", "perc", "tom", "hat", "open hat" };
+
+std::array<double, kBoxes> roleScores(const Cut& h) {
+    const double hz = std::exp2(h.centroid), top = h.high + h.air, bottom = h.sub + h.lowMid;
+    std::array<double, kBoxes> r{};
+    r[0] = up(h.sub, 0.25, 0.6) * down(hz, 400, 2500) * up(h.decay, 0.03, 0.08);  // kick
+    r[1] = down(h.decay, 0.04, 0.12) * inside(hz, 300, 700, 3500, 6000) * down(h.sub, 0.15, 0.35) *
+           (0.5 + 0.5 * up(h.tonal, 0.2, 0.6));  // rim / click
+    r[2] = up(h.flat, 0.05, 0.25) * inside(hz, 500, 1000, 5000, 8000) * up(bottom + h.mid, 0.25, 0.5) *
+           inside(h.decay, 0.04, 0.08, 0.4, 0.8) * (0.6 + 0.4 * down(h.bursts, 2, 3));  // snare
+    r[3] = up(h.flat, 0.08, 0.3) * inside(hz, 500, 900, 9000, 14000) * up(h.bursts, 1.5, 3.0) *
+           down(h.sub, 0.2, 0.4);  // clap
+    r[5] = up(h.tonal, 0.3, 0.7) * inside(h.f0, 50, 70, 350, 500) * up(bottom, 0.4, 0.7) * down(h.sub, 0.55, 0.85) *
+           up(h.decay, 0.08, 0.2) * down(top, 0.1, 0.3);  // tom
+    r[6] = up(top, 0.35, 0.7) * down(h.decay, 0.08, 0.2) * down(bottom, 0.1, 0.3);  // closed hat
+    r[7] = up(top, 0.35, 0.7) * up(h.decay, 0.12, 0.35) * down(bottom, 0.1, 0.3);  // open hat / cymbal
     return r;
 }
 
-// Picks `want` hits that differ most from each other, starting from the lowest loud hit.
-std::vector<size_t> chooseDiverse(const std::vector<Cut>& hits, size_t want) {
-    const size_t n = hits.size();
-    std::vector<double> c(n), z(n), l(n), d(n), loud(n);
-    for (size_t i = 0; i < n; ++i) {
-        c[i] = hits[i].centroid;
-        z[i] = hits[i].noisy;
-        l[i] = std::log2(hits[i].length);
-        d[i] = std::log2(hits[i].decay + 0.005);
-        loud[i] = hits[i].loud;
-    }
-    // centroid 60 Hz .. 8 kHz, zero crossings 0 .. 0.6, length 30 ms .. 2 s, decay 5 ms .. 1 s
-    const auto cr = span(c, std::log2(60.0), std::log2(8000.0)), zr = span(z, 0.0, 0.6),
-               lr = span(l, std::log2(0.03), std::log2(2.0)), dr = span(d, std::log2(0.01), std::log2(1.0));
-    const double maxLoud = *std::max_element(loud.begin(), loud.end());
-    // quiet hits (more than 24 dB under the loudest) only if there are not enough loud ones
-    std::vector<size_t> pool;
-    for (size_t i = 0; i < n; ++i)
-        if (loud[i] > maxLoud - 24.0) pool.push_back(i);
-    if (pool.size() < want) {
-        pool.clear();
-        for (size_t i = 0; i < n; ++i) pool.push_back(i);
-    }
-    auto dist = [&](size_t a, size_t b) {
-        const double dc = cr[a] - cr[b], dz = zr[a] - zr[b], dl = lr[a] - lr[b], dd = dr[a] - dr[b];
-        return std::sqrt(1.5 * dc * dc + dz * dz + 0.6 * dl * dl + 0.6 * dd * dd);
+// How close a hit is to a typical sound of each role (0..1): decides the box when no hit really
+// fits it (a kit without a snare still gets the hit that comes nearest to one in box 3).
+std::array<double, kBoxes> roleNearness(const Cut& h) {
+    // centroid Hz, sub share, top share (> 2 kHz), flatness, decay s, tonality
+    static const double proto[kBoxes][6] = {
+        { 80, 0.7, 0.0, 0.0, 0.15, 0.8 },   // kick
+        { 1500, 0.0, 0.1, 0.05, 0.03, 0.6 },  // rim
+        { 1500, 0.02, 0.2, 0.15, 0.18, 0.3 },  // snare
+        { 1500, 0.0, 0.2, 0.3, 0.15, 0.1 },  // clap
+        { 1000, 0.0, 0.2, 0.1, 0.1, 0.5 },   // perc (unused)
+        { 250, 0.1, 0.03, 0.02, 0.3, 0.8 },  // tom
+        { 7000, 0.0, 0.85, 0.25, 0.05, 0.2 },  // closed hat
+        { 7000, 0.0, 0.85, 0.25, 0.6, 0.2 },   // open hat
     };
-    auto bonus = [&](size_t i) { return 0.15 * std::clamp((loud[i] - (maxLoud - 24.0)) / 24.0, 0.0, 1.0); };
+    const double top = h.high + h.air;
+    std::array<double, kBoxes> r{};
+    for (int b = 0; b < kBoxes; ++b) {
+        const double* p = proto[b];
+        const double d[6] = { (h.centroid - std::log2(p[0])) / std::log2(8.0),  // an octave-ish scale: 3 octaves = 1
+                              h.sub - p[1],
+                              top - p[2],
+                              2.0 * (h.flat - p[3]),
+                              (std::log2(h.decay + 0.01) - std::log2(p[4] + 0.01)) / 3.0,
+                              h.tonal - p[5] };
+        double sum = 0;
+        for (double v : d) sum += v * v;
+        r[b] = std::exp(-sum);
+    }
+    return r;
+}
 
-    std::vector<size_t> chosen;
-    size_t first = pool[0];
-    for (size_t i : pool)
-        if (cr[i] - bonus(i) < cr[first] - bonus(first)) first = i;
-    chosen.push_back(first);
-    std::vector<double> nearest(n, 1e9);
-    while (chosen.size() < want) {
-        const size_t last = chosen.back();
-        size_t best = n;
-        double bestScore = -1.0;
-        for (size_t i : pool) {
-            if (std::find(chosen.begin(), chosen.end(), i) != chosen.end()) continue;
-            nearest[i] = std::min(nearest[i], dist(i, last));
-            const double score = nearest[i] + bonus(i);
-            if (score > bestScore) {
-                bestScore = score;
-                best = i;
+// Distance between two hits in sound: brightness, noisiness, length, decay.
+double soundDistance(const Cut& a, const Cut& b) {
+    auto f = [](const Cut& h, double out[4]) {
+        out[0] = std::clamp((h.centroid - std::log2(60.0)) / (std::log2(8000.0) - std::log2(60.0)), 0.0, 1.0);
+        out[1] = std::clamp(h.noisy / 0.6, 0.0, 1.0);
+        out[2] = std::clamp((std::log2(h.length) - std::log2(0.03)) / (std::log2(2.0) - std::log2(0.03)), 0.0, 1.0);
+        out[3] = std::clamp((std::log2(h.decay + 0.005) - std::log2(0.01)) / (std::log2(1.0) - std::log2(0.01)), 0.0, 1.0);
+    };
+    double x[4], y[4];
+    f(a, x);
+    f(b, y);
+    const double w[4] = { 1.5, 1.0, 0.6, 0.6 };
+    double d = 0;
+    for (int i = 0; i < 4; ++i) d += w[i] * (x[i] - y[i]) * (x[i] - y[i]);
+    return std::sqrt(d);
+}
+
+// Which hit goes to which box (-1 = none). Strongest matches of hit and role first, so each
+// role gets the hit that sounds most like it; with 8 or more hits every role is filled with
+// the closest one left, and the perc box takes the hit most unlike the other seven.
+std::array<int, kBoxes> assignRoles(const std::vector<Cut>& hits) {
+    const size_t n = hits.size();
+    double maxLoud = -1e9;
+    for (const auto& h : hits) maxLoud = std::max(maxLoud, h.loud);
+    std::vector<std::array<double, kBoxes>> score(n);
+    for (size_t i = 0; i < n; ++i) {
+        score[i] = roleScores(hits[i]);
+        const auto near = roleNearness(hits[i]);
+        const double weight = 0.4 + 0.6 * up(hits[i].loud, maxLoud - 30.0, maxLoud - 6.0);  // loud hits first
+        for (int b = 0; b < kBoxes; ++b) score[i][size_t(b)] = (score[i][size_t(b)] + 0.03 * near[size_t(b)]) * weight;
+        score[i][kPercBox] = n < size_t(kBoxes) ? 0.12 * weight : -1.0;
+    }
+    if (std::getenv("SURGE_KIT_DEBUG"))
+        for (size_t i = 0; i < n; ++i) {
+            const auto& h = hits[i];
+            std::fprintf(stderr,
+                         "hit %2zu.%02d  %5.0f dB  c %5.0f Hz  sub %.2f lm %.2f mid %.2f hi %.2f air %.2f  flat %.2f  "
+                         "ton %.2f f0 %4.0f  dec %.3f  bursts %d |",
+                         size_t(h.source), h.index + 1, h.loud, std::exp2(h.centroid), h.sub, h.lowMid, h.mid, h.high,
+                         h.air, h.flat, h.tonal, h.f0, h.decay, h.bursts);
+            for (int b = 0; b < kBoxes; ++b) std::fprintf(stderr, " %.2f", score[i][b]);
+            std::fprintf(stderr, "\n");
+        }
+    std::array<int, kBoxes> box;
+    box.fill(-1);
+    std::vector<char> used(n, 0);
+    for (;;) {
+        double best = -0.5;
+        int bi = -1, bb = -1;
+        for (size_t i = 0; i < n; ++i) {
+            if (used[i]) continue;
+            for (int b = 0; b < kBoxes; ++b)
+                if (box[b] < 0 && score[i][b] > best) {
+                    best = score[i][b];
+                    bi = int(i);
+                    bb = b;
+                }
+        }
+        if (bi < 0) break;
+        box[bb] = bi;
+        used[size_t(bi)] = 1;
+    }
+    if (box[kPercBox] < 0) {
+        double best = -1.0;
+        for (size_t i = 0; i < n; ++i) {
+            if (used[i]) continue;
+            double nearest = 1e9;
+            for (int b = 0; b < kBoxes; ++b)
+                if (box[b] >= 0) nearest = std::min(nearest, soundDistance(hits[i], hits[size_t(box[b])]));
+            const double v = nearest * (0.4 + 0.6 * up(hits[i].loud, maxLoud - 30.0, maxLoud - 6.0));
+            if (v > best) {
+                best = v;
+                box[kPercBox] = int(i);
             }
         }
-        if (best == n) break;
-        chosen.push_back(best);
     }
-    return chosen;
+    return box;
 }
 
 void put32(std::ofstream& f, uint32_t v) {
@@ -401,7 +566,28 @@ KitMakeResult buildKit(const std::vector<std::string>& files, const std::string&
             }
         } else {
             const auto st = attacks(x);
-            for (size_t k = 0; k < st.size(); ++k) {
+            // a long one-shot (a kick with a long tail, a cymbal): its first attack is the loudest
+            // and every later one is at least 12 dB quieter, so the file stays one hit
+            std::vector<double> level;
+            for (size_t k : st) {
+                const size_t e = std::min(x.size(), k + size_t(0.03 * kSr));
+                float pk = 0.0f;
+                for (size_t i = k; i < e; ++i) pk = std::max(pk, std::fabs(x[i]));
+                level.push_back(20.0 * std::log10(pk + 1e-9));
+            }
+            bool single = !st.empty();
+            for (size_t k = 1; k < st.size(); ++k) single &= level[k] <= level[0] - 12.0;
+            if (single) {
+                Cut h;
+                h.source = src;
+                h.oneShot = true;
+                h.audio = cutHit(x, st[0], std::min(x.size(), st[0] + size_t(kMaxSampleSeconds * kSr)));
+                if (!h.audio.empty()) {
+                    hits.push_back(std::move(h));
+                    ++found;
+                }
+            }
+            for (size_t k = 0; k < st.size() && !single; ++k) {
                 const size_t en = std::min(k + 1 < st.size() ? st[k + 1] : x.size(), st[k] + size_t(kMaxHitSeconds * kSr));
                 Cut h;
                 h.source = src;
@@ -428,18 +614,7 @@ KitMakeResult buildKit(const std::vector<std::string>& files, const std::string&
 
     report(0.85f, "choosing from " + std::to_string(hits.size()) + " hits");
     for (auto& h : hits) measure(h);
-    std::vector<size_t> pick;
-    if (hits.size() <= size_t(kBoxes)) {
-        for (size_t i = 0; i < hits.size(); ++i) pick.push_back(i);
-    } else {
-        pick = chooseDiverse(hits, size_t(kBoxes));
-    }
-    bool allOneShots = true;
-    for (size_t i : pick) allOneShots &= hits[i].oneShot;
-    if (allOneShots)
-        std::sort(pick.begin(), pick.end());  // the order they were picked in
-    else
-        std::stable_sort(pick.begin(), pick.end(), [&](size_t a, size_t b) { return hits[a].centroid < hits[b].centroid; });
+    const auto box = assignRoles(hits);
 
     std::string dir = outDir;
     while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
@@ -449,13 +624,15 @@ KitMakeResult buildKit(const std::vector<std::string>& files, const std::string&
     }
     report(0.95f, "writing");
     std::vector<int> perSource(stems.size(), 0);
-    for (size_t i : pick) perSource[size_t(hits[i].source)]++;
-    for (size_t b = 0; b < pick.size(); ++b) {
-        Cut& h = hits[pick[b]];
+    for (int b = 0; b < kBoxes; ++b)
+        if (box[b] >= 0) perSource[size_t(hits[size_t(box[b])].source)]++;
+    for (int b = 0; b < kBoxes; ++b) {
+        if (box[b] < 0) continue;
+        Cut& h = hits[size_t(box[b])];
         float peak = 1e-9f;
         for (float v : h.audio) peak = std::max(peak, std::fabs(v));
         for (float& v : h.audio) v *= 0.89f / peak;  // -1 dB
-        std::string name = std::to_string(b + 1) + "-" + stems[size_t(h.source)];
+        std::string name = std::to_string(b + 1) + "-" + kRoleNames[b] + " " + stems[size_t(h.source)];
         if (perSource[size_t(h.source)] > 1 || !h.oneShot) {
             char num[16];
             std::snprintf(num, sizeof num, " %02d", h.index + 1);
@@ -465,11 +642,12 @@ KitMakeResult buildKit(const std::vector<std::string>& files, const std::string&
             res.error = "cannot write " + name + ".wav";
             return res;
         }
+        res.boxes[size_t(b)] = name;
+        ++res.hits;
     }
     report(1.0f, "done");
     res.ok = true;
     res.error = notes;
-    res.hits = int(pick.size());
     return res;
 }
 

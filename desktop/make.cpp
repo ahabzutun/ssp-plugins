@@ -18,6 +18,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "failed: %s\n", r.error.c_str());
         return 1;
     }
-    std::printf("%s: %d hits chosen from %d, %d file(s)\n%s", argv[1], r.hits, r.candidates, r.sources, r.error.c_str());
+    std::printf("%s: %d hits chosen from %d, %d file(s)\n", argv[1], r.hits, r.candidates, r.sources);
+    for (size_t b = 0; b < r.boxes.size(); ++b) std::printf("  %s\n", r.boxes[b].empty() ? "-" : r.boxes[b].c_str());
+    std::printf("%s", r.error.c_str());
     return 0;
 }

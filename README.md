@@ -44,7 +44,7 @@ Main screen:
 - left shift: WIRES (the wire editor)
 
 Clock: auto (clock input if patched, else MIDI clock if running, else internal), or forced internal / clock in / MIDI.
-MIDI notes fire boxes; each box has its own note (default 36-43). Turn on note input in the plugin's MIDI settings.
+MIDI notes fire boxes; each box has its own note (default General MIDI drums: 36-42 and 46). Turn on note input in the plugin's MIDI settings.
 
 ## Kits
 
@@ -60,17 +60,27 @@ Push an encoder to open a folder or pick a file (`*` = picked; push encoder 2 to
 in the folder), then right shift **MAKE**. The kit is written to `/media/BOOT/surge/kits`, named
 after the folder (or the file), and loaded.
 
-- A short file (up to 1.5 s) is one hit, used as it is.
-- A longer file (a loop, a break, a recording) is chopped at its attacks; each hit runs to the
-  next attack, at most 2 s.
-- With more than 8 hits, the 8 that differ most (brightness, noise, length, decay) are kept,
-  preferring the loud ones.
-- Box order: when every hit is a one-shot, the order you picked them in. Otherwise low to high, so
-  box 1 tends to be the kick and box 8 the hat.
-- Silence at the start and the quiet tail are trimmed; every hit is set to -1 dB peak.
+- A short file (up to 1.5 s) is one hit, used as it is; so is a longer one whose first attack is
+  its loudest (a kick with a long tail, a cymbal).
+- Other long files (a loop, a break, a recording) are chopped at their attacks; each hit runs to
+  the next attack, at most 2 s.
+- Every hit is listened to (low end, brightness, noise, tone, decay, the bursts of a clap) and goes
+  to the box of the drum it sounds most like, laid out as on a General MIDI kit, which is also
+  where Surge's default MIDI notes are:
+
+  | box | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | sound | kick | rim / click | snare | clap | perc | tom | closed hat | open hat / cymbal |
+  | note | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 46 |
+
+  The loudest, most typical hit wins each box. With 8 or more hits every box is filled: a box
+  whose drum is missing gets the hit that comes closest, and box 5 (perc) takes the hit least
+  like the other seven. With fewer hits, boxes stay free (test sounds).
+- The file names say what went where (`7-hat tech-drums 23.wav`), so a kit can be fixed by
+  renaming; silence at the start and the quiet tail are trimmed, every hit is set to -1 dB peak.
 
 Up to 32 files, the first 2 minutes of each. On a computer, `surge-make <kit-folder> a.wav b.wav ...`
-does the same.
+does the same (`SURGE_KIT_DEBUG=1` prints what it measured and how each hit scored per box).
 
 ### Other ways
 
