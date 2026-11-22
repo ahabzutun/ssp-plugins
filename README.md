@@ -93,7 +93,8 @@ The first five pages hold MYCEL's controls; the others are Hypha's extras.
 | SOUND | Melt max  | Exch max    | Chop ms      | Rest         |
 | TONE  | Pitch     | Output      | Pan          | Delay        |
 | AUTO  | Auto      | Phrase bars | Hold         | Seed         |
-| CLOCK | Clock     | Int BPM     | Sync         | Host sync    |
+| CLOCK | Clock     | MIDI clk    | Int BPM      | Sync         |
+| CLOCK | Host sync |             |              |              |
 | INPUT | Follow    | Gate dB     | Notes        | Velocity     |
 | SPACE | Depth     | View        | Tilt         | Pull         |
 | MORE  | Reach     | Likeness    | Grain ms     | Grain spread |
@@ -171,7 +172,10 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
 
 **CLOCK**
 - *Clock*: auto (Clock input if patched, else MIDI clock if running, else internal), internal,
-  clock in, midi.
+  clock in, midi. With midi, the clock line shows the tempo measured from the pulses (or NO PULSES).
+- *MIDI clk*: what one MIDI clock pulse is: standard 24 ppqn, or one 16th / 8th / quarter, for clocks
+  that can't send 24 ppqn (Teletype's `I2M.CLK` sends one pulse per call: with 16ths, `M 88` is 170 BPM).
+  8ths and quarters are split into 16ths. MIDI start resets.
 - *Int BPM*: tempo of the internal clock.
 - *Sync*: hits travelling along links arrive on the clock's 16ths.
 - *Host sync*: the swarm moves with the tempo (Rate 1.00 = speed at 120 bpm).
