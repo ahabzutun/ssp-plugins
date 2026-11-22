@@ -31,8 +31,8 @@ String noteName(int n) {
 
 BoxView::BoxView(PluginProcessor& p) : base_type(&p), processor_(p) {
     setSize(1600, 480);
-    upBtn_.label("SOUND");
-    downBtn_.label("BEHAVE");
+    upBtn_.label("ROW-");
+    downBtn_.label("ROW+");
 }
 
 RangedAudioParameter* BoxView::param(int enc) const {
@@ -42,9 +42,10 @@ RangedAudioParameter* BoxView::param(int enc) const {
             case 0: return pr.tune[box_];
             case 1: return pr.decay[box_];
             case 2: return pr.level_[box_];
-            default: return pr.note[box_];
+            default: return pr.send[box_];
         }
     }
+    if (row_ == 2) return enc == 0 ? pr.note[box_] : nullptr;
     switch (enc) {
         case 0: return pr.start[box_];
         case 1: return pr.mode[box_];
@@ -54,7 +55,8 @@ RangedAudioParameter* BoxView::param(int enc) const {
 }
 
 float BoxView::stepOf(int enc) const {
-    if (row_ == 0) return enc == 1 || enc == 2 ? 0.05f : 1.0f;
+    if (row_ == 0) return enc == 0 ? 1.0f : 0.05f;
+    if (row_ == 2) return 1.0f;
     return enc == 2 ? 0.05f : 1.0f;
 }
 
@@ -82,12 +84,12 @@ void BoxView::onButton(unsigned btn, bool v) {
 
 void BoxView::onUpButton(bool v) {
     base_type::onUpButton(v);
-    if (!v) row_ = 0;
+    if (!v) row_ = (row_ + kRows - 1) % kRows;
 }
 
 void BoxView::onDownButton(bool v) {
     base_type::onDownButton(v);
-    if (!v) row_ = 1;
+    if (!v) row_ = (row_ + 1) % kRows;
 }
 
 void BoxView::drawView(Graphics& g) {
@@ -134,7 +136,9 @@ void BoxView::drawView(Graphics& g) {
         const String l3 = roll > 0.0f ? String(pct(roll)) + "% " + kette::rollName(kette::ROLL_ROLL + idx(pr.rollType[b]))
                                       : String("no rolls");
         const float decay = val(pr.decay[b]);
-        const String l4 = decay < 0.999f ? "decay " + String(pct(decay)) + "%" : String();
+        const float send = val(pr.send[b]);
+        const String l4 = (decay < 0.999f ? "dec " + String(pct(decay)) + "%  " : String())
+                          + (send > 0.0f ? "rev " + String(pct(send)) + "%" : String());
         g.drawText(l1, x + 8, y + 58, 130, 20, Justification::left, true);
         g.drawText(l2, x + 8, y + 80, 130, 20, Justification::left, true);
         g.drawText(l3, x + 8, y + 102, 130, 20, Justification::left, true);
@@ -153,7 +157,10 @@ void BoxView::drawView(Graphics& g) {
         cols[0] = { "E1  TUNE", tune == 0 ? String("0") : (tune > 0 ? "+" : "") + String(tune) + " st" };
         cols[1] = { "E2  DECAY", decay >= 0.999f ? String("full") : String(pct(decay)) + " %" };
         cols[2] = { "E3  LEVEL", String(pct(val(pr.level_[b]))) + " %" };
-        cols[3] = { "E4  NOTE", noteName(idx(pr.note[b])) + "  " + String(idx(pr.note[b])) };
+        const float send = val(pr.send[b]);
+        cols[3] = { "E4  SEND", send > 0.0f ? String(pct(send)) + " %" : String("off") };
+    } else if (row_ == 2) {
+        cols[0] = { "E1  NOTE", noteName(idx(pr.note[b])) + "  " + String(idx(pr.note[b])) };
     } else {
         cols[0] = { "E1  START", kette::startName(idx(pr.start[b])) };
         cols[1] = { "E2  WIRES", idx(pr.mode[b]) ? String("pick one") : String("split") };
@@ -162,11 +169,14 @@ void BoxView::drawView(Graphics& g) {
     }
     g.setColour(Colours::white);
     g.setFont(Font(FontOptions(26, Font::plain)));
-    g.drawText(row_ == 0 ? "sound" : "behaviour", x0, 60, 300, 36, Justification::left);
+    static const char* rowNames[kRows] = { "sound", "behaviour", "midi" };
+    g.drawText(rowNames[row_], x0, 60, 300, 36, Justification::left);
     g.setColour(Colours::grey);
     g.setFont(Font(FontOptions(18, Font::plain)));
-    g.drawText(row_ == 0 ? "down: behaviour" : "up: sound", x0 + 300, 64, 580, 30, Justification::right);
+    g.drawText("up / down: " + String(rowNames[(row_ + kRows - 1) % kRows]) + " / " + rowNames[(row_ + 1) % kRows],
+               x0 + 300, 64, 580, 30, Justification::right);
     for (int i = 0; i < 4; ++i) {
+        if (cols[i].label.isEmpty()) continue;
         const int x = x0 + i * colW;
         g.setColour(kCell);
         g.fillRect(x, 108, colW - 8, 110);
@@ -181,7 +191,10 @@ void BoxView::drawView(Graphics& g) {
     // what the settings of this row do
     String help;
     if (row_ == 0) {
-        help = "decay below full fades the sound out sooner. push an encoder: back to the default.";
+        help = "decay below full fades the sound out sooner. send: how much of this box goes to the reverb "
+               "all the time (throws send everything). push an encoder: back to the default.";
+    } else if (row_ == 2) {
+        help = "this note fires the box from MIDI in, and is what notes out sends for it.";
     } else {
         const int start = idx(pr.start[b]);
         help = start == kette::START_PATTERN ? "start: the pattern's own steps for this box. "

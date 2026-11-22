@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
                     lanes[size_t(b)][size_t(s)] = c > 1 ? char('0' + std::min(c, 9)) : f.vel[size_t(b)] > 0.75f ? 'X' : f.vel[size_t(b)] > 0.4f ? 'x' : '.';
                 }
                 if (perf.pauseShown() != PAUSE_NONE) pauseLane[size_t(s)] = pauseName(perf.pauseShown())[0];
-                if (!wavPath.empty()) mix.push_back(f.mix * 0.6f);
+                if (!wavPath.empty()) mix.push_back((f.mix + 0.5f * (f.wetL + f.wetR)) * 0.6f);
             }
         }
         std::cout << "bar " << bar + 1 << "\n";

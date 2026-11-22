@@ -42,6 +42,10 @@ PARAMETER_ID(pausenow)
 PARAMETER_ID(notesout)
 PARAMETER_ID(takelen)
 PARAMETER_ID(savetake)
+PARAMETER_ID(verbmode)
+PARAMETER_ID(vsize)
+PARAMETER_ID(vlevel)
+PARAMETER_ID(throwp)
 // per box, 1..8 appended
 PARAMETER_ID(note)
 PARAMETER_ID(hit)
@@ -52,6 +56,7 @@ PARAMETER_ID(roll)
 PARAMETER_ID(rtype)
 PARAMETER_ID(mode)
 PARAMETER_ID(start)
+PARAMETER_ID(send)
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -79,6 +84,7 @@ public:
         I_DENSITY,
         I_CHAOS,
         I_PAUSE,
+        I_THROW,
         I_MAX
     };
     enum {
@@ -88,6 +94,7 @@ public:
         O_TRIG_8 = O_TRIG_1 + 7,
         O_BOX_1,
         O_BOX_8 = O_BOX_1 + 7,
+        O_SEND,
         O_MAX
     };
 
@@ -117,6 +124,10 @@ public:
         Parameter& notesOut;
         Parameter& takeLen;
         Parameter& saveTake;
+        Parameter& verbMode;  // internal / send out / both
+        Parameter& verbSize;
+        Parameter& verbLevel;
+        Parameter& throwHeld;
         std::array<Parameter*, kette::kBoxes> note{};
         std::array<Parameter*, kette::kBoxes> hit{};
         std::array<Parameter*, kette::kBoxes> tune{};
@@ -126,6 +137,7 @@ public:
         std::array<Parameter*, kette::kBoxes> rollType{};
         std::array<Parameter*, kette::kBoxes> mode{};
         std::array<Parameter*, kette::kBoxes> start{};
+        std::array<Parameter*, kette::kBoxes> send{};
     } params_;
 
     static float value(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
@@ -231,6 +243,7 @@ private:
     kette::KitPlayer& player_ = perf_.player;
     float sampleRate_ = 48000.0f;
     bool pauseHigh_ = false;
+    bool throwHigh_ = false;
     std::atomic<bool> pauseAsked_{ false };
     std::atomic<uint8_t> returnBoxes_{ 0b101 };  // which boxes hit when the beat comes back
 

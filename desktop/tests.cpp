@@ -625,7 +625,8 @@ pause-max 12
 pause-mix 0.3 0.3 0.2 0.1 0.1 0.1
 return 0.7 1 3
 box 1 mode pick start beats
-box 3 roll 0.25 burst tune -3 decay 0.5 level 0.8
+box 3 roll 0.25 burst tune -3 decay 0.5 level 0.8 send 0.4
+reverb 0.3 0.9
 wire 1 3 90 16 100
 )";
     Graph g;
@@ -754,6 +755,52 @@ void tunedBoxPlaysFaster() {
     CHECK(last < 0.25f * 0.1f);
 }
 
+// Sum of |send| and |wet| over some clock steps.
+void sendAndWet(Performer& p, int steps, float& send, float& wet, float& dry) {
+    Performer::Frame f;
+    send = wet = dry = 0.0f;
+    for (int s = 0; s < steps; ++s) {
+        p.clockTick();
+        for (int i = 0; i < 6000; ++i) {
+            p.tick(f);
+            send += std::fabs(f.send);
+            wet += std::fabs(f.wetL) + std::fabs(f.wetR);
+            dry += std::fabs(f.mix);
+        }
+    }
+}
+
+void throwSendsWhatStartsWhileHeld() {
+    Performer p;
+    p.setSampleRate(48000.0f);
+    parsePreset("seeds 1 x...x...x...x...\n", p.engine.graph, p.engine.globals);
+    float send, wet, dry;
+    sendAndWet(p, 16, send, wet, dry);
+    CHECK(dry > 0.0f && send == 0.0f && wet == 0.0f);  // no send, no throw: dry only
+    p.setThrow(true);
+    sendAndWet(p, 2, send, wet, dry);  // the hit on step 1 starts while held
+    CHECK(send > 0.0f && wet > 0.0f);
+    p.setThrow(false);
+    float tailWet;
+    sendAndWet(p, 1, send, tailWet, dry);  // the thrown hit still rings into the reverb
+    CHECK(send > 0.0f);
+    sendAndWet(p, 1, send, wet, dry);      // the next hit (step 5) starts after letting go: dry
+    float later;
+    sendAndWet(p, 8, send, later, dry);
+    CHECK(send == 0.0f);
+    CHECK(later < tailWet * 8.0f);  // the tail dies away
+}
+
+void boxSendFeedsTheReverb() {
+    Performer p;
+    p.setSampleRate(48000.0f);
+    parsePreset("seeds 1 x...x...x...x...\nbox 1 send 0.5\nreverb 0.8 0.7\n", p.engine.graph, p.engine.globals);
+    float send, wet, dry;
+    sendAndWet(p, 16, send, wet, dry);
+    CHECK(std::fabs(send / dry - 0.5f) < 0.05f);
+    CHECK(wet > dry * 0.05f && wet < dry * 3.0f);  // audible, not exploding
+}
+
 }  // namespace
 
 int main() {
@@ -795,6 +842,8 @@ int main() {
         { "performer: half time and rush", performerHalfAndRush },
         { "damage stays bounded", damageStaysBounded },
         { "tuned box plays faster, decay fades", tunedBoxPlaysFaster },
+        { "throw sends what starts while held", throwSendsWhatStartsWhileHeld },
+        { "box send feeds the reverb", boxSendFeedsTheReverb },
     };
     for (auto& t : tests) {
         int before = failures;

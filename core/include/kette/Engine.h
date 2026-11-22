@@ -79,6 +79,7 @@ struct BoxSettings {
     float tune = 0.0f;   // semitones, -24..24
     float decay = 1.0f;  // 0.05..1: 1 = the whole sample, less fades it out sooner
     float level = 1.0f;  // 0..1
+    float send = 0.0f;   // 0..1 into the reverb, all the time (throws send more)
 };
 
 struct Globals {
@@ -103,6 +104,8 @@ struct Globals {
     float swing = 0.0f;     // 0..0.5 of a step, on every second 16th
     float damage = 0.0f;    // 0..1: saturation, then bit-crush
     float bpm = 0.0f;       // internal tempo a pattern asks for, 0 = leave it as it is
+    float verbSize = 0.6f;  // 0..1, internal reverb: room size (tail length)
+    float verbLevel = 0.7f; // 0..1, internal reverb: how loud the wet signal comes back
 
     std::array<BoxSettings, kBoxes> boxes{};
 };

@@ -34,9 +34,9 @@ MainView::MainView(PluginProcessor& p) : ssp::BarParamEditor(&p), processor_(p) 
     addParamPage(c(*pr.pauseMix[0], 0.05f, 0.01f), c(*pr.pauseMix[1], 0.05f, 0.01f), c(*pr.pauseMix[2], 0.05f, 0.01f),
                  c(*pr.pauseMix[3], 0.05f, 0.01f));
     addParamPage(c(*pr.pauseMix[4], 0.05f, 0.01f), c(*pr.pauseMix[5], 0.05f, 0.01f), c(pr.pauseNow), c(pr.notesOut));
-    for (int first = 0; first < kette::kBoxes; first += 4)
-        addParamPage(c(*pr.note[first]), c(*pr.note[first + 1]), c(*pr.note[first + 2]), c(*pr.note[first + 3]));
+    addParamPage(c(pr.verbMode), c(pr.verbSize, 0.05f, 0.01f), c(pr.verbLevel, 0.05f, 0.01f), c(pr.throwHeld));
     addParamPage(c(pr.takeLen), c(pr.saveTake), nullptr, nullptr);
+    layoutPages();
 
     std::shared_ptr<bcontrol_type> hit[kette::kBoxes];
     for (int b = 0; b < kette::kBoxes; ++b)
@@ -44,8 +44,46 @@ MainView::MainView(PluginProcessor& p) : ssp::BarParamEditor(&p), processor_(p) 
     addButtonPage(hit[0], hit[1], hit[2], hit[3], hit[4], hit[5], hit[6], hit[7]);
 }
 
+void MainView::chgParamPage(int delta, bool changeVis) {
+    ssp::BarParamEditor::chgParamPage(delta, changeVis);
+    layoutPages();
+    repaint();
+}
+
+void MainView::layoutPages() {
+    const int pages = int(controlPages_.size()), page = int(paramPage_);
+    if (page < firstPage_) firstPage_ = page;
+    if (page >= firstPage_ + kVisiblePages) firstPage_ = page - kVisiblePages + 1;
+    firstPage_ = std::clamp(firstPage_, 0, std::max(0, pages - kVisiblePages));
+    constexpr int rowH = 68, w = 900 / 4, sp = 2;  // as BarParamEditor lays them out
+    for (int p = 0; p < pages; ++p) {
+        const bool shown = p >= firstPage_ && p < firstPage_ + kVisiblePages;
+        for (int i = 0; i < 4; ++i) {
+            auto& c = controlPages_[size_t(p)].control_[i];
+            if (!c) continue;
+            c->setVisible(shown);
+            if (shown) c->setBounds(i * w + sp, (p - firstPage_) * rowH + rowH, w - sp * 2, rowH);
+        }
+    }
+}
+
 void MainView::drawView(Graphics& g) {
     ssp::BarParamEditor::drawView(g);
+
+    // more pages above / below, and which page this is
+    {
+        const int pages = int(controlPages_.size());
+        g.setColour(Colours::grey);
+        g.setFont(Font(FontOptions(18, Font::plain)));
+        g.drawText("page " + String(int(paramPage_) + 1) + " / " + String(pages), 700, 40, 190, 24, Justification::right);
+        auto arrow = [&](float y, bool up) {
+            Path p;
+            p.addTriangle(440.0f, up ? y : y + 12.0f, 428.0f, up ? y + 12.0f : y, 452.0f, up ? y + 12.0f : y);
+            g.fillPath(p);
+        };
+        if (firstPage_ > 0) arrow(48.0f, true);
+        if (firstPage_ + kVisiblePages < pages) arrow(410.0f, false);
+    }
 
     const int x0 = 910;
     const auto info = processor_.kitInfo();

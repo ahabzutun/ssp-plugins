@@ -6,8 +6,10 @@
 #include "ssp/editors/BaseEditor.h"
 
 // Box settings: one box at a time, picked with the soft buttons.
-//   up   : sound row      encoders 1-4: tune, decay, level, MIDI note
-//   down : behaviour row  encoders 1-4: start, split / pick, roll chance, rolls as
+//   up / down: change row
+//   sound      encoders 1-4: tune, decay, level, reverb send
+//   behaviour  encoders 1-4: start, split / pick, roll chance, rolls as
+//   midi       encoder 1: the note that fires the box (and that notes out sends)
 //   encoder push: back to the default
 class BoxView : public ssp::BaseEditor {
 public:
@@ -30,7 +32,8 @@ private:
 
     PluginProcessor& processor_;
     int box_ = 0;
-    int row_ = 0;  // 0 = sound, 1 = behaviour
+    int row_ = 0;  // 0 = sound, 1 = behaviour, 2 = midi
+  static constexpr int kRows = 3;
     uint32_t lastHits_[kette::kBoxes] = {};
     double flashUntil_[kette::kBoxes] = {};
 

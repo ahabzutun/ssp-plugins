@@ -19,7 +19,8 @@
 //   pause-max 8        longest pause, steps
 //   pause-mix 1 1 .6 .4 .3 .3   weights: cut hold throw stop rush half
 //   return 0.6 1 3     chance of a hard hit when the beat comes back, and the boxes that hit
-//   box 3 mode pick start beats roll 0.2 flam tune -2 decay 0.6 level 0.8
+//   reverb 0.6 0.7     internal reverb: size, level
+//   box 3 mode pick start beats roll 0.2 flam tune -2 decay 0.6 level 0.8 send 0.3
 #pragma once
 
 #include <string>

@@ -97,7 +97,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
         sendMidiMessagesNow(b);
     };
     hooks.processor = this;
-    hooks.skip = { "hit", "pausenow", "savetake" };  // momentary buttons: not part of a snapshot
+    hooks.skip = { "hit", "pausenow", "savetake", "throwp" };  // momentary buttons: not part of a snapshot
     stateLink_ = std::make_unique<StateLink>("surge", std::move(hooks));
 }
 
@@ -156,7 +156,11 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       pauseNow(*apvt.getParameter(ID::pausenow)),
       notesOut(*apvt.getParameter(ID::notesout)),
       takeLen(*apvt.getParameter(ID::takelen)),
-      saveTake(*apvt.getParameter(ID::savetake)) {
+      saveTake(*apvt.getParameter(ID::savetake)),
+      verbMode(*apvt.getParameter(ID::verbmode)),
+      verbSize(*apvt.getParameter(ID::vsize)),
+      verbLevel(*apvt.getParameter(ID::vlevel)),
+      throwHeld(*apvt.getParameter(ID::throwp)) {
     for (int k = 0; k < kette::PAUSE_KINDS; ++k) pauseMix[size_t(k)] = apvt.getParameter(kPauseMixIds[k]);
     for (int b = 0; b < kBoxes; ++b) {
         note[b] = apvt.getParameter(boxParamId(ID::note, b));
@@ -168,6 +172,7 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
         rollType[b] = apvt.getParameter(boxParamId(ID::rtype, b));
         mode[b] = apvt.getParameter(boxParamId(ID::mode, b));
         start[b] = apvt.getParameter(boxParamId(ID::start, b));
+        send[b] = apvt.getParameter(boxParamId(ID::send, b));
     }
 }
 
@@ -208,6 +213,11 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<ssp::BaseBoolParameter>(ID::savetake, "Save take", false, [this](const String&, bool on) {
         if (on) saveTakeAsync();
     }));
+    params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::verbmode, "Reverb",
+                                                          StringArray{ "internal", "send out", "both" }, 0));
+    params.add(std::make_unique<ssp::BaseFloatParameter>(ID::vsize, "Rev size", 0.0f, 1.0f, 0.6f));
+    params.add(std::make_unique<ssp::BaseFloatParameter>(ID::vlevel, "Rev level", 0.0f, 1.0f, 0.7f));
+    params.add(std::make_unique<ssp::BaseBoolParameter>(ID::throwp, "Throw", false));
     StringArray starts, rolls;
     for (int i = 0; i < kette::START_COUNT; ++i) starts.add(kette::startName(i));
     for (int i = kette::ROLL_ROLL; i < kette::ROLL_COUNT; ++i) rolls.add(kette::rollName(i));
@@ -222,6 +232,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
         params.add(std::make_unique<ssp::BaseChoiceParameter>(boxParamId(ID::mode, b), "Mode " + n,
                                                               StringArray{ "split", "pick" }, 0));
         params.add(std::make_unique<ssp::BaseChoiceParameter>(boxParamId(ID::start, b), "Start " + n, starts, 0));
+        params.add(std::make_unique<ssp::BaseFloatParameter>(boxParamId(ID::send, b), "Send " + n, 0.0f, 1.0f, 0.0f));
     }
     // momentary soft buttons; the callback catches presses shorter than an audio block
     for (int b = 0; b < kBoxes; ++b)
@@ -239,6 +250,7 @@ const String PluginProcessor::getInputBusName(int i) {
     if (i == I_DENSITY) return "Density";
     if (i == I_CHAOS) return "Chaos";
     if (i == I_PAUSE) return "Pause";
+    if (i == I_THROW) return "Throw";
     return "ZZIn-" + String(i);
 }
 
@@ -247,6 +259,7 @@ const String PluginProcessor::getOutputBusName(int i) {
     if (i == O_MIX_R) return "Mix R";
     if (i >= O_TRIG_1 && i <= O_TRIG_8) return "Trig " + String(i - O_TRIG_1 + 1);
     if (i >= O_BOX_1 && i <= O_BOX_8) return "Box " + String(i - O_BOX_1 + 1);
+    if (i == O_SEND) return "Send";
     return "ZZOut-" + String(i);
 }
 
@@ -528,6 +541,8 @@ kette::Globals PluginProcessor::globalsFromParams() const {
     gl.swing = normValue(pr.swing);
     gl.damage = normValue(pr.damage);
     gl.bpm = normValue(pr.bpm);
+    gl.verbSize = normValue(pr.verbSize);
+    gl.verbLevel = normValue(pr.verbLevel);
     for (int b = 0; b < kBoxes; ++b) {
         auto& bx = gl.boxes[size_t(b)];
         bx.tune = normValue(*pr.tune[b]);
@@ -537,6 +552,7 @@ kette::Globals PluginProcessor::globalsFromParams() const {
         bx.rollType = uint8_t(kette::ROLL_ROLL + std::clamp(int(normValue(*pr.rollType[b]) + 0.5f), 0, kette::ROLL_COUNT - 2));
         bx.mode = uint8_t(std::clamp(int(normValue(*pr.mode[b]) + 0.5f), 0, 1));
         bx.start = uint8_t(std::clamp(int(normValue(*pr.start[b]) + 0.5f), 0, kette::START_COUNT - 1));
+        bx.send = normValue(*pr.send[b]);
     }
     return gl;
 }
@@ -559,6 +575,8 @@ void PluginProcessor::applyGlobals(const kette::Globals& gl) {
     setValue(pr.swing, gl.swing);
     setValue(pr.damage, gl.damage);
     if (gl.bpm > 0.0f) setValue(pr.bpm, gl.bpm);
+    setValue(pr.verbSize, gl.verbSize);
+    setValue(pr.verbLevel, gl.verbLevel);
     for (int b = 0; b < kBoxes; ++b) {
         const auto& bx = gl.boxes[size_t(b)];
         setValue(*pr.tune[b], bx.tune);
@@ -568,6 +586,7 @@ void PluginProcessor::applyGlobals(const kette::Globals& gl) {
         setValue(*pr.rollType[b], float(std::max(0, int(bx.rollType) - kette::ROLL_ROLL)));
         setValue(*pr.mode[b], float(bx.mode));
         setValue(*pr.start[b], float(bx.start));
+        setValue(*pr.send[b], bx.send);
     }
 }
 
@@ -729,6 +748,9 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     const int noteLength = std::max(1, int(sampleRate_ * 0.03f));
     MidiBuffer midiOut;
     kette::Performer::Frame frame;
+    const int verbMode = std::clamp(int(normValue(params_.verbMode) + 0.5f), 0, 2);
+    const bool verbInternal = verbMode != 1, verbOut = verbMode != 0;
+    const bool throwParam = params_.throwHeld.getValue() > 0.5f;
     if (notesCh == 0)
         for (int b = 0; b < kBoxes; ++b) noteOn_[b] = -1;  // switched off: nothing more to send
 
@@ -742,6 +764,9 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         const float chaosCv = isInputEnabled(I_CHAOS) ? buffer.getSample(I_CHAOS, s) : 0.0f;
         const float pauseIn = buffer.getSample(I_PAUSE, s);
         if (isInputEnabled(I_PAUSE) && edge(pauseIn, pauseHigh_)) pauseAsked_.store(true);
+        const float throwIn = buffer.getSample(I_THROW, s);
+        if (isInputEnabled(I_THROW)) edge(throwIn, throwHigh_);  // a gate: held while high
+        perf_.setThrow(throwParam || (isInputEnabled(I_THROW) && throwHigh_));
 
         if (isInputEnabled(I_RESET) && edge(resetIn, resetHigh_)) {
             resetArmed_ = true;
@@ -765,11 +790,13 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
 
         perf_.tick(frame);
         const float mix = frame.mix * level;
-        buffer.setSample(O_MIX_L, s, mix);
-        buffer.setSample(O_MIX_R, s, mix);
+        const float wetL = verbInternal ? frame.wetL * level : 0.0f, wetR = verbInternal ? frame.wetR * level : 0.0f;
+        buffer.setSample(O_MIX_L, s, mix + wetL);
+        buffer.setSample(O_MIX_R, s, mix + wetR);
+        buffer.setSample(O_SEND, s, verbOut ? frame.send : 0.0f);
         if (!take_.empty()) {
             const uint64_t w = takeWritten_.load(std::memory_order_relaxed);
-            take_[size_t(w % take_.size())] = int16_t(std::clamp(mix, -1.0f, 1.0f) * 32767.0f);
+            take_[size_t(w % take_.size())] = int16_t(std::clamp(mix + 0.5f * (wetL + wetR), -1.0f, 1.0f) * 32767.0f);
             takeWritten_.store(w + 1, std::memory_order_release);
         }
         for (int b = 0; b < kBoxes; ++b) {

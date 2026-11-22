@@ -18,7 +18,15 @@ public:
     explicit MainView(PluginProcessor& p);
     void drawView(Graphics& g) override;
 
+protected:
+    // The bar editor stacks every page in a column, and only 5 fit on the screen:
+    // show 5 at a time and scroll so the selected one is always among them.
+    void chgParamPage(int delta, bool changeVis) override;
+
 private:
+    void layoutPages();
+    static constexpr int kVisiblePages = 5;
+    int firstPage_ = 0;
     PluginProcessor& processor_;
     uint32_t lastHits_[kette::kBoxes] = {};
     double flashUntil_[kette::kBoxes] = {};

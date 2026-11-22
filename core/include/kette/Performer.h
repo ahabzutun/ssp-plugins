@@ -13,11 +13,11 @@
 
 namespace kette {
 
-// A small mono reverb (Freeverb-style: 4 combs, 2 allpasses) for throws.
+// Stereo reverb (Freeverb: 8 combs and 4 allpasses per side) for sends and throws.
 class ThrowReverb {
 public:
     void setSampleRate(float sr);
-    float process(float in);
+    void process(float in, float size, float& outL, float& outR);
     void clear();
 
 private:
@@ -30,8 +30,8 @@ private:
         std::vector<float> buf;
         size_t pos = 0;
     };
-    std::array<Comb, 4> combs_;
-    std::array<Allpass, 2> allpasses_;
+    std::array<Comb, 16> combs_;        // 0-7 left, 8-15 right
+    std::array<Allpass, 8> allpasses_;  // 0-3 left, 4-7 right
 };
 
 class Performer {
@@ -45,8 +45,14 @@ public:
     // One 16th from the clock, at the sample where it happens (call before tick() for that sample).
     void clockTick();
 
+    // Throw (dub style): every hit that starts while it is held goes to the reverb with its
+    // whole tail; hits after letting go are dry again.
+    void setThrow(bool held) { throwHeld_ = held; }
+
     struct Frame {
-        float mix = 0.0f;
+        float mix = 0.0f;                  // dry, after damage (no reverb in it)
+        float send = 0.0f;                 // what goes into the reverb (for an external one)
+        float wetL = 0.0f, wetR = 0.0f;    // the internal reverb
         std::array<float, kBoxes> box{};
         uint8_t fired = 0;                 // bit n: box n started a sound on this sample
         std::array<float, kBoxes> vel{};   // its velocity
@@ -83,6 +89,8 @@ private:
     double effectLen_ = 1.0, effectPos_ = 0.0;
     float dry_ = 1.0f;         // follows its target quickly (no clicks)
     float send_ = 0.0f;
+    bool throwHeld_ = false;
+    std::array<bool, kBoxes> thrown_{};  // the box's sound now playing started during a throw
     ThrowReverb reverb_;
     Damage damage_;
 };

@@ -104,6 +104,9 @@ PresetError parsePreset(const std::string& text, Graph& graph, Globals& globals)
             if (!number(0.0f, 0.5f, gl.swing)) return fail("swing needs a number 0-0.5");
         } else if (key == "damage") {
             if (!number(0.0f, 1.0f, gl.damage)) return fail("damage needs a number 0-1");
+        } else if (key == "reverb") {
+            if (!number(0.0f, 1.0f, gl.verbSize) || !number(0.0f, 1.0f, gl.verbLevel))
+                return fail("reverb needs size and level, 0-1");
         } else if (key == "bpm") {
             if (!number(0.0f, 300.0f, gl.bpm)) return fail("bpm needs a number");
         } else if (key == "box") {
@@ -131,6 +134,8 @@ PresetError parsePreset(const std::string& text, Graph& graph, Globals& globals)
                     if (!number(0.05f, 1.0f, s.decay)) return fail("decay needs a number 0.05-1");
                 } else if (k == "level") {
                     if (!number(0.0f, 1.0f, s.level)) return fail("level needs a number 0-1");
+                } else if (k == "send") {
+                    if (!number(0.0f, 1.0f, s.send)) return fail("send needs a number 0-1");
                 } else {
                     return fail("unknown box setting '" + k + "'");
                 }
@@ -175,6 +180,8 @@ std::string writePreset(const Graph& graph, const Globals& globals) {
     if (globals.bpm > 0.0f) out << "bpm " << globals.bpm << "\n";
     if (globals.swing != d.swing) out << "swing " << globals.swing << "\n";
     if (globals.damage != d.damage) out << "damage " << globals.damage << "\n";
+    if (globals.verbSize != d.verbSize || globals.verbLevel != d.verbLevel)
+        out << "reverb " << globals.verbSize << " " << globals.verbLevel << "\n";
     if (globals.flood != d.flood) out << "flood " << globals.flood << "\n";
     if (globals.restart != d.restart || globals.startBox != d.startBox) {
         out << "restart ";
@@ -207,6 +214,7 @@ std::string writePreset(const Graph& graph, const Globals& globals) {
         if (s.tune != db.tune) o << " tune " << s.tune;
         if (s.decay != db.decay) o << " decay " << s.decay;
         if (s.level != db.level) o << " level " << s.level;
+        if (s.send != db.send) o << " send " << s.send;
         if (!o.str().empty()) out << "box " << b + 1 << o.str() << "\n";
     }
     for (int b = 0; b < kBoxes; ++b) {

@@ -33,10 +33,13 @@ scripts/deploy.sh <ssp-ip>      # scp to /media/BOOT/plugins on the SSP (or SD c
 
 ## Plugin
 
-Inputs: Clock (1 pulse per 16th), Reset, Fire 1-8, Density CV, Chaos CV, Pause (a trigger starts a pause).
-Outputs: Mix L/R, Trig 1-8 (rolls ratchet them too), Box 1-8 (each box's sound on its own, for stems).
+Inputs: Clock (1 pulse per 16th), Reset, Fire 1-8, Density CV, Chaos CV, Pause (a trigger starts a pause),
+Throw (a gate: throws while high).
+Outputs: Mix L/R, Trig 1-8 (rolls ratchet them too), Box 1-8 (each box's sound on its own, for stems),
+Send (what goes into the reverb, for a reverb module).
 
-Main screen (up/down: parameter pages; soft buttons 1-8 hit boxes 1-8, on the next step):
+Main screen (up/down: parameter pages, five on screen at a time, the list scrolls; soft buttons 1-8 hit
+boxes 1-8, on the next step):
 
 | page | encoders |
 | --- | --- |
@@ -45,8 +48,8 @@ Main screen (up/down: parameter pages; soft buttons 1-8 hit boxes 1-8, on the ne
 | 3 | damage (saturation, then bit-crush), flood (most pulses in flight, 0 = no limit), restart (when the chain dies, light the start box after 1-8 steps or a random rest), start box |
 | 4 | pauses (how often the beat falls away; above 70 % they get longer too), pause gap (least steps between pauses), pause max (longest pause), return hit (chance of a hard hit when the beat comes back) |
 | 5-6 | how often each kind of pause comes up: cut, hold, throw, tape stop, rush, half time; pause now; notes out |
-| 7-8 | MIDI note per box |
-| 9 | take length, save take |
+| 7 | reverb (internal / send out / both), reverb size, reverb level, throw |
+| 8 | take length, save take |
 
 - right shift: KITS (kit chooser; soft button 1 there: PATTERNS; its second line, *+ new kit from samples*,
   opens the kit maker; soft button 8 DELETEs the selected kit folder: push it twice, the first push only asks)
@@ -58,9 +61,15 @@ Main screen (up/down: parameter pages; soft buttons 1-8 hit boxes 1-8, on the ne
 names (`return`), kick and snare by default. The Pause input and *pause now* start one by hand.
 
 **BOX** (soft buttons pick the box; up: sound, down: behaviour; push an encoder for the default):
-tune, decay, level, MIDI note / start (pattern, off, bar, half, beats, offbeats, thirds, 8ths), split or pick
+sound: tune, decay, level, reverb send / behaviour: start (pattern, off, bar, half, beats, offbeats, thirds, 8ths), split or pick
 (fire every wire, or pick one of them and let the leftover chance end the chain), roll chance, rolls as
-(roll, flam, burst, accel, rit, stutter, triplet).
+(roll, flam, burst, accel, rit, stutter, triplet) / midi: the box's note.
+
+**Reverb and throws.** Every box has a reverb send (BOX, sound row). *Throw* (the Throw gate input, or the
+throw control, best MIDI-learned to a button) sends every hit that starts while it is held into the
+reverb, with its whole tail; hits after letting go are dry again. The *throw* pause does the same with the
+dry sound cut. *Reverb* chooses where the reverb is: *internal* (a stereo reverb mixed into Mix L/R),
+*send out* (nothing internal: the Send output carries the send, patch it into a reverb module), or both.
 
 **PATTERNS** (from KITS, soft button 1): `.kette` files in `/media/BOOT/surge/patterns/`: the wiring plus every
 setting above. LOAD loads one, the first line saves what is playing as a new file, soft button 8 deletes.
@@ -130,7 +139,7 @@ wire 1 2 80 2 100  from, to, probability %, delay steps (0-16), velocity %
 Optional lines (left out at their defaults): `bpm 170`, `swing 0.1`, `damage 0.3`, `flood 12`,
 `restart rnd 1` (off / steps / rnd, then the start box), `pauses 0.5`, `pause-gap 8`, `pause-max 8`,
 `pause-mix 1 1 .6 .4 .3 .3` (cut hold throw stop rush half), `return 0.6 1 3` (chance, boxes),
-`box 3 mode pick start beats roll 0.2 flam tune -2 decay 0.6 level 0.8`.
+`reverb 0.6 0.7` (size, level), `box 3 mode pick start beats roll 0.2 flam tune -2 decay 0.6 level 0.8 send 0.3`.
 
 ### CRD Machine presets
 
