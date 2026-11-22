@@ -34,7 +34,7 @@ scripts/deploy.sh <ssp-ip>      # scp to /media/BOOT/plugins on the SSP (or SD c
 ## Plugin
 
 Inputs: Clock (1 pulse per 16th), Reset, Fire 1-8, Density CV, Chaos CV, Pause (a trigger starts a pause),
-Throw (a gate: throws while high).
+Throw (a gate: throws while high), Run (a gate: plays while high, stops while low; overrides Play).
 Outputs: Mix L/R, Trig 1-8 (rolls ratchet them too), Box 1-8 (each box's sound on its own, for stems),
 Send (what goes into the reverb, for a reverb module).
 
@@ -54,6 +54,12 @@ boxes 1-8, on the next step):
 - right shift: KITS (kit chooser; soft button 1 there: PATTERNS; its second line, *+ new kit from samples*,
   opens the kit maker; soft button 8 DELETEs the selected kit folder: push it twice, the first push only asks)
 - left shift: WIRES (the wire editor); right shift there: BOX (the box settings of the from box)
+
+**Play / stop.** The right arrow button in the main view (PLAY / STOP), the *play/stop* control (MIDI-learn a
+button: each press toggles), the Run input, or MIDI transport: stop (`I2M.STOP`), start (`I2M.START`, from
+bar 1) and continue (`I2M.CONT`, from where it is). Stopping is immediate and lets the sounds ring out. The
+clock is counted while stopped, so with an outside clock (MIDI or Clock in) a start comes in on the next
+bar, on the beat; with the internal clock it starts at once. *Play* is saved with presets and snapshots.
 
 **Pauses.** Now and then the beat falls away for a few steps: *cut* (the sound drops, the chain runs on unheard),
 *hold* (the chain freezes, then comes back knocked off the bar), *throw* (the last hit rings out in reverb),

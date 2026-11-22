@@ -98,7 +98,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
         sendMidiMessagesNow(b);
     };
     hooks.processor = this;
-    hooks.skip = { "hit", "pausenow", "savetake", "throwp" };  // momentary buttons: not part of a snapshot
+    hooks.skip = { "hit", "pausenow", "savetake", "throwp", "playbtn" };  // momentary buttons: not part of a snapshot
     stateLink_ = std::make_unique<StateLink>("surge", std::move(hooks));
 }
 
@@ -162,7 +162,9 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       verbMode(*apvt.getParameter(ID::verbmode)),
       verbSize(*apvt.getParameter(ID::vsize)),
       verbLevel(*apvt.getParameter(ID::vlevel)),
-      throwHeld(*apvt.getParameter(ID::throwp)) {
+      throwHeld(*apvt.getParameter(ID::throwp)),
+      play(*apvt.getParameter(ID::play)),
+      playBtn(*apvt.getParameter(ID::playbtn)) {
     for (int k = 0; k < kette::PAUSE_KINDS; ++k) pauseMix[size_t(k)] = apvt.getParameter(kPauseMixIds[k]);
     for (int b = 0; b < kBoxes; ++b) {
         note[b] = apvt.getParameter(boxParamId(ID::note, b));
@@ -222,6 +224,10 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::vsize, "Rev size", 0.0f, 1.0f, 0.6f));
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::vlevel, "Rev level", 0.0f, 1.0f, 0.7f));
     params.add(std::make_unique<ssp::BaseBoolParameter>(ID::throwp, "Throw", false));
+    params.add(std::make_unique<ssp::BaseBoolParameter>(ID::play, "Play", true));
+    params.add(std::make_unique<ssp::BaseBoolParameter>(ID::playbtn, "Play/stop", false, [this](const String&, bool on) {
+        if (on) togglePlay();
+    }));
     StringArray starts, rolls;
     for (int i = 0; i < kette::START_COUNT; ++i) starts.add(kette::startName(i));
     for (int i = kette::ROLL_ROLL; i < kette::ROLL_COUNT; ++i) rolls.add(kette::rollName(i));
@@ -255,6 +261,7 @@ const String PluginProcessor::getInputBusName(int i) {
     if (i == I_CHAOS) return "Chaos";
     if (i == I_PAUSE) return "Pause";
     if (i == I_THROW) return "Throw";
+    if (i == I_RUN) return "Run";
     return "ZZIn-" + String(i);
 }
 
@@ -300,7 +307,22 @@ void PluginProcessor::onMidiClock(double) {
     midiClockTicks_.fetch_add(1, std::memory_order_relaxed);
 }
 
+void PluginProcessor::togglePlay() {
+    setValue(params_.play, value(params_.play) > 0.5f ? 0.0f : 1.0f);
+}
+
+// MIDI stop / continue (e.g. I2M.STOP / I2M.CONT): stop, or play on from where it is
+void PluginProcessor::onMidiStop(double) {
+    setValue(params_.play, 0.0f);
+}
+
+void PluginProcessor::onMidiContinue(double) {
+    midiContinue_.store(true);
+    setValue(params_.play, 1.0f);
+}
+
 void PluginProcessor::onMidiStart(double) {
+    setValue(params_.play, 1.0f);
     midiStart_.store(true, std::memory_order_relaxed);
 }
 
@@ -725,10 +747,13 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     const int sz = buffer.getNumSamples();
 
     // MIDI start, MIDI notes, soft buttons and clock ticks collected since the last block
+    bool midiStarted = false;
+    const bool midiContinued = midiContinue_.exchange(false);
     if (midiStart_.exchange(false)) {
         resetArmed_ = true;
         midiTickCount_ = 0;
         subStepsLeft_ = 0;
+        midiStarted = true;
     }
     const uint32_t fireMask = fireMask_.exchange(0, std::memory_order_acquire);
     for (int b = 0; b < kBoxes; ++b)
@@ -824,7 +849,38 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
                     tick = true;
                 }
         }
-        if (tick) doStep(densityCv, chaosCv);
+        // play / stop (the play setting, or the Run input when patched)
+        bool want = value(params_.play) > 0.5f;
+        if (isInputEnabled(I_RUN)) {
+            edge(buffer.getSample(I_RUN, s), runHigh_);
+            want = runHigh_;
+        }
+        if (want != playWanted_) {
+            playWanted_ = want;
+            if (!want) {
+                playing_ = false;
+                startArmed_ = false;
+            } else if (midiStarted || midiContinued) {
+                playing_ = true;  // MIDI start resets (resetArmed_), continue plays on from here
+            } else if (clock == CLK_INTERNAL) {
+                playing_ = true;  // own clock: bar 1, right away
+                resetArmed_ = true;
+                internalPhase_ = 1.0;
+            } else {
+                startArmed_ = true;  // outside clock: in on its next bar
+            }
+        }
+        if (tick) {
+            if (resetArmed_) gridStep_ = 0;
+            const uint32_t at = gridStep_++;
+            if (!playing_ && startArmed_ && at % kette::kSteps == 0) {
+                playing_ = true;
+                startArmed_ = false;
+                resetArmed_ = true;
+            }
+            if (playing_) doStep(densityCv, chaosCv);
+            else resetArmed_ = false;  // a reset while stopped only moves the count (gridStep_ = 0 above)
+        }
 
         perf_.tick(frame);
         const float mix = frame.mix * level;
@@ -860,6 +916,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         }
     }
     uiPause_.store(perf_.pauseShown(), std::memory_order_relaxed);
+    uiPlay_.store(playing_ ? 1 : (startArmed_ ? 2 : 0), std::memory_order_relaxed);
     if (!midiOut.isEmpty() && isConnectedMidiOut(getMidiOutId())) sendMidiMessagesNow(midiOut);
 }
 

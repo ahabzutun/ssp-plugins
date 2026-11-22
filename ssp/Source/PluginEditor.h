@@ -17,6 +17,7 @@ class MainView : public ssp::BarParamEditor {
 public:
     explicit MainView(PluginProcessor& p);
     void drawView(Graphics& g) override;
+    std::function<void(int)> onPlayChanged;  // play state changed (0 stopped, 1 playing, 2 starting)
 
 protected:
     // The bar editor stacks every page in a column, and only 5 fit on the screen:
@@ -27,6 +28,7 @@ private:
     void layoutPages();
     static constexpr int kVisiblePages = 5;
     int firstPage_ = 0;
+    int playLabel_ = -1;
     PluginProcessor& processor_;
     uint32_t lastHits_[kette::kBoxes] = {};
     double flashUntil_[kette::kBoxes] = {};
@@ -47,7 +49,7 @@ protected:
     void onRightShiftButton(bool v) override;
     void onLeftShiftButton(bool v) override;
     void onLeftButton(bool v) override {}   // no view paging: views are switched with the shift buttons
-    void onRightButton(bool v) override {}
+    void onRightButton(bool v) override;    // main view: PLAY / STOP
 
 private:
     enum { V_MAIN, V_KITS, V_WIRES, V_MAKE, V_BOX, V_PATTERNS };

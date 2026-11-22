@@ -109,13 +109,23 @@ void MainView::drawView(Graphics& g) {
     }
     g.setColour(Colours::grey);
     g.setFont(Font(FontOptions(22, Font::plain)));
+    const int play = processor_.uiPlay();
+    if (play != 1) {
+        g.setColour(play == 2 ? Colours::yellow : Colours::red);
+        clockText = String(play == 2 ? "STARTS NEXT BAR  " : "STOPPED  ") + clockText;
+    }
+    if (playLabel_ != play) {
+        playLabel_ = play;
+        if (onPlayChanged) onPlayChanged(play);
+    }
     const int pause = processor_.uiPause();
     if (pause >= 0) {
         g.setColour(Colour(0xff4fb3bf));
         clockText = String("PAUSE: ") + kette::pauseName(pause) + "   " + clockText;
     }
-    g.drawText(clockText, x0, 48, 420, 30, Justification::left);
-    g.drawText("bar " + String(processor_.uiBar() + 1), x0 + 520, 48, 160, 30, Justification::right);
+    g.drawText(clockText, x0, 48, 500, 30, Justification::left, true);
+    g.setColour(Colours::grey);
+    g.drawText("bar " + String(processor_.uiBar() + 1), x0 + 500, 48, 96, 30, Justification::right);
 
     // steps
     const int step = processor_.uiStep();
@@ -166,6 +176,7 @@ void MainView::drawView(Graphics& g) {
 
 PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
     main_ = std::make_shared<MainView>(p);
+    main_->onPlayChanged = [this](int play) { rightBtn_.label(play == 0 ? "PLAY" : "STOP"); };
     kits_ = std::make_shared<KitBrowser>(p, [this] { setView(V_MAIN); }, [this] { setView(V_MAKE); },
                                          [this] { setView(V_PATTERNS); });
     wires_ = std::make_shared<WireView>(p);
@@ -180,7 +191,7 @@ PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
     addView(patterns_);
 
     leftBtn_.setVisible(false);
-    rightBtn_.setVisible(false);
+    rightBtn_.setVisible(true);
     addAndMakeVisible(rightShiftBtn_);
     addAndMakeVisible(leftShiftBtn_);
 
@@ -196,6 +207,8 @@ void PluginEditor::setView(unsigned newView) {
                          : newView == V_BOX                         ? "WIRES"
                                                                     : "KITS");
     rightShiftBtn_.setVisible(true);
+    rightBtn_.setVisible(newView == V_MAIN);
+    rightBtn_.label(processor_.uiPlay() == 0 ? "PLAY" : "STOP");
     leftShiftBtn_.label(newView == V_MAIN ? "WIRES" : "BACK");
     rightShiftBtn_.toFront(false);
     leftShiftBtn_.toFront(false);
@@ -232,6 +245,12 @@ void PluginEditor::onRightShiftButton(bool v) {
         wires_->setFromBox(box_->box());
         setView(V_WIRES);
     }
+}
+
+void PluginEditor::onRightButton(bool v) {
+    ssp::BaseEditor::onRightButton(v);
+    if (v || view_ != V_MAIN) return;  // on release, main view only
+    processor_.togglePlay();
 }
 
 void PluginEditor::onLeftShiftButton(bool v) {

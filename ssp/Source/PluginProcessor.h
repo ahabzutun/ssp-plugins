@@ -47,6 +47,8 @@ PARAMETER_ID(verbmode)
 PARAMETER_ID(vsize)
 PARAMETER_ID(vlevel)
 PARAMETER_ID(throwp)
+PARAMETER_ID(play)
+PARAMETER_ID(playbtn)
 // per box, 1..8 appended
 PARAMETER_ID(note)
 PARAMETER_ID(hit)
@@ -86,6 +88,7 @@ public:
         I_CHAOS,
         I_PAUSE,
         I_THROW,
+        I_RUN,
         I_MAX
     };
     enum {
@@ -130,6 +133,8 @@ public:
         Parameter& verbSize;
         Parameter& verbLevel;
         Parameter& throwHeld;
+        Parameter& play;      // playing or stopped (saved); the clock keeps being counted while stopped
+        Parameter& playBtn;   // momentary: each press toggles play (for MIDI learn)
         std::array<Parameter*, kette::kBoxes> note{};
         std::array<Parameter*, kette::kBoxes> hit{};
         std::array<Parameter*, kette::kBoxes> tune{};
@@ -183,6 +188,8 @@ public:
     String takeStatus();
     int uiPause() const { return uiPause_.load(std::memory_order_relaxed); }  // kette::PauseKind
     float uiMidiBpm() const { return uiMidiBpm_.load(std::memory_order_relaxed); }
+    int uiPlay() const { return uiPlay_.load(std::memory_order_relaxed); }  // 0 stopped, 1 playing, 2 starting
+    void togglePlay();
 
     // Kits: folders of WAVs under kitsRoot(). Loading runs on a worker thread.
     static String kitsRoot();
@@ -211,6 +218,8 @@ protected:
     void midiNoteInput(unsigned note, unsigned velocity) override;
     void onMidiClock(double ts) override;
     void onMidiStart(double ts) override;
+    void onMidiStop(double ts) override;
+    void onMidiContinue(double ts) override;
     void customToXml(XmlElement* xml) override;
     void customFromXml(XmlElement* xml) override;
     void midiToXml(XmlElement* xml) override;
@@ -247,6 +256,15 @@ private:
     float sampleRate_ = 48000.0f;
     bool pauseHigh_ = false;
     bool throwHigh_ = false;
+    bool runHigh_ = false;
+    // play / stop: the clock steps are counted all the time (gridStep_), so a start with an outside clock
+    // waits for the next bar of that count and comes in on the beat
+    bool playing_ = true;
+    bool startArmed_ = false;       // start on the next bar (outside clock)
+    bool playWanted_ = true;        // last seen wish (param / Run input), to see changes
+    uint32_t gridStep_ = 0;
+    std::atomic<bool> midiContinue_{ false };
+    std::atomic<int> uiPlay_{ 1 };  // 0 stopped, 1 playing, 2 starting on the next bar
     std::atomic<bool> pauseAsked_{ false };
     std::atomic<uint8_t> returnBoxes_{ 0b101 };  // which boxes hit when the beat comes back
 
