@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 
+#include <cstdio>
+
 #include "PluginEditor.h"
 #include "ssp/EditorHost.h"
 
@@ -224,6 +226,8 @@ void PluginProcessor::loadPackJob(String folder) {
     Pack* publish = pack ? pack.release() : new Pack();  // an empty pack = silence
     delete pendingPack_.exchange(publish, std::memory_order_acq_rel);
 
+    fprintf(stderr, "schwarm: loaded '%s': %d fragments, %.1f s%s%s\n", folder.toRawUTF8(), done.fragments,
+            done.seconds, done.status.isEmpty() ? "" : ", error: ", done.status.toRawUTF8());
     std::lock_guard<std::mutex> l(infoMutex_);
     info_ = done;
 }
@@ -232,6 +236,7 @@ void PluginProcessor::applyPendingPack() {
     Pack* p = pendingPack_.exchange(nullptr, std::memory_order_acq_rel);
     if (!p) return;
     engine_.setPack(p->fragments.empty() ? nullptr : p);  // the engine stops reading the old pack here
+    engineFragments_.store(int(p->fragments.size()), std::memory_order_relaxed);
     Pack* old = activePack_;
     activePack_ = p;
     if (!old) return;
@@ -335,6 +340,7 @@ void PluginProcessor::applyParams(float motionCv, float stretchCv, float borrowC
 
 void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMessages) {
     BaseProcessor::processBlock(buffer, midiMessages);
+    audioBlocks_.fetch_add(1, std::memory_order_relaxed);
     applyPendingPack();
 
     // seed changes restart the phrase sequence; a restored preset replays its phrases

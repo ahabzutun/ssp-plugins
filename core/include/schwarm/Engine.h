@@ -171,6 +171,10 @@ private:
         double pos = 0;
         float inc = 1;
         int len = 1, age = 0;
+        float wPos = 0, wInc = 0;  // window phase, 0..kWindow over the grain
+        const float* data = nullptr;  // the fragment's audio, its length
+        double flen = 0;
+        uint32_t ilen = 0;
     };
     struct Voice {
         bool on = false, fading = false, granular = false, reverse = false, plainOn = true;
@@ -207,8 +211,7 @@ private:
     // voices
     void startVoice(int frag, float vel, float pitchOffset, bool reverse);
     void startFade(Voice& v, float seconds);
-    float renderVoice(Voice& v);
-    float read(int frag, double pos, bool reverse) const;
+    void renderVoice(Voice& v, float* L, float* R, int n);  // adds n samples
     void spawnGrain(Voice& v);
     // autonomous
     Phrase makePhrase();
@@ -228,6 +231,7 @@ private:
 
     uint64_t now_ = 0;
     int chunkLeft_ = 0;
+    int attackLen_ = 960, plainFadeLen_ = 480;  // 20 ms, 10 ms at the current rate
     double ctlAcc_ = 0;
     int ctlCount_ = 0;
     float tokens_ = float(kMaxHitsPerSecond);

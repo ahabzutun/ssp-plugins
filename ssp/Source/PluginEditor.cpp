@@ -12,8 +12,9 @@ const char* kPageNames[] = { "PLAY", "NETWORK", "MOTION", "SOUND", "TONE", "AUTO
 constexpr int kPages = 7;
 const char* kClockNames[] = { "auto", "internal", "clock in", "midi" };
 
-// field area (top of the screen; the parameter row starts at y 380)
-constexpr float kFx = 12.0f, kFy = 12.0f, kFw = 1576.0f, kFh = 356.0f;
+// field area (the parameter row starts at y 380)
+// below the SSP's title line and two status rows, left of the SSP's menu column (x 1530)
+constexpr float kFx = 14.0f, kFy = 98.0f, kFw = 1500.0f, kFh = 272.0f;
 
 const Colour kDim(0xff1c2a2e);
 const Colour kLink(0xff3a5a60);
@@ -68,47 +69,82 @@ void MainView::drawField(Graphics& g) {
     g.setColour(kDim);
     g.drawRect(Rectangle<float>(kFx - 2, kFy - 2, kFw + 4, kFh + 4), 1.0f);
 
+    // the SSP only runs modules that are patched: say so instead of showing an empty field
+    const double now = Time::getMillisecondCounterHiRes();
+    const uint32_t blocks = processor_.audioBlocks();
+    if (blocks != lastBlocks_) {
+        lastBlocks_ = blocks;
+        lastBlocksChange_ = now;
+    }
+    const bool running = blocks > 0 && now - lastBlocksChange_ < 500.0;
     const auto& s = snap_;
-    if (s.n == 0) {
+    if (!running || s.n == 0) {
         g.setColour(Colours::grey);
         g.setFont(Font(FontOptions(28, Font::plain)));
-        g.drawText("no pack loaded - press PACKS", Rectangle<float>(kFx, kFy, kFw, kFh), Justification::centred);
-        return;
+        String msg = "no pack loaded - press PACKS";
+        if (!running) msg = "not running - patch Mix L / Mix R to an output";
+        g.drawText(msg, Rectangle<float>(kFx, kFy, kFw, kFh), Justification::centred);
+        if (s.n == 0) return;
     }
 
     // touch pads: where the soft buttons strike
     static const float padX[] = { 0.17f, 0.5f, 0.83f }, padY[] = { 0.3f, 0.7f };
-    g.setColour(kDim);
-    for (float py : padY)
-        for (float px : padX) g.drawEllipse(fieldX(px) - 10, fieldY(py) - 10, 20, 20, 1.0f);
+    {
+        Path pads;
+        for (float py : padY)
+            for (float px : padX) pads.addEllipse(fieldX(px) - 10, fieldY(py) - 10, 20, 20);
+        g.setColour(kDim);
+        g.strokePath(pads, PathStrokeType(1.0f));
+    }
 
-    // links (each pair once is not guaranteed: kNN is not symmetric, so draw all, faint)
+    // links, each pair once, batched into three paths by activity (one stroke each is much
+    // cheaper on the SSP than a stroke per line)
+    Path links[3];
     for (int i = 0; i < s.n; ++i) {
-        const float x0 = fieldX(s.x[i]), y0 = fieldY(s.y[i]);
         for (int k = 0; k < schwarm::kMaxLinks; ++k) {
             const int j = s.links[i][k];
             if (j == i || j >= s.n) continue;
+            if (j < i) {  // drawn already if j links back to i
+                bool back = false;
+                for (int q = 0; q < schwarm::kMaxLinks; ++q) back |= s.links[j][q] == i;
+                if (back) continue;
+            }
             const float a = std::max(s.act[i], s.act[j]);
-            g.setColour(kLink.interpolatedWith(kHot, std::min(1.0f, a)).withAlpha(0.35f + 0.5f * a));
-            g.drawLine(x0, y0, fieldX(s.x[j]), fieldY(s.y[j]), 1.0f + 2.0f * a);
+            Path& p = links[a > 0.5f ? 2 : a > 0.12f ? 1 : 0];
+            p.startNewSubPath(fieldX(s.x[i]), fieldY(s.y[i]));
+            p.lineTo(fieldX(s.x[j]), fieldY(s.y[j]));
         }
     }
+    g.setColour(kLink.withAlpha(0.45f));
+    g.strokePath(links[0], PathStrokeType(1.0f));
+    g.setColour(kLink.interpolatedWith(kHot, 0.5f).withAlpha(0.7f));
+    g.strokePath(links[1], PathStrokeType(2.0f));
+    g.setColour(kHot.withAlpha(0.9f));
+    g.strokePath(links[2], PathStrokeType(3.0f));
 
     // borrows: a sound lending its material to a neighbour
-    for (int b = 0; b < s.nBorrows; ++b) {
-        const auto& br = s.borrows[b];
-        if (br.from >= s.n || br.to >= s.n) continue;
-        g.setColour(kAccent.withAlpha(0.3f + 0.6f * std::min(1.0f, br.amount)));
-        g.drawLine(fieldX(s.x[br.from]), fieldY(s.y[br.from]), fieldX(s.x[br.to]), fieldY(s.y[br.to]),
-                   2.0f + 4.0f * br.amount);
+    if (s.nBorrows > 0) {
+        Path borrows;
+        for (int b = 0; b < s.nBorrows; ++b) {
+            const auto& br = s.borrows[b];
+            if (br.from >= s.n || br.to >= s.n) continue;
+            borrows.startNewSubPath(fieldX(s.x[br.from]), fieldY(s.y[br.from]));
+            borrows.lineTo(fieldX(s.x[br.to]), fieldY(s.y[br.to]));
+        }
+        g.setColour(kAccent.withAlpha(0.8f));
+        g.strokePath(borrows, PathStrokeType(3.0f));
     }
 
-    // particles
+    // particles, batched into four paths by activity
+    Path dots[4];
     for (int i = 0; i < s.n; ++i) {
         const float a = std::min(1.0f, s.act[i]);
-        const float r = 5.0f + 5.0f * std::min(2.0f, s.size[i]) + 8.0f * a;
-        g.setColour(kParticle.interpolatedWith(kHot, a));
-        g.fillEllipse(fieldX(s.x[i]) - r, fieldY(s.y[i]) - r, 2 * r, 2 * r);
+        const float r = 4.0f + 4.0f * std::min(2.0f, s.size[i]) + 7.0f * a;
+        dots[std::min(3, int(a * 4.0f))].addEllipse(fieldX(s.x[i]) - r, fieldY(s.y[i]) - r, 2 * r, 2 * r);
+    }
+    for (int b = 0; b < 4; ++b) {
+        g.setColour(kParticle.interpolatedWith(kHot, float(b) / 3.0f));
+        g.fillPath(dots[b]);
     }
 
     // attractor and its radius
@@ -119,56 +155,54 @@ void MainView::drawField(Graphics& g) {
     g.drawLine(ax, ay - 12, ax, ay + 12, 2.0f);
 }
 
+// two rows between the SSP's title line and the field
 void MainView::drawStatus(Graphics& g) {
     const auto& s = snap_;
     const auto info = processor_.packInfo();
+    constexpr int r1 = 38, r2 = 66, right = int(kFx + kFw);
 
-    // top left: name, pack
-    g.setColour(kAccent);
-    g.setFont(Font(FontOptions(28, Font::bold)));
-    g.drawText("SCHWARM", 24, 18, 170, 34, Justification::left);
+    // row 1: pack (left); state, energy, voices (right)
     g.setColour(Colours::white);
     g.setFont(Font(FontOptions(22, Font::plain)));
     String pack = info.loading ? info.status : info.name;
-    if (!info.loading && info.fragments > 0) pack << "  " << info.fragments << " frags";
+    if (!info.loading && info.fragments > 0) pack << "  " << info.fragments << " fragments";
     if (!info.loading && info.status.isNotEmpty()) pack << "  (" << info.status.replaceCharacters("\n", " ") << ")";
-    g.drawText(pack, 200, 18, 700, 34, Justification::left, true);
+    g.drawText(pack, int(kFx), r1, 900, 26, Justification::centredLeft, true);
 
-    // top right: state, energy, voices, clock
-    const int rx = 1180;
-    g.setFont(Font(FontOptions(22, Font::plain)));
     g.setColour(s.state == int(schwarm::State::Merging) ? kAccent : Colours::white);
-    g.drawText(schwarm::stateName(schwarm::State(s.state)), rx, 18, 140, 30, Justification::left);
+    g.drawText(schwarm::stateName(schwarm::State(s.state)), right - 420, r1, 130, 26, Justification::centredLeft);
     g.setColour(kDim);
-    g.fillRect(rx + 140, 26, 120, 14);
+    g.fillRect(right - 285, r1 + 7, 160, 12);
     g.setColour(kParticle);
-    g.fillRect(float(rx + 140), 26.0f, 120.0f * jlimit(0.0f, 1.0f, s.energy), 14.0f);
+    g.fillRect(float(right - 285), float(r1 + 7), 160.0f * jlimit(0.0f, 1.0f, s.energy), 12.0f);
     g.setColour(Colours::grey);
-    g.drawText(String(s.activeVoices) + " v", rx + 270, 18, 120, 30, Justification::right);
+    g.drawText(String(s.activeVoices) + " voices", right - 115, r1, 115, 26, Justification::centredRight);
+
+    // row 2: page and pattern (left); autonomous phrase (middle); clock (right)
+    const int page = std::min(int(paramPage_), kPages - 1);
+    g.setFont(Font(FontOptions(20, Font::plain)));
+    g.setColour(Colours::grey);
+    g.drawText(String(kPageNames[page]) + "  " + String(page + 1) + "/" + String(kPages) + "    pattern: " +
+                   schwarm::patternName(s.pattern),
+               int(kFx), r2, 560, 24, Justification::centredLeft);
+
+    if (s.autoOn) {
+        const int dx = 600;
+        for (int i = 0; i < schwarm::kPhraseSteps; ++i) {
+            g.setColour(i == s.phraseStep ? kAccent : (i % 4 == 0 ? Colours::grey : Colours::darkgrey));
+            g.fillEllipse(float(dx + i * 18), float(r2 + 6), 12.0f, 12.0f);
+        }
+        g.setColour(s.hold ? kAccent : Colours::grey);
+        g.drawText("phrase " + String(s.phraseIndex) + (s.hold ? "  HOLD" : ""), dx + 300, r2, 200, 24,
+                   Justification::centredLeft);
+    }
 
     auto& pr = processor_.params_;
     const auto clock = processor_.activeClock();
     String clockText = String("clock: ") + kClockNames[clock];
     if (clock == PluginProcessor::CLK_INTERNAL) clockText << "  " << int(val(pr.bpm) + 0.5f) << " bpm";
-    g.drawText(clockText, rx, 48, 390, 26, Justification::left);
-
-    // autonomous phrase: 16 dots + phrase number
-    if (s.autoOn) {
-        for (int i = 0; i < schwarm::kPhraseSteps; ++i) {
-            g.setColour(i == s.phraseStep ? kAccent : (i % 4 == 0 ? Colours::grey : Colours::darkgrey));
-            g.fillEllipse(float(rx + i * 18), 80.0f, 12.0f, 12.0f);
-        }
-        g.setColour(s.hold ? kAccent : Colours::grey);
-        g.drawText((s.hold ? "HOLD  #" : "#") + String(s.phraseIndex), rx + 290, 72, 100, 26, Justification::right);
-    }
-
-    // bottom left of the field: current page and pattern
-    const int page = std::min(int(paramPage_), kPages - 1);
     g.setColour(Colours::grey);
-    g.setFont(Font(FontOptions(20, Font::plain)));
-    g.drawText(String(kPageNames[page]) + "  " + String(page + 1) + "/" + String(kPages) + "   pattern: " +
-                   schwarm::patternName(s.pattern),
-               24, 336, 700, 26, Justification::left);
+    g.drawText(clockText, right - 320, r2, 320, 24, Justification::centredRight);
 }
 
 // ---- editor ----

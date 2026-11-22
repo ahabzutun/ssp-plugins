@@ -20,3 +20,6 @@ target_link_libraries(schwarm-tests PRIVATE schwarm_core)
 
 add_executable(schwarm-render render.cpp)
 target_link_libraries(schwarm-render PRIVATE schwarm_core)
+
+add_executable(schwarm-bench bench.cpp)
+target_link_libraries(schwarm-bench PRIVATE schwarm_core)

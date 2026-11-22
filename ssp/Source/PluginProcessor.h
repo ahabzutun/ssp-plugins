@@ -207,5 +207,13 @@ private:
     // MIDI input by name (ALSA ids change when USB devices come up in another order)
     String midiInName_;
 
+    // the SSP only runs patched modules: the main view shows a hint while no blocks arrive
+    std::atomic<uint32_t> audioBlocks_{ 0 };
+    std::atomic<int> engineFragments_{ -1 };  // -1 = no pack handed to the engine yet
+public:
+    uint32_t audioBlocks() const { return audioBlocks_.load(std::memory_order_relaxed); }
+    int engineFragments() const { return engineFragments_.load(std::memory_order_relaxed); }
+private:
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
 };

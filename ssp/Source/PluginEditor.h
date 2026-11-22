@@ -21,6 +21,8 @@ private:
 
     PluginProcessor& processor_;
     schwarm::Snapshot snap_;
+    uint32_t lastBlocks_ = 0;
+    double lastBlocksChange_ = 0;  // ms; audio counts as stopped after 500 ms without a block
 };
 
 // Two views: main and pack chooser.
