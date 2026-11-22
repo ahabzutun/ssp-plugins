@@ -36,15 +36,6 @@ inline float hann(float phase) {  // phase 0..kWindow
     return kHann.w[i] + (kHann.w[i + 1] - kHann.w[i]) * f;
 }
 
-// linear-interpolated read of one fragment; 0 outside it
-inline float readFrag(const float* d, double len, uint32_t ilen, double pos, bool reverse) {
-    if (pos < 0.0 || pos >= len - 1.0) return 0.0f;
-    const double a = reverse ? (len - 1.0 - pos) : pos;
-    uint32_t i = uint32_t(a);
-    if (i + 1 >= ilen) i = ilen - 2;
-    const float frac = float(a - double(i));
-    return d[i] + (d[i + 1] - d[i]) * frac;
-}
 
 float smoothstep(float t) {
     t = clampf(t, 0.0f, 1.0f);
@@ -439,12 +430,12 @@ void Engine::spawnGrain(Voice& v) {
     (void)ownLen;
     const double fl = double(pack_->fragments[frag].length);
     const double span = double(len) * v.rate;
-    if (span >= fl - 2.0) {  // fragment shorter than a grain: use all of it
+    if (span >= fl - 3.0) {  // fragment shorter than a grain: use all of it
         start = 0.0;
-        len = int((fl - 2.0) / v.rate);
+        len = int((fl - 3.0) / v.rate);
         if (len < 16) return;
     } else {
-        start = std::min(std::max(start, 0.0), fl - 2.0 - span);
+        start = std::min(std::max(start, 0.0), fl - 3.0 - span);
     }
     g->on = true;
     g->frag = frag;
@@ -459,17 +450,51 @@ void Engine::spawnGrain(Voice& v) {
     g->wInc = float(kWindow) / float(len);
     g->mix = 0.0f;
     g->nbData = nullptr;
+    g->nbBase = nullptr;
+    const int is = int(start);
+    g->p = float(start - double(is));
+    g->pInc = v.rate;
+    g->base = v.reverse ? g->data + (int(g->ilen) - 1 - is) : g->data + is;
+    const double gspan = double(len) * v.rate;
     if (v.mix > 0.005f && v.borrowFrag >= 0 && v.borrowFrag < n_) {
         const auto& nf = pack_->fragments[v.borrowFrag];
         g->nbLen = double(nf.length);
-        if (g->nbLen > span + 4.0) {  // the neighbour at the same place, as far as it reaches
+        if (g->nbLen > gspan + 5.0) {  // the neighbour at the same place, as far as it reaches
             g->nbData = pack_->audio.data() + nf.start;
             g->nbIlen = uint32_t(nf.length);
-            g->nbPos = std::min(start, g->nbLen - 2.0 - span);
+            g->nbPos = std::min(double(is), g->nbLen - 3.0 - gspan);
+            const int ns = int(g->nbPos);
+            g->nbBase = v.reverse ? g->nbData + (int(g->nbIlen) - 1 - ns) : g->nbData + ns;
             g->mix = v.mix;
         }
     }
 }
+
+namespace {
+
+// adds m samples of one grain (window included) to acc; forward or backward, with or without
+// the neighbour mixed in. No bounds checks: the grain was placed so it stays inside.
+template <bool kRev, bool kNb>
+void grainRun(const float* base, const float* nbBase, float mix, float& p, float inc, float& w, float wInc,
+              float* acc, int m) {
+    constexpr float kNorm = 2.0f / 3.0f;  // 3 Hann windows overlap to 1.5
+    for (int k = 0; k < m; ++k) {
+        const int i = int(p);
+        const float fr = p - float(i);
+        float x;
+        if (kRev) x = base[-i] + (base[-i - 1] - base[-i]) * fr;
+        else x = base[i] + (base[i + 1] - base[i]) * fr;
+        if (kNb) {
+            const float y = kRev ? nbBase[-i] + (nbBase[-i - 1] - nbBase[-i]) * fr : nbBase[i] + (nbBase[i + 1] - nbBase[i]) * fr;
+            x += mix * (y - x);
+        }
+        acc[k] += x * hann(w) * kNorm;
+        p += inc;
+        w += wInc;
+    }
+}
+
+}  // namespace
 
 void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
     const Fragment& f = pack_->fragments[v.frag];
@@ -490,108 +515,113 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
         nbIlen = uint32_t(nf.length);
     }
     const double nbFade = 0.005 * double(sr_);
-    auto nbAvail = [&](double p) { return float(std::clamp((nbLen - 2.0 - p) / nbFade, 0.0, 1.0)); };
 
-    // fast path: a plain voice (not granular yet) up to where it would switch to grains or end
-    int s = 0;
-    if (!v.granular && v.plainOn) {
-        int m = n;
-        if (v.stretchSm > 1.05f) m = std::min(m, std::max(0, attackLen_ - v.age));
-        const float gl = v.vel * v.gL, gr = v.vel * v.gR;
-        double p = v.plainPos;
-        float fade = v.fade;
-        const double end = len - 1.0;
-        for (; s < m; ++s) {
-            float x = readFrag(own, len, ilen, p, v.reverse);
-            if (nb) x += v.mix * nbAvail(p) * (readFrag(nb, nbLen, nbIlen, p, v.reverse) - x);
-            v.lp += v.lpA * (x - v.lp);
-            x = v.lp;
-            p += v.rate;
-            if (v.fading) {
-                fade -= v.fadeStep;
-                if (fade <= 0.0f) {
-                    v.on = false;
-                    return;
-                }
-                x *= fade;
-            }
-            L[s] += x * gl;
-            R[s] += x * gr;
-            if (p >= end) {
-                v.plainPos = p;
-                v.fade = fade;
-                v.on = false;  // the fragment is over and no grains were started
-                return;
-            }
+    // 1. the plain (untouched) part into acc; a stretched voice turns into grains after the attack
+    float acc[kChunk];
+    std::fill(acc, acc + n, 0.0f);
+    int gStart = v.granular ? 0 : n;
+    if (v.plainOn) {
+        // where the grains take over in this chunk (if they do)
+        int sw = n;
+        if (!v.granular && v.stretchSm > 1.05f) sw = std::clamp(attackLen_ - v.age, 0, n);
+        // samples left before the fragment's end
+        const double left = (len - 1.0 - v.plainPos) / double(v.rate);
+        const int run = left <= 0.0 ? 0 : int(std::min(double(n), std::ceil(left)));
+        // a tight run from a local base (float position inside the chunk, no bounds checks)
+        const int is = int(v.plainPos);
+        const float p0 = float(v.plainPos - double(is)), inc = v.rate;
+        const float* base = v.reverse ? own + (int(ilen) - 1 - is) : own + is;
+        const float* nbBase = nullptr;
+        float nbEnd = 0.0f, invFade = 0.0f;
+        if (nb && double(is) < nbLen - 3.0) {
+            nbBase = v.reverse ? nb + (int(nbIlen) - 1 - is) : nb + is;
+            nbEnd = float(nbLen - 2.0 - double(is));  // local position where the neighbour ends
+            invFade = float(1.0 / nbFade);
         }
-        v.plainPos = p;
-        v.fade = fade;
-        v.age += s;
+        const float mix = v.mix;
+        float fade = v.plainFade;
+        for (int s = 0; s < run; ++s) {
+            if (s == sw) {
+                v.granular = true;
+                v.cursor = v.plainPos + double(s) * double(inc);
+                fade = 1.0f;
+                v.grainTimer = 0;
+                gStart = s;
+            }
+            const float p = p0 + float(s) * inc;
+            const int i = int(p);
+            const float fr = p - float(i);
+            float x = v.reverse ? base[-i] + (base[-i - 1] - base[-i]) * fr : base[i] + (base[i + 1] - base[i]) * fr;
+            if (nbBase && p < nbEnd) {
+                const float y = v.reverse ? nbBase[-i] + (nbBase[-i - 1] - nbBase[-i]) * fr : nbBase[i] + (nbBase[i + 1] - nbBase[i]) * fr;
+                x += mix * std::min(1.0f, (nbEnd - p) * invFade) * (y - x);
+            }
+            if (v.granular) {
+                x *= fade;
+                fade -= plainFadeStep;
+                if (fade <= 0.0f) {
+                    acc[s] = x;
+                    v.plainOn = false;
+                    break;
+                }
+            }
+            acc[s] = x;
+        }
+        v.plainFade = fade;
+        v.plainPos += double(run) * double(inc);
+        if (run < n || v.plainPos >= len - 1.0) v.plainOn = false;
     }
 
-    for (; s < n; ++s) {
-        float out = 0.0f;
-        if (v.plainOn) {
-            float x = readFrag(own, len, ilen, v.plainPos, v.reverse);
-            if (nb) x += v.mix * nbAvail(v.plainPos) * (readFrag(nb, nbLen, nbIlen, v.plainPos, v.reverse) - x);
-            if (v.granular) {
-                x *= v.plainFade;
-                v.plainFade -= plainFadeStep;
-                if (v.plainFade <= 0.0f) v.plainOn = false;
-            }
-            out += x;
-            v.plainPos += v.rate;
-            if (v.plainPos >= len - 1.0) v.plainOn = false;
-        }
-
-        // after the untouched attack, a stretched voice turns into overlapping grains
-        if (!v.granular && v.plainOn && v.age >= attackLen_ && v.stretchSm > 1.05f) {
-            v.granular = true;
-            v.cursor = v.plainPos;
-            v.plainFade = 1.0f;
-            v.grainTimer = 0;
-        }
-
-        bool grainsOn = false;
-        if (v.granular) {
-            if (v.cursor < len - 1.0) {
-                if (--v.grainTimer <= 0) spawnGrain(v);
-                v.cursor += cursorInc;
-            }
+    // 2. grains, in runs between grain starts
+    bool grainsOn = false;
+    if (v.granular) {
+        int s = gStart;
+        while (s < n) {
+            const bool feeding = v.cursor < len - 1.0;
+            if (feeding && v.grainTimer <= 0) spawnGrain(v);
+            int seg = n - s;
+            if (feeding) seg = std::min(seg, std::max(1, v.grainTimer));
             for (auto& g : v.grains) {
                 if (!g.on) continue;
-                float x = readFrag(g.data, g.flen, g.ilen, g.pos, v.reverse);
-                if (g.nbData) {
-                    x += g.mix * (readFrag(g.nbData, g.nbLen, g.nbIlen, g.nbPos, v.reverse) - x);
-                    g.nbPos += g.inc;
+                const int m = std::min(seg, g.len - g.age);
+                float* out = acc + s;
+                if (g.nbBase) {
+                    if (v.reverse) grainRun<true, true>(g.base, g.nbBase, g.mix, g.p, g.pInc, g.wPos, g.wInc, out, m);
+                    else grainRun<false, true>(g.base, g.nbBase, g.mix, g.p, g.pInc, g.wPos, g.wInc, out, m);
+                } else {
+                    if (v.reverse) grainRun<true, false>(g.base, nullptr, 0.0f, g.p, g.pInc, g.wPos, g.wInc, out, m);
+                    else grainRun<false, false>(g.base, nullptr, 0.0f, g.p, g.pInc, g.wPos, g.wInc, out, m);
                 }
-                out += x * hann(g.wPos) * (2.0f / 3.0f);  // 3 Hann windows overlap to 1.5
-                g.pos += g.inc;
-                g.wPos += g.wInc;
-                if (++g.age >= g.len) g.on = false;
-                else grainsOn = true;
+                g.age += m;
+                if (g.age >= g.len) g.on = false;
             }
+            if (feeding) {
+                v.grainTimer -= seg;
+                v.cursor += cursorInc * double(seg);
+            }
+            s += seg;
         }
-        ++v.age;
+        for (const auto& g : v.grains) grainsOn |= g.on;
+    }
 
-        if (!v.plainOn && !(v.granular && (v.cursor < len - 1.0 || grainsOn))) {
-            v.on = false;
-            return;
-        }
-        out *= v.vel;
-        v.lp += v.lpA * (out - v.lp);
-        out = v.lp;
+    // 3. velocity, depth low-pass, fade, pan
+    const float gl = v.vel * v.gL, gr = v.vel * v.gR;
+    for (int s = 0; s < n; ++s) {
+        v.lp += v.lpA * (acc[s] - v.lp);
+        float x = v.lp;
         if (v.fading) {
             v.fade -= v.fadeStep;
             if (v.fade <= 0.0f) {
                 v.on = false;
                 return;
             }
-            out *= v.fade;
+            x *= v.fade;
         }
-        L[s] += out * v.gL;
-        R[s] += out * v.gR;
+        L[s] += x * gl;
+        R[s] += x * gr;
     }
+    v.age += n;
+    if (!v.plainOn && !(v.granular && (v.cursor < len - 1.0 || grainsOn))) v.on = false;
 }
 
 // ---------------------------------------------------------------- voices

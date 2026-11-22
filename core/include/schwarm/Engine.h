@@ -212,6 +212,11 @@ private:
         double nbLen = 0, nbPos = 0;
         uint32_t nbIlen = 0;
         float mix = 0;
+        // fast reading: sample at local position p (0 .. span) is base[+-int(p)], interpolated;
+        // backwards for a reversed voice. Both stay inside their fragments by construction.
+        const float* base = nullptr;
+        const float* nbBase = nullptr;
+        float p = 0, pInc = 1;
     };
     struct Voice {
         bool on = false, fading = false, granular = false, reverse = false, plainOn = true;
