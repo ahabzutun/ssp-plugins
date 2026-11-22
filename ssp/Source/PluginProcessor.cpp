@@ -80,6 +80,8 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
         b.addEvent(m, 0);
         sendMidiMessagesNow(b);
     };
+    hooks.processor = this;
+    hooks.skip = { "hit" };  // the box buttons are momentary: not part of a snapshot
     stateLink_ = std::make_unique<StateLink>("surge", std::move(hooks));
 }
 

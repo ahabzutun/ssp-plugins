@@ -11,8 +11,13 @@
 //   ssp1 <verb> <plugin> <channel> <name>
 //     plugin -> Pi   state    what is loaded now (name empty = nothing / test sounds)
 //                    missing  a load asked for a name that is not on the card
+//                    params   parameter values: id=value;id=value… (normalised 0..1; a ! before the
+//                             id = a step parameter, which jumps instead of gliding). Sent when
+//                             something changed (at most every 250 ms, only what changed), in full
+//                             with the network heartbeat and when asked.
 //     Pi -> plugin   load     load this name (plugin and channel must match; channel * = any)
-//                    query    plugin * and channel * = everyone: answer with a state
+//                    set      set parameters: id=value;… (normalised)
+//                    query    plugin * and channel * = everyone: answer with a state and params
 //   channel is the plugin's MIDI channel (0 = omni): two instances of one plugin are told apart by it.
 //   names are percent-encoded (%XX) for tab, %, and bytes outside 0x20-0x7E.
 //
@@ -20,10 +25,12 @@
 #pragma once
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_core/juce_core.h>
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -36,6 +43,8 @@ public:
         std::function<bool(const juce::String&)> load;    // load a name; false = no such folder
         std::function<int()> channel;                     // the plugin's MIDI channel (0 = omni)
         std::function<void(const juce::MidiMessage&)> sendMidi;  // MIDI out, if connected (may drop)
+        juce::AudioProcessor* processor = nullptr;        // its parameters go with the snapshot
+        juce::StringArray skip;                           // parameter id prefixes left out (triggers)
     };
 
     StateLink(juce::String plugin, Hooks hooks);
@@ -61,11 +70,17 @@ private:
     void sendSysex(const juce::String& text);
     void received(const juce::String& text, Via via, const juce::String& host, int port);
     void run();
+    // "id=v;…": all parameters, or only those changed since they were last sent (and marks them sent)
+    juce::String paramsText(bool all);
+    void applyParams(const juce::String& list);
+    bool skipped(const juce::String& id) const;
 
     const juce::String plugin_;
     Hooks hooks_;
     std::unique_ptr<juce::DatagramSocket> socket_;
     std::mutex sendMutex_;
+    std::mutex paramMutex_;
+    std::map<juce::String, float> lastSent_;  // parameter id -> value last reported (or set by the Pi)
     std::atomic<bool> quit_{ false };
     std::thread thread_;
 };
