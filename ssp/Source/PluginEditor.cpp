@@ -28,14 +28,14 @@ MainView::MainView(PluginProcessor& p) : ssp::BarParamEditor(&p), processor_(p) 
     auto c = [](RangedAudioParameter& p, float coarse = 1.0f, float fine = 1.0f) {
         return std::make_shared<pcontrol_type>(p, coarse, fine);
     };
-    addParamPage(c(pr.clockSrc), c(pr.bpm, 1.0f, 0.1f), c(pr.swing, 0.02f, 0.005f), c(pr.level, 0.05f, 0.01f));
+    addParamPage(c(pr.clockSrc), c(pr.clkRate), c(pr.bpm, 1.0f, 0.1f), c(pr.swing, 0.02f, 0.005f));
     addParamPage(c(pr.damage, 0.05f, 0.01f), c(pr.flood), c(pr.restart), c(pr.startBox));
     addParamPage(c(pr.pauses, 0.05f, 0.01f), c(pr.pauseGap), c(pr.pauseMax), c(pr.ret, 0.05f, 0.01f));
     addParamPage(c(*pr.pauseMix[0], 0.05f, 0.01f), c(*pr.pauseMix[1], 0.05f, 0.01f), c(*pr.pauseMix[2], 0.05f, 0.01f),
                  c(*pr.pauseMix[3], 0.05f, 0.01f));
     addParamPage(c(*pr.pauseMix[4], 0.05f, 0.01f), c(*pr.pauseMix[5], 0.05f, 0.01f), c(pr.pauseNow), c(pr.notesOut));
     addParamPage(c(pr.verbMode), c(pr.verbSize, 0.05f, 0.01f), c(pr.verbLevel, 0.05f, 0.01f), c(pr.throwHeld));
-    addParamPage(c(pr.takeLen), c(pr.saveTake), nullptr, nullptr);
+    addParamPage(c(pr.level, 0.05f, 0.01f), c(pr.takeLen), c(pr.saveTake), nullptr);
     layoutPages();
 
     std::shared_ptr<bcontrol_type> hit[kette::kBoxes];

@@ -22,6 +22,7 @@ PARAMETER_ID(lock)
 PARAMETER_ID(seed)
 PARAMETER_ID(clocksrc)
 PARAMETER_ID(bpm)
+PARAMETER_ID(clkrate)
 PARAMETER_ID(level)
 PARAMETER_ID(swing)
 PARAMETER_ID(damage)
@@ -109,6 +110,7 @@ public:
         Parameter& seed;
         Parameter& clockSrc;
         Parameter& bpm;
+        Parameter& clkRate;  // what one MIDI clock pulse is: 1/24 quarter, a 16th, an 8th, a quarter
         Parameter& level;
         Parameter& swing;
         Parameter& damage;
@@ -280,6 +282,10 @@ private:
     std::atomic<uint32_t> fireMask_{ 0 };
     std::atomic<uint32_t> fireVel_[kette::kBoxes] = {};  // velocity 1..127
     int midiTickCount_ = 0;
+    int samplesSinceTick_ = 1 << 30;   // since the last MIDI clock pulse (block-accurate)
+    int tickInterval_ = 0;             // samples between the last two pulses
+    int subStepsLeft_ = 0;             // 8ths / quarters: steps still to play inside this pulse
+    double subStepIn_ = 0.0, subStepLen_ = 0.0;
 
     // graph: uiGraph_ is the editor's copy; changes are swapped into the engine on the audio thread
     std::mutex uiGraphMutex_;

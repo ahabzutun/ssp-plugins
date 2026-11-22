@@ -143,6 +143,7 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       seed(*apvt.getParameter(ID::seed)),
       clockSrc(*apvt.getParameter(ID::clocksrc)),
       bpm(*apvt.getParameter(ID::bpm)),
+      clkRate(*apvt.getParameter(ID::clkrate)),
       level(*apvt.getParameter(ID::level)),
       swing(*apvt.getParameter(ID::swing)),
       damage(*apvt.getParameter(ID::damage)),
@@ -187,6 +188,8 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::clocksrc, "Clock",
                                                           StringArray{ "auto", "internal", "clock in", "midi" }, 0));
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::bpm, "Int BPM", 60.0f, 240.0f, 170.0f, 1.0f));
+    params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::clkrate, "MIDI clk",
+                                                          StringArray{ "24 ppqn", "16ths", "8ths", "quarters" }, 0));
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::level, "Level", 0.0f, 2.0f, 1.0f));
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::swing, "Swing", 0.0f, 0.5f, 0.0f));
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::damage, "Damage", 0.0f, 1.0f, 0.0f));
@@ -724,17 +727,37 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     if (midiStart_.exchange(false)) {
         resetArmed_ = true;
         midiTickCount_ = 0;
+        subStepsLeft_ = 0;
     }
     const uint32_t fireMask = fireMask_.exchange(0, std::memory_order_acquire);
     for (int b = 0; b < kBoxes; ++b)
         if (fireMask & (1u << b)) engine_.fire(b, fireVel_[b].load(std::memory_order_relaxed) / 127.0f);
 
+    // One MIDI clock pulse is 1/24 of a quarter (standard), or a 16th / 8th / quarter (for clocks like
+    // Teletype's I2M.CLK that can't send 24 ppqn). 8ths and quarters are split into 16ths, spaced by
+    // the time between the last two pulses.
+    const int rate = std::clamp(int(normValue(params_.clkRate) + 0.5f), 0, 3);
     int midiSteps = 0;
     const int ticks = midiClockTicks_.exchange(0);
-    if (ticks > 0) samplesSinceMidiClock_ = 0;
-    for (int t = 0; t < ticks; ++t)
-        if (midiTickCount_++ % kMidiTicksPerStep == 0) ++midiSteps;
-    const bool midiClockRunning = samplesSinceMidiClock_ < int(sampleRate_ * 0.5f);
+    if (ticks > 0) {
+        samplesSinceMidiClock_ = 0;
+        if (samplesSinceTick_ < int(sampleRate_ * 4.0f)) tickInterval_ = samplesSinceTick_ / ticks;
+        samplesSinceTick_ = 0;
+    }
+    samplesSinceTick_ = std::min(samplesSinceTick_ + sz, 1 << 30);
+    for (int t = 0; t < ticks; ++t) {
+        if (rate == 0) {
+            if (midiTickCount_++ % kMidiTicksPerStep == 0) ++midiSteps;
+        } else {
+            ++midiSteps;
+            const int per = rate == 1 ? 1 : rate == 2 ? 2 : 4;
+            subStepsLeft_ = per - 1;  // a late pulse drops what was left of the last one
+            subStepLen_ = tickInterval_ > 0 ? double(tickInterval_) / per : 0.0;
+            subStepIn_ = subStepLen_;
+        }
+    }
+    // stopped = no pulse for a while (a quarter-note pulse at 60 BPM comes once a second)
+    const bool midiClockRunning = samplesSinceMidiClock_ < int(sampleRate_ * (rate >= 2 ? 1.6f : 0.6f));
     samplesSinceMidiClock_ = std::min(samplesSinceMidiClock_ + sz, 1 << 30);
 
     // pick the clock: a fixed choice, or auto = clock input if patched, else MIDI if running, else internal
@@ -778,7 +801,14 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         bool tick = false;
         switch (clock) {
             case CLK_INPUT: tick = edge(clockIn, clockHigh_); break;
-            case CLK_MIDI: tick = (s == 0 && midiSteps > 0); break;  // block-accurate
+            case CLK_MIDI:
+                tick = (s == 0 && midiSteps > 0);  // block-accurate
+                if (!tick && subStepsLeft_ > 0 && subStepLen_ > 0.0 && (subStepIn_ -= 1.0) <= 0.0) {
+                    tick = true;
+                    --subStepsLeft_;
+                    subStepIn_ += subStepLen_;
+                }
+                break;
             default:
                 internalPhase_ += stepsPerSample;
                 if (internalPhase_ >= 1.0) {

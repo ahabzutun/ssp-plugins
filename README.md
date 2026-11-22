@@ -44,12 +44,12 @@ boxes 1-8, on the next step):
 | page | encoders |
 | --- | --- |
 | 1 | density, chaos, lock, seed |
-| 2 | clock, BPM, swing, level |
+| 2 | clock, MIDI clk, BPM, swing |
 | 3 | damage (saturation, then bit-crush), flood (most pulses in flight, 0 = no limit), restart (when the chain dies, light the start box after 1-8 steps or a random rest), start box |
 | 4 | pauses (how often the beat falls away; above 70 % they get longer too), pause gap (least steps between pauses), pause max (longest pause), return hit (chance of a hard hit when the beat comes back) |
 | 5-6 | how often each kind of pause comes up: cut, hold, throw, tape stop, rush, half time; pause now; notes out |
 | 7 | reverb (internal / send out / both), reverb size, reverb level, throw |
-| 8 | take length, save take |
+| 8 | level, take length, save take |
 
 - right shift: KITS (kit chooser; soft button 1 there: PATTERNS; its second line, *+ new kit from samples*,
   opens the kit maker; soft button 8 DELETEs the selected kit folder: push it twice, the first push only asks)
@@ -81,6 +81,10 @@ of it to `/media/BOOT/surge/takes/` as a 16-bit WAV. It is lost when the module 
 plugin's MIDI out.
 
 Clock: auto (clock input if patched, else MIDI clock if running, else internal), or forced internal / clock in / MIDI.
+*MIDI clk* says what one MIDI clock pulse is: standard 24 ppqn, or one 16th / 8th / quarter, for clocks that
+can't send 24 ppqn (Teletype's `I2M.CLK` sends one pulse per call). 8ths and quarters are split into 16ths.
+Switch on clock (and transport, for start) input in the plugin's MIDI settings; the MIDI channel doesn't
+matter for clock.
 MIDI notes fire boxes; each box has its own note (default General MIDI drums: 36-42 and 46). Turn on note input in the plugin's MIDI settings.
 
 ## Kits
