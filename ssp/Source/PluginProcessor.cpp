@@ -404,6 +404,8 @@ void PluginProcessor::writeDebugState() {
     t << "clock source " << int(activeClock()) << " (0 auto 1 internal 2 clock in 3 midi)  clock bpm " << clockBpmUi_.load()
       << "  phrase step " << stepUi_.load() << "\n";
     t << "hold gate " << int(holdGateUi_.load()) << "  follow active " << int(followUi_.load()) << "\n";
+    t << "screen: cloud drawn by " << (drawGpu_.load() ? "GPU" : "CPU") << ", built in " << String(drawMs_.load(), 2)
+      << " ms (about 20 times a second)\n";
     t << "inputs patched:";
     for (int i = 0; i < I_MAX; ++i)
         if (isInputEnabled(i)) t << " " << getInputBusName(i);
@@ -473,6 +475,7 @@ void PluginProcessor::releaseTriggers() {
 }
 
 void PluginProcessor::housekeeping() {
+    noGl_.store(File("/tmp/schwarm-nogl").exists(), std::memory_order_relaxed);
     if (File("/tmp/schwarm-debug").exists()) writeDebugState();
     if (recState_.load() == 0 && File("/tmp/schwarm-rec").exists()) {
         File("/tmp/schwarm-rec").deleteFile();

@@ -7,7 +7,7 @@ namespace schwarm {
 
 namespace {
 
-constexpr int kMaxGX = 110, kMaxGY = 40, kMaxGZ = 64;
+constexpr int kMaxGX = 72, kMaxGY = 28, kMaxGZ = 40;
 constexpr int kHSlices = 72;  // dense horizontal contour slices
 constexpr int kVSlices = 0;   // sparse upright ones (MYCEL's look: none)
 constexpr size_t kMaxSegs = 26000;
@@ -85,7 +85,9 @@ void Cloud::render(const Snapshot& s, const CloudView& v, uint32_t* px, int w, i
     h_ = h;
     stride_ = stride;
     v_ = v;
-    for (int y = 0; y < h; ++y) std::fill(px + size_t(y) * size_t(stride), px + size_t(y) * size_t(stride) + w, 0xff000000u | kBg);
+    if (geo_) geo_->clear();
+    else
+        for (int y = 0; y < h; ++y) std::fill(px + size_t(y) * size_t(stride), px + size_t(y) * size_t(stride) + w, 0xff000000u | kBg);
 
     // world units: 1000 across, half that down, 0.7 of it deep at full Depth
     ax_ = 1000.0f;
@@ -317,26 +319,41 @@ void Cloud::contours() {
     };
     auto at = [&](int x, int y, int z) { return field_[(size_t(y) * size_t(gz_) + size_t(z)) * size_t(gx_) + size_t(x)]; };
 
-    // horizontal: a = x, b = z
-    sl.resize(size_t(gx_) * size_t(gz_));
+    // horizontal: a = x, b = z. Only the part of each layer the cloud reaches is sliced: per
+    // layer, the box of cells at or above the level
+    std::vector<int> bx0(size_t(gy_), gx_), bx1(size_t(gy_), -1), bz0(size_t(gy_), gz_), bz1(size_t(gy_), -1);
+    for (int y = 0; y < gy_; ++y)
+        for (int z = 0; z < gz_; ++z) {
+            const float* row = &field_[(size_t(y) * size_t(gz_) + size_t(z)) * size_t(gx_)];
+            for (int x = 0; x < gx_; ++x)
+                if (row[x] >= kIso) {
+                    bx0[size_t(y)] = std::min(bx0[size_t(y)], x), bx1[size_t(y)] = std::max(bx1[size_t(y)], x);
+                    bz0[size_t(y)] = std::min(bz0[size_t(y)], z), bz1[size_t(y)] = std::max(bz1[size_t(y)], z);
+                }
+        }
     const float yTop = y0_ + 0.5f * cell_, ySpan = float(gy_ - 2) * cell_;
     for (int k = 0; k < kHSlices; ++k) {
         const float Y = yTop + ySpan * (float(k) + 0.5f) / float(kHSlices);
         const float fy = (Y - y0_) / cell_;
         const int iy = std::clamp(int(fy), 0, gy_ - 2);
         const float ty = fy - float(iy);
-        bool any = false;
-        for (int z = 0; z < gz_; ++z)
-            for (int x = 0; x < gx_; ++x) {
-                const float v = at(x, iy, z) + (at(x, iy + 1, z) - at(x, iy, z)) * ty;
-                sl[size_t(z) * size_t(gx_) + size_t(x)] = v;
-                any |= v >= kIso;
-            }
-        if (!any) continue;
-        march(gx_, gz_, [&](float a, float b, float& X, float& Yw, float& Z) {
-            X = x0_ + a * cell_;
+        const int xa = std::max(0, std::min(bx0[size_t(iy)], bx0[size_t(iy + 1)]) - 1);
+        const int xb = std::min(gx_ - 1, std::max(bx1[size_t(iy)], bx1[size_t(iy + 1)]) + 1);
+        const int za = std::max(0, std::min(bz0[size_t(iy)], bz0[size_t(iy + 1)]) - 1);
+        const int zb = std::min(gz_ - 1, std::max(bz1[size_t(iy)], bz1[size_t(iy + 1)]) + 1);
+        if (xb <= xa || zb <= za) continue;
+        const int na = xb - xa + 1, nb = zb - za + 1;
+        sl.resize(size_t(na) * size_t(nb));
+        for (int z = za; z <= zb; ++z) {
+            const float* r0 = &field_[(size_t(iy) * size_t(gz_) + size_t(z)) * size_t(gx_)];
+            const float* r1 = &field_[(size_t(iy + 1) * size_t(gz_) + size_t(z)) * size_t(gx_)];
+            float* out = &sl[size_t(z - za) * size_t(na)];
+            for (int x = xa; x <= xb; ++x) out[x - xa] = r0[x] + (r1[x] - r0[x]) * ty;
+        }
+        march(na, nb, [&](float a, float b, float& X, float& Yw, float& Z) {
+            X = x0_ + (a + float(xa)) * cell_;
             Yw = Y;
-            Z = z0_ + b * cell_;
+            Z = z0_ + (b + float(za)) * cell_;
         });
     }
     // upright: a = z, b = y
@@ -503,8 +520,22 @@ void Cloud::blend(int x, int y, uint32_t rgb, float a) {
     d = 0xff000000u | mix(d & 0xffffff, rgb, a);
 }
 
+void Cloud::vertex(std::vector<float>& v, float x, float y, uint32_t rgb, float a) {
+    v.push_back(x);
+    v.push_back(y);
+    v.push_back(float((rgb >> 16) & 0xff) / 255.0f);
+    v.push_back(float((rgb >> 8) & 0xff) / 255.0f);
+    v.push_back(float(rgb & 0xff) / 255.0f);
+    v.push_back(a);
+}
+
 // Xiaolin Wu
 void Cloud::line(float x0, float y0, float x1, float y1, uint32_t rgb, float a) {
+    if (geo_) {
+        vertex(geo_->lines, x0, y0, rgb, a);
+        vertex(geo_->lines, x1, y1, rgb, a);
+        return;
+    }
     const bool steep = std::fabs(y1 - y0) > std::fabs(x1 - x0);
     if (steep) {
         std::swap(x0, y0);
@@ -533,6 +564,15 @@ void Cloud::line(float x0, float y0, float x1, float y1, uint32_t rgb, float a) 
 }
 
 void Cloud::circle(float cx, float cy, float r, uint32_t rgb, float a, float width) {
+    if (geo_) {
+        constexpr int n = 20;
+        for (int i = 0; i < n; ++i) {
+            const float t0 = 6.2831853f * float(i) / n, t1 = 6.2831853f * float(i + 1) / n;
+            line(cx + r * std::cos(t0), cy + r * std::sin(t0), cx + r * std::cos(t1), cy + r * std::sin(t1), rgb, a);
+        }
+        (void)width;
+        return;
+    }
     const int x0 = int(cx - r - width - 1), x1 = int(cx + r + width + 1);
     const int y0 = int(cy - r - width - 1), y1 = int(cy + r + width + 1);
     for (int y = y0; y <= y1; ++y)
@@ -544,6 +584,16 @@ void Cloud::circle(float cx, float cy, float r, uint32_t rgb, float a, float wid
 }
 
 void Cloud::disc(float cx, float cy, float r, uint32_t rgb, float a) {
+    if (geo_) {
+        constexpr int n = 16;
+        for (int i = 0; i < n; ++i) {
+            const float t0 = 6.2831853f * float(i) / n, t1 = 6.2831853f * float(i + 1) / n;
+            vertex(geo_->tris, cx, cy, rgb, a);
+            vertex(geo_->tris, cx + r * std::cos(t0), cy + r * std::sin(t0), rgb, a);
+            vertex(geo_->tris, cx + r * std::cos(t1), cy + r * std::sin(t1), rgb, a);
+        }
+        return;
+    }
     const int x0 = int(cx - r - 1), x1 = int(cx + r + 1), y0 = int(cy - r - 1), y1 = int(cy + r + 1);
     for (int y = y0; y <= y1; ++y)
         for (int x = x0; x <= x1; ++x) {

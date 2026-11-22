@@ -20,8 +20,23 @@ struct CloudView {
     float depth = 0.5f;  // the swarm's Depth: how deep the cloud is
 };
 
+// Instead of pixels, the cloud can hand out its drawing as geometry for the GPU: vertices of
+// x, y (pixels in the area), r, g, b, a (0..1).
+struct CloudGeometry {
+    std::vector<float> lines;  // pairs of vertices
+    std::vector<float> tris;   // triples of vertices
+    void clear() {
+        lines.clear();
+        tris.clear();
+    }
+};
+
 class Cloud {
 public:
+    // nullptr (default): render() draws pixels. Otherwise render() fills this instead and leaves
+    // the pixel buffer alone (px may then be nullptr).
+    void setGeometry(CloudGeometry* g) { geo_ = g; }
+
     // Draws the whole field area (background included). stride in pixels.
     void render(const Snapshot& s, const CloudView& v, uint32_t* px, int w, int h, int stride);
 
@@ -52,6 +67,8 @@ private:
     void circle(float cx, float cy, float r, uint32_t rgb, float a, float width);
     void disc(float cx, float cy, float r, uint32_t rgb, float a);
 
+    CloudGeometry* geo_ = nullptr;
+    void vertex(std::vector<float>& v, float x, float y, uint32_t rgb, float a);
     uint32_t* px_ = nullptr;
     int w_ = 0, h_ = 0, stride_ = 0;
     CloudView v_;

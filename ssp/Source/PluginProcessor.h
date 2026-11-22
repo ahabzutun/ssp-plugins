@@ -128,6 +128,12 @@ public:
     ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
     void touchPad(int pad);                 // PLAY (and the old pads 2-6): play at the point
     void nextPhrase() { nextRequest_.store(true); }
+    // screen: touch /tmp/schwarm-nogl on the SSP to draw the cloud without the GPU
+    bool forceCpuDrawing() const { return noGl_.load(std::memory_order_relaxed); }
+    void reportDrawing(bool gpu, float ms) {
+        drawGpu_.store(gpu, std::memory_order_relaxed);
+        drawMs_.store(ms, std::memory_order_relaxed);
+    }
     void stop();  // STOP button: silence everything now and switch Auto off (message thread)
 
     // Packs: folders made by tools/schwarm-pack.py under packsRoot(). Loading runs on a worker thread.
@@ -243,6 +249,8 @@ private:
     std::atomic<uint32_t> padEvents_{ 0 }, noteEvents_{ 0 }, touchInEvents_{ 0 };
     std::atomic<bool> holdGateUi_{ false }, followUi_{ false };
     std::atomic<float> clockBpmUi_{ 0.0f };
+    std::atomic<bool> noGl_{ false }, drawGpu_{ false };
+    std::atomic<float> drawMs_{ 0.0f };
     std::atomic<int> stepUi_{ 0 };
     void makePackJob(StringArray files, int fragments);
     std::mutex infoMutex_;

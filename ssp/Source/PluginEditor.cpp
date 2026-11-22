@@ -83,11 +83,28 @@ void MainView::drawField(Graphics& g) {
     view.yaw = val(pr.view) * 0.01745329f;
     view.tilt = val(*pr.tilt) * 0.01745329f;
     view.depth = jlimit(0.0f, 1.0f, snap_.depth);
-    {
-        Image::BitmapData bd(image_, Image::BitmapData::writeOnly);
-        cloud_.render(snap_, view, reinterpret_cast<uint32_t*>(bd.data), kFw, kFh, bd.lineStride / 4);
+    const double t0 = Time::getMillisecondCounterHiRes();
+    const bool gpu = t0 - lastGL_ < 300.0 && !gl_.failed() && !processor_.forceCpuDrawing();
+    if (t0 - lastBuild_ >= 45.0 || gpu != builtForGpu_) {
+        if (gpu) {
+            cloud_.setGeometry(&geo_);
+            cloud_.render(snap_, view, nullptr, kFw, kFh, kFw);
+        } else {
+            cloud_.setGeometry(nullptr);
+            Image::BitmapData bd(image_, Image::BitmapData::writeOnly);
+            cloud_.render(snap_, view, reinterpret_cast<uint32_t*>(bd.data), kFw, kFh, bd.lineStride / 4);
+        }
+        buildMs_ += (float(Time::getMillisecondCounterHiRes() - t0) - buildMs_) * 0.1f;
+        lastBuild_ = t0;
+        builtForGpu_ = gpu;
+        processor_.reportDrawing(gpu, buildMs_);
     }
-    g.drawImageAt(image_, kFx, kFy);
+    if (gpu) {
+        g.setColour(Colours::black);
+        g.fillRect(kFx, kFy, kFw, kFh);
+    } else {
+        g.drawImageAt(image_, kFx, kFy);
+    }
 
     // the SSP only runs modules that are patched: say so instead of showing an empty field
     const double now = Time::getMillisecondCounterHiRes();
@@ -102,6 +119,12 @@ void MainView::drawField(Graphics& g) {
         label(g, running ? "NO PACK LOADED - PRESS PACKS" : "NOT RUNNING - PATCH MIX L / MIX R TO AN OUTPUT", kFx, kFy,
               kFw, kFh, Justification::centred, kText);
     }
+}
+
+void MainView::drawGL(int, int) {
+    lastGL_ = Time::getMillisecondCounterHiRes();
+    // the editor is 1600 x 480 and fills the screen, whatever the viewport size
+    if (builtForGpu_) gl_.draw(geo_, float(kFx), float(kFy), 1600, 480);
 }
 
 // MYCEL-style status in the panel's corners
@@ -151,6 +174,7 @@ void MainView::drawStatus(Graphics& g) {
     String right = String(s.activeVoices) + " VOICES  -  CLOCK " + String(kClockNames[clock]).toUpperCase();
     if (clock == PluginProcessor::CLK_INTERNAL) right << " " << int(val(pr.bpm) + 0.5f) << " BPM";
     if (val(pr.msync) > 0.5f) right << "  MOTION x" << String(s.tempo, 2);
+    right << "  -  " << (builtForGpu_ ? "GPU " : "CPU ") << String(buildMs_, 1) << " MS";
     label(g, right, x1 - 700, bottom, 700, 22, Justification::centredRight, kTextDim);
 }
 
@@ -210,3 +234,6 @@ void PluginEditor::onLeftButton(bool v) {
     if (!v && view_ == V_MAIN) processor_.stop();
 }
 
+void PluginEditor::drawGL(int width, int height) {
+    if (view_ == V_MAIN) main_->drawGL(width, height);
+}

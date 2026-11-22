@@ -90,7 +90,14 @@ int main(int argc, char** argv) {
     const auto t0 = std::chrono::steady_clock::now();
     for (int f = 0; f < frames; ++f) cloud.render(snap, view, px.data(), w, h, w);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
-    std::printf("%d particles, %d segments, %.2f ms per frame\n", snap.n, cloud.segments(), ms);
+    CloudGeometry geo;
+    Cloud gcloud;
+    gcloud.setGeometry(&geo);
+    const auto t1 = std::chrono::steady_clock::now();
+    for (int f = 0; f < frames; ++f) gcloud.render(snap, view, nullptr, w, h, w);
+    const double gms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / frames;
+    std::printf("%d particles, %d segments, pixels %.2f ms, geometry %.2f ms (%zu line vertices)\n", snap.n,
+                cloud.segments(), ms, gms, geo.lines.size() / 6);
 
     std::ofstream o(argv[2], std::ios::binary);
     o << "P6\n" << w << " " << h << "\n255\n";

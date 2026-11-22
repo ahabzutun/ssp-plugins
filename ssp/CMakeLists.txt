@@ -73,6 +73,7 @@ target_sources(SCHWARM
         Source/PackBrowser.cpp
         Source/MakeView.cpp
         Source/PluginProcessor.cpp
+        Source/CloudGL.cpp
         ${COMMON_SRC})
 
 target_compile_definitions(SCHWARM
@@ -83,6 +84,7 @@ target_compile_definitions(SCHWARM
 
 target_link_libraries(SCHWARM PRIVATE
         schwarm_core
+        epoxy
         juce::juce_audio_utils)
 
 set_target_properties(SCHWARM_VST3 PROPERTIES PREFIX "")
