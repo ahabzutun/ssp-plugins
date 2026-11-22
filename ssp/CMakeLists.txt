@@ -58,6 +58,7 @@ target_sources(SURGE
         Source/PluginEditor.cpp
         Source/KitBrowser.cpp
         Source/MakeView.cpp
+        Source/StateLink.cpp
         Source/WireView.cpp
         Source/PluginMiniEditor.cpp
         Source/PluginProcessor.cpp

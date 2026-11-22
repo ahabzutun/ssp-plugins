@@ -67,9 +67,46 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
             if (++tick % 20 == 0 && !quit_.load()) housekeeping();
         }
     });
+    StateLink::Hooks hooks;
+    hooks.current = [this] {
+        const String path = kitInfo().path;
+        return path.isEmpty() ? String() : File(path).getFileName();
+    };
+    hooks.load = [this](const String& name) { return loadKitByName(name); };
+    hooks.channel = [this] { return midiChannel(); };
+    hooks.sendMidi = [this](const MidiMessage& m) {
+        if (!isConnectedMidiOut(getMidiOutId())) return;
+        MidiBuffer b;
+        b.addEvent(m, 0);
+        sendMidiMessagesNow(b);
+    };
+    stateLink_ = std::make_unique<StateLink>("surge", std::move(hooks));
+}
+
+void PluginProcessor::handleIncomingMidiMessage(MidiInput* source, const MidiMessage& message) {
+    if (quit_.load()) return;  // going away
+    if (stateLink_ && stateLink_->handleMidi(message)) return;
+    BaseProcessor::handleIncomingMidiMessage(source, message);
+}
+
+// A kit folder by name, directly in kitsRoot(); "" = test sounds. False when there is no such kit.
+bool PluginProcessor::loadKitByName(const String& name) {
+    if (name.isEmpty()) {
+        loadKitAsync({});
+        return true;
+    }
+    const File root(kitsRoot()), dir = root.getChildFile(name);
+    if (!dir.isDirectory() || dir.getParentDirectory() != root) {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        info_.status = "kit not found: " + name;
+        return false;
+    }
+    loadKitAsync(dir.getFullPathName());
+    return true;
 }
 
 PluginProcessor::~PluginProcessor() {
+    if (stateLink_) stateLink_->stop();  // no more loads from the Pi; destroyed after the loaders are joined
     quit_.store(true);
     if (house_.joinable()) house_.join();
     if (maker_.joinable()) maker_.join();
@@ -241,6 +278,7 @@ PluginProcessor::KitInfo PluginProcessor::kitInfo() {
 }
 
 void PluginProcessor::loadKitAsync(const String& folder) {
+    std::lock_guard<std::mutex> guard(loaderMutex_);
     if (loader_.joinable()) loader_.join();  // one load at a time; loads take well under a second
     {
         std::lock_guard<std::mutex> l(infoMutex_);
@@ -276,8 +314,11 @@ void PluginProcessor::loadKitJob(String folder) {
     for (auto& slot : retired_) delete slot.exchange(nullptr, std::memory_order_acq_rel);
     delete pendingKit_.exchange(kit.release(), std::memory_order_acq_rel);  // one audio never picked up
 
-    std::lock_guard<std::mutex> l(infoMutex_);
-    info_ = done;
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        info_ = done;
+    }
+    if (stateLink_) stateLink_->announce();  // the grid macros remember what is loaded now
 }
 
 void PluginProcessor::applyPendingKit() {
