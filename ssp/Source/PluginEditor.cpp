@@ -133,23 +133,25 @@ void PluginEditor::setView(unsigned newView) {
     repaint();
 }
 
-// True on a release that should act: the press was seen here and the other shift button
-// was not held at any point in between.
-bool PluginEditor::shiftAct(bool& mine, bool other, bool v) {
+// True on a release that should act: its press was seen here not long ago, and the other shift
+// button was not held at any point in between (both together open / close MIDI learn).
+bool PluginEditor::shiftAct(double& mine, double other, bool v) {
+    const double now = Time::getMillisecondCounterHiRes() / 1000.0;
+    const bool otherHeld = other > 0.0 && now - other < kShiftHoldS;
     if (v) {
-        mine = true;
-        if (other) shiftCombo_ = true;
+        shiftCombo_ = otherHeld;
+        mine = now;
         return false;
     }
-    const bool act = mine && !shiftCombo_ && !other;
-    mine = false;
-    if (!lsDown_ && !rsDown_) shiftCombo_ = false;
+    const bool act = mine > 0.0 && now - mine < kShiftHoldS && !shiftCombo_ && !otherHeld;
+    mine = 0.0;
+    if (!otherHeld) shiftCombo_ = false;
     return act;
 }
 
 void PluginEditor::onRightShiftButton(bool v) {
     ssp::BaseEditor::onRightShiftButton(v);              // button highlight only
-    if (!shiftAct(rsDown_, lsDown_, v)) return;          // act on a lone release
+    if (!shiftAct(rsAt_, lsAt_, v)) return;          // act on a lone release
     if (view_ == V_KITS) kits_->loadSelected();          // back to main, or on to the maker
     else if (view_ == V_MAKE) make_->make();             // back to main when made
     else if (view_ == V_MAIN) setView(V_KITS);           // nothing on the wire page
@@ -157,7 +159,7 @@ void PluginEditor::onRightShiftButton(bool v) {
 
 void PluginEditor::onLeftShiftButton(bool v) {
     ssp::BaseEditor::onLeftShiftButton(v);
-    if (!shiftAct(lsDown_, rsDown_, v)) return;
+    if (!shiftAct(lsAt_, rsAt_, v)) return;
     if (view_ == V_MAKE) setView(V_KITS);
     else setView(view_ == V_MAIN ? V_WIRES : V_MAIN);
 }
