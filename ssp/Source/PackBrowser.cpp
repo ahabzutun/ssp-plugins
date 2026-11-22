@@ -128,7 +128,7 @@ void PackBrowser::drawView(Graphics& g) {
         int y = 80;
         if (!e.valid) {
             g.setColour(Colours::red);
-            g.drawText("not a pack: needs audio.wav and fragments.txt", 910, y, 680, 32, Justification::centredLeft);
+            g.drawText("not a pack: needs audio.wav and fragments.txt", 910, y, 600, 32, Justification::centredLeft);
             y += 34;
         }
         for (const auto& line : e.summary) {
@@ -137,7 +137,7 @@ void PackBrowser::drawView(Graphics& g) {
             g.setColour(accent);
             g.drawText(key, 910, y, 120, 32, Justification::centredLeft);
             g.setColour(Colours::white);
-            g.drawText(line.fromFirstOccurrenceOf(" ", false, false), 1030, y, 560, 32, Justification::centredLeft, true);
+            g.drawText(line.fromFirstOccurrenceOf(" ", false, false), 1030, y, 480, 32, Justification::centredLeft, true);
             y += 34;
         }
     }

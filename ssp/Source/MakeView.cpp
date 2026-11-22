@@ -188,24 +188,24 @@ void MakeView::drawView(Graphics& g) {
     g.setFont(Font(FontOptions(18, Font::plain)));
     for (int k = 0; k < std::min(picked_.size(), 7); ++k) {
         g.setColour(Colours::grey);
-        g.drawText(File(picked_[k]).getFileName(), x, 116 + k * 26, 680, 26, Justification::centredLeft, true);
+        g.drawText(File(picked_[k]).getFileName(), x, 116 + k * 26, 600, 26, Justification::centredLeft, true);
     }
-    if (picked_.size() > 7) g.drawText("+ " + String(picked_.size() - 7) + " more", x, 116 + 7 * 26, 680, 26,
+    if (picked_.size() > 7) g.drawText("+ " + String(picked_.size() - 7) + " more", x, 116 + 7 * 26, 600, 26,
                                        Justification::centredLeft);
 
     // status / progress
     const int sy = 340;
     if (info.busy) {
         g.setColour(Colour(0xff1c2a2e));
-        g.fillRect(x, sy, 680, 10);
+        g.fillRect(x, sy, 600, 10);
         g.setColour(kParticle);
-        g.fillRect(float(x), float(sy), 680.0f * info.progress, 10.0f);
+        g.fillRect(float(x), float(sy), 600.0f * info.progress, 10.0f);
     }
     g.setFont(Font(FontOptions(18, Font::plain)));
     g.setColour(info.status.startsWith("failed") ? Colours::red : Colours::white);
     g.drawFittedText(info.busy ? info.status : (info.status.isEmpty() ? String("push an encoder to pick files, MAKE when ready")
                                                                        : info.status),
-                     x, sy + 14, 680, 44, Justification::centredLeft, 2);
+                     x, sy + 14, 600, 44, Justification::centredLeft, 2);
 
     g.setColour(Colours::darkgrey);
     g.drawText("push: open / pick    push enc 2: pick whole folder    enc 4: fragments", 20, 440, 860, 30,

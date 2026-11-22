@@ -216,9 +216,23 @@ void PluginEditor::setView(unsigned newView) {
     repaint();
 }
 
+// True on a release that should act: the press was seen here and the other shift button
+// was not held at any point in between.
+bool PluginEditor::shiftAct(bool& mine, bool other, bool v) {
+    if (v) {
+        mine = true;
+        if (other) shiftCombo_ = true;
+        return false;
+    }
+    const bool act = mine && !shiftCombo_ && !other;
+    mine = false;
+    if (!lsDown_ && !rsDown_) shiftCombo_ = false;
+    return act;
+}
+
 void PluginEditor::onRightShiftButton(bool v) {
     ssp::BaseEditor::onRightShiftButton(v);  // button highlight only
-    if (v) return;                           // act on release
+    if (!shiftAct(rsDown_, lsDown_, v)) return;  // act on a lone release
     if (view_ == V_PACKS)
         packs_->loadSelected();  // goes back to the main view, or on to the maker
     else if (view_ == V_MAKE)
@@ -229,7 +243,7 @@ void PluginEditor::onRightShiftButton(bool v) {
 
 void PluginEditor::onLeftShiftButton(bool v) {
     ssp::BaseEditor::onLeftShiftButton(v);
-    if (v) return;
+    if (!shiftAct(lsDown_, rsDown_, v)) return;
     if (view_ == V_PACKS) setView(V_MAIN);
     else if (view_ == V_MAKE) setView(V_PACKS);
 }

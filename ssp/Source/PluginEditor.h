@@ -64,5 +64,9 @@ private:
     std::shared_ptr<MainView> main_;
     std::shared_ptr<PackBrowser> packs_;
     std::shared_ptr<MakeView> make_;
+    // Both shift buttons together open/close the host's system (MIDI learn) screen; their
+    // releases must not also act as LOAD/PACKS/BACK here.
+    bool shiftAct(bool& mine, bool other, bool v);
+    bool lsDown_ = false, rsDown_ = false, shiftCombo_ = false;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };
