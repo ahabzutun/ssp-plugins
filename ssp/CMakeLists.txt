@@ -72,6 +72,7 @@ target_sources(HYPHA
         Source/PluginEditor.cpp
         Source/PackBrowser.cpp
         Source/MakeView.cpp
+        Source/StateLink.cpp
         Source/PluginProcessor.cpp
         Source/CloudGL.cpp
         ${COMMON_SRC})

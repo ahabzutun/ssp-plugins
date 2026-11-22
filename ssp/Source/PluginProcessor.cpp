@@ -52,9 +52,46 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
             if (++tick % 20 == 0 && !quit_.load()) housekeeping();
         }
     });
+    StateLink::Hooks hooks;
+    hooks.current = [this] {
+        const String path = packInfo().path;
+        return path.isEmpty() ? String() : File(path).getFileName();
+    };
+    hooks.load = [this](const String& name) { return loadPackByName(name); };
+    hooks.channel = [this] { return midiChannel(); };
+    hooks.sendMidi = [this](const MidiMessage& m) {
+        if (!isConnectedMidiOut(getMidiOutId())) return;
+        MidiBuffer b;
+        b.addEvent(m, 0);
+        sendMidiMessagesNow(b);
+    };
+    stateLink_ = std::make_unique<StateLink>("hypha", std::move(hooks));
+}
+
+void PluginProcessor::handleIncomingMidiMessage(MidiInput* source, const MidiMessage& message) {
+    if (quit_.load()) return;  // going away
+    if (stateLink_ && stateLink_->handleMidi(message)) return;
+    BaseProcessor::handleIncomingMidiMessage(source, message);
+}
+
+// A pack folder by name, directly in packsRoot(); "" = no pack. False when there is no such pack.
+bool PluginProcessor::loadPackByName(const String& name) {
+    if (name.isEmpty()) {
+        loadPackAsync({});
+        return true;
+    }
+    const File root(packsRoot()), dir = root.getChildFile(name);
+    if (!dir.isDirectory() || dir.getParentDirectory() != root) {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        info_.status = "pack not found: " + name;
+        return false;
+    }
+    loadPackAsync(dir.getFullPathName());
+    return true;
 }
 
 PluginProcessor::~PluginProcessor() {
+    if (stateLink_) stateLink_->stop();  // no more loads from the Pi; destroyed after the loaders are joined
     quit_.store(true);
     if (house_.joinable()) house_.join();
     if (maker_.joinable()) maker_.join();
@@ -314,6 +351,7 @@ void PluginProcessor::makePackJob(StringArray files, int fragments) {
 }
 
 void PluginProcessor::loadPackAsync(const String& folder) {
+    std::lock_guard<std::mutex> guard(loaderMutex_);
     if (loader_.joinable()) loader_.join();  // one load at a time
     {
         std::lock_guard<std::mutex> l(infoMutex_);
@@ -351,8 +389,11 @@ void PluginProcessor::loadPackJob(String folder) {
 
     fprintf(stderr, "hypha: loaded '%s': %d fragments, %.1f s%s%s\n", folder.toRawUTF8(), done.fragments,
             done.seconds, done.status.isEmpty() ? "" : ", error: ", done.status.toRawUTF8());
-    std::lock_guard<std::mutex> l(infoMutex_);
-    info_ = done;
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        info_ = done;
+    }
+    if (stateLink_) stateLink_->announce();  // the grid macros remember what is loaded now
 }
 
 void PluginProcessor::applyPendingPack() {

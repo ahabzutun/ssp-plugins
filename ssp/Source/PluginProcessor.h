@@ -8,6 +8,7 @@
 
 #include "schwarm/Engine.h"
 #include "schwarm/Pack.h"
+#include "StateLink.h"
 #include "ssp/BaseProcessor.h"
 
 using namespace juce;
@@ -174,6 +175,8 @@ protected:
     void customFromXml(XmlElement* xml) override;
     void midiToXml(XmlElement* xml) override;
     void midiFromXml(XmlElement* xml) override;
+    // SysEx for the state link (grid macros on the Pi) is taken here, the rest goes to the base class
+    void handleIncomingMidiMessage(MidiInput* source, const MidiMessage& message) override;
 
 private:
     bool isBusesLayoutSupported(const BusesLayout&) const override { return true; }
@@ -237,6 +240,7 @@ private:
     std::atomic<schwarm::Pack*> retired_[4] = {};
     schwarm::Pack* activePack_ = nullptr;  // audio thread only
     std::thread loader_;
+    std::mutex loaderMutex_;  // loadPackAsync is called from the UI, the MIDI input and the state link
     std::thread maker_;
     std::atomic<bool> making_{ false };
     std::atomic<bool> stopRequest_{ false };
@@ -278,6 +282,10 @@ public:
     uint32_t audioBlocks() const { return audioBlocks_.load(std::memory_order_relaxed); }
     int engineFragments() const { return engineFragments_.load(std::memory_order_relaxed); }
 private:
+    // tells the grid macros which pack is loaded and loads one by name (StateLink.h); made last,
+    // stopped first
+    std::unique_ptr<StateLink> stateLink_;
+    bool loadPackByName(const String& name);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
 };
