@@ -1,4 +1,4 @@
-// A pack: fragments of audio prepared on the desktop by tools/schwarm-pack.py.
+// A pack: fragments of audio, made by tools/schwarm-pack.py or on the module (PackMaker.h).
 //
 //   <pack>/audio.wav       all fragments back to back, mono (any rate / bit depth kette can read)
 //   <pack>/fragments.txt   one line per fragment:

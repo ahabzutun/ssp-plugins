@@ -8,8 +8,8 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kPageNames[] = { "PLAY", "NETWORK", "MOTION", "SOUND", "TONE", "AUTO", "SETUP" };
-constexpr int kPages = 7;
+const char* kPageNames[] = { "PLAY", "NETWORK", "MOTION", "SOUND", "TONE", "AUTO", "CLOCK", "INPUT" };
+constexpr int kPages = 8;
 const char* kClockNames[] = { "auto", "internal", "clock in", "midi" };
 
 // field area (the parameter row starts at y 380)
@@ -45,10 +45,11 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
                  c(pr.swell, 0.05f, 0.01f));
     addParamPage(c(pr.stretch, 0.05f, 0.01f), c(pr.grain, 5.0f, 1.0f), c(pr.gspread, 0.05f, 0.01f),
                  c(pr.borrow, 0.05f, 0.01f));
-    addParamPage(c(pr.pitch, 1.0f, 1.0f), c(pr.delay, 0.05f, 0.01f), c(pr.sync, 1.0f, 1.0f),
-                 c(pr.level, 0.05f, 0.01f));
+    addParamPage(c(pr.pitch, 1.0f, 1.0f), c(pr.delay, 0.05f, 0.01f), c(pr.level, 0.05f, 0.01f),
+                 c(pr.pan, 1.0f, 1.0f));
     addParamPage(c(pr.autoOn, 1.0f, 1.0f), c(pr.bars, 1.0f, 1.0f), c(pr.hold, 1.0f, 1.0f), c(pr.seed, 1.0f, 1.0f));
-    addParamPage(c(pr.clockSrc, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f), c(pr.pan, 1.0f, 1.0f), c(pr.follow, 1.0f, 1.0f));
+    addParamPage(c(pr.clockSrc, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f), c(pr.sync, 1.0f, 1.0f), c(pr.msync, 1.0f, 1.0f));
+    addParamPage(c(pr.follow, 1.0f, 1.0f), nullptr, nullptr, nullptr);
 
     std::shared_ptr<bcontrol_type> b[8];
     for (int i = 0; i < PluginProcessor::kTouchPads; ++i)
@@ -201,19 +202,23 @@ void MainView::drawStatus(Graphics& g) {
     const auto clock = processor_.activeClock();
     String clockText = String("clock: ") + kClockNames[clock];
     if (clock == PluginProcessor::CLK_INTERNAL) clockText << "  " << int(val(pr.bpm) + 0.5f) << " bpm";
+    if (val(pr.msync) > 0.5f) clockText << "   motion x" << String(s.tempo, 2);
     g.setColour(Colours::grey);
-    g.drawText(clockText, right - 320, r2, 320, 24, Justification::centredRight);
+    g.drawText(clockText, right - 460, r2, 460, 24, Justification::centredRight);
 }
 
 // ---- editor ----
 
 PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
     main_ = std::make_shared<MainView>(p);
-    packs_ = std::make_shared<PackBrowser>(p, [this] { setView(V_MAIN); });
+    packs_ = std::make_shared<PackBrowser>(p, [this] { setView(V_MAIN); }, [this] { setView(V_MAKE); });
+    make_ = std::make_shared<MakeView>(p, [this] { setView(V_MAIN); });
     addView(main_);
     addView(packs_);
+    addView(make_);
 
-    leftBtn_.setVisible(false);
+    leftBtn_.label("STOP");
+    addAndMakeVisible(leftBtn_);
     rightBtn_.setVisible(false);
     addAndMakeVisible(rightShiftBtn_);
     addAndMakeVisible(leftShiftBtn_);
@@ -224,12 +229,14 @@ PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
 
 void PluginEditor::setView(unsigned newView) {
     base_type::setView(newView);
-    const bool packs = newView == V_PACKS;
-    rightShiftBtn_.label(packs ? "LOAD" : "PACKS");
-    leftShiftBtn_.label(packs ? "BACK" : "");
-    leftShiftBtn_.setVisible(packs);
+    const bool main = newView == V_MAIN;
+    rightShiftBtn_.label(newView == V_PACKS ? "LOAD" : newView == V_MAKE ? "MAKE" : "PACKS");
+    leftShiftBtn_.label(main ? "" : "BACK");
+    leftShiftBtn_.setVisible(!main);
+    leftBtn_.setVisible(main);  // STOP lives on the main view
     rightShiftBtn_.toFront(false);
     leftShiftBtn_.toFront(false);
+    leftBtn_.toFront(false);
     repaint();
 }
 
@@ -237,7 +244,9 @@ void PluginEditor::onRightShiftButton(bool v) {
     ssp::BaseEditor::onRightShiftButton(v);  // button highlight only
     if (v) return;                           // act on release
     if (view_ == V_PACKS)
-        packs_->loadSelected();  // goes back to the main view
+        packs_->loadSelected();  // goes back to the main view, or on to the maker
+    else if (view_ == V_MAKE)
+        make_->make();  // goes back to the main view when done
     else
         setView(V_PACKS);
 }
@@ -246,4 +255,10 @@ void PluginEditor::onLeftShiftButton(bool v) {
     ssp::BaseEditor::onLeftShiftButton(v);
     if (v) return;
     if (view_ == V_PACKS) setView(V_MAIN);
+    else if (view_ == V_MAKE) setView(V_PACKS);
+}
+
+void PluginEditor::onLeftButton(bool v) {
+    ssp::BaseEditor::onLeftButton(v);  // button highlight only
+    if (!v && view_ == V_MAIN) processor_.stop();
 }

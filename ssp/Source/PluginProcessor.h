@@ -49,6 +49,7 @@ PARAMETER_ID(clocksrc)
 PARAMETER_ID(bpm)
 PARAMETER_ID(pan)
 PARAMETER_ID(follow)
+PARAMETER_ID(msync)
 // buttons
 PARAMETER_ID(touch)  // touch1..touch6
 PARAMETER_ID(next)
@@ -84,6 +85,7 @@ public:
         I_NEXT,
         I_FOLLOW_L,
         I_FOLLOW_R,
+        I_STOP,  // trigger: silence now; while high: nothing new sounds
         I_MAX
     };
     enum { O_MIX_L, O_MIX_R, O_HIT, O_HIT_X, O_HIT_Y, O_ENERGY, O_LEFT, O_RIGHT, O_MAX };
@@ -99,7 +101,7 @@ public:
         Parameter &stretch, &grain, &gspread, &borrow;
         Parameter &pitch, &delay, &sync, &level;
         Parameter &autoOn, &bars, &hold, &seed;
-        Parameter &clockSrc, &bpm, &pan, &follow;
+        Parameter &clockSrc, &bpm, &pan, &follow, &msync;
         std::array<Parameter*, kTouchPads> touch{};
         Parameter& next;
     } params_;
@@ -116,6 +118,7 @@ public:
     ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
     void touchPad(int pad);                 // soft buttons: fixed points across the field
     void nextPhrase() { nextRequest_.store(true); }
+    void stop();  // STOP button: silence everything now and switch Auto off (message thread)
 
     // Packs: folders made by tools/schwarm-pack.py under packsRoot(). Loading runs on a worker thread.
     static String packsRoot();
@@ -129,6 +132,16 @@ public:
         bool loading = false;
     };
     PackInfo packInfo();
+
+    // Making a pack on the module: WAVs from samplesRoot() -> packsRoot()/<name>, then loaded.
+    static String samplesRoot();
+    bool makePackAsync(const StringArray& files, int fragments);  // false while one is being made
+    struct MakeInfo {
+        bool busy = false;
+        float progress = 0.0f;
+        String status;  // what is happening, or the result / error of the last one
+    };
+    MakeInfo makeInfo();
 
 protected:
     AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -146,7 +159,7 @@ private:
     static const String getOutputBusName(int channelIndex);
     static float val(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
 
-    void applyParams(float motionCv, float stretchCv, float borrowCv, float ax, float ay, bool holdGate);
+    void applyParams(float motionCv, float stretchCv, float borrowCv, float ax, float ay, bool holdGate, bool muted);
     void applyPendingPack();
     void loadPackJob(String folder);
     void timerCallback() override;
@@ -161,13 +174,13 @@ private:
     std::vector<float> outL_, outR_;
     struct BlockEvent {
         int offset;
-        enum Kind { CLOCK, RESET, TOUCH, NEXT, FOLLOW } kind;
+        enum Kind { CLOCK, RESET, TOUCH, NEXT, FOLLOW, STOP } kind;
         float a, b, c;
     };
     std::vector<BlockEvent> events_;
 
     // inputs: edge detection, internal clock
-    bool clockHigh_ = false, resetHigh_ = false, touchHigh_ = false, nextHigh_ = false;
+    bool clockHigh_ = false, resetHigh_ = false, touchHigh_ = false, nextHigh_ = false, stopHigh_ = false;
     double internalPhase_ = 0.0;
     int samplesSinceMidiClock_ = 1 << 30;
 
@@ -196,6 +209,11 @@ private:
     std::atomic<schwarm::Pack*> retired_[4] = {};
     schwarm::Pack* activePack_ = nullptr;  // audio thread only
     std::thread loader_;
+    std::thread maker_;
+    std::atomic<bool> making_{ false };
+    std::atomic<bool> stopRequest_{ false };
+    MakeInfo make_;  // guarded by infoMutex_
+    void makePackJob(StringArray files, int fragments);
     std::mutex infoMutex_;
     PackInfo info_;
 

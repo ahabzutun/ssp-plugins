@@ -7,8 +7,8 @@ Spec: https://claude.ai/artifact/AxUzzjUgm6eCfDuq3m569w
 ## Layout
 
 ```
-core/      engine (plain C++17, no JUCE): Pack.h/.cpp, Engine.h/.cpp
-desktop/   schwarm-tests, schwarm-render (offline renderer)
+core/      engine (plain C++17, no JUCE): Pack, PackMaker, Engine
+desktop/   schwarm-tests, schwarm-render (offline renderer), schwarm-make, schwarm-bench
 ssp/       the SSP plugin (TheTechnobear's framework)
 tools/     schwarm-pack.py: audio files -> pack folder
 scripts/   build-ssp.sh, deploy.sh, deploy-packs.sh, test.sh
@@ -28,28 +28,46 @@ scripts/deploy.sh ssp-wifi                       # -> /media/BOOT/plugins/schwar
 scripts/deploy-packs.sh ssp-wifi packs           # -> /media/BOOT/schwarm/packs/<name>
 ```
 
-Restart the SSP after deploying the plugin.
+Restart the SSP after deploying the plugin. Packs can also be made on the module itself (below);
+`build-desktop/schwarm-make` runs that same code on the desktop.
 
 ## On the SSP
 
-Main view: the field on top, one row of four parameters below. Up/down change the page:
+The SSP only runs modules that are patched: connect Mix L/R (or anything that ends at an output).
 
-| page    | 1         | 2           | 3      | 4        |
-|---------|-----------|-------------|--------|----------|
-| PLAY    | Attract X | Attract Y   | Radius | Velocity |
-| NETWORK | Reach     | Likeness    | Spread | Rest     |
-| MOTION  | Pattern   | Motion      | Rate   | Swell    |
+Main view: the field, two status rows above it, one row of four parameters below. Up/down change the page:
+
+| page    | 1         | 2           | 3      | 4           |
+|---------|-----------|-------------|--------|-------------|
+| PLAY    | Attract X | Attract Y   | Radius | Velocity    |
+| NETWORK | Reach     | Likeness    | Spread | Rest        |
+| MOTION  | Pattern   | Motion      | Rate   | Swell       |
 | SOUND   | Stretch   | Grain ms    | Grain spread | Borrow |
-| TONE    | Pitch     | Delay       | Sync   | Level    |
-| AUTO    | Auto      | Phrase bars | Hold   | Seed     |
-| SETUP   | Clock     | Int BPM     | Pan    | Follow   |
+| TONE    | Pitch     | Delay       | Level  | Pan         |
+| AUTO    | Auto      | Phrase bars | Hold   | Seed        |
+| CLOCK   | Clock     | Int BPM     | Sync   | Motion sync |
+| INPUT   | Follow    |             |        |             |
 
-Soft buttons: 1-6 touch fixed spots in the field (top row left/middle/right, bottom row left/middle/right), 7 Hold (latching), 8 Next phrase. Right shift: PACKS, then LOAD in the pack list; left shift: BACK.
+Sync snaps chain arrivals to the clock's 16ths. Motion sync makes the swarm move with the clock's tempo:
+Rate 1.00 is the speed at 120 bpm, 240 bpm moves twice as fast.
 
-Inputs: Clock, Reset, Touch (gate; touches at the attractor, level = velocity), Attract X/Y, Motion, Stretch, Borrow (CV, added to the knob), Hold (gate), Next (trigger), Follow L/R (audio: onsets touch the swarm, brightness and level steer the attractor when Follow is on).
+Soft buttons: 1-6 touch fixed spots in the field (top row left/middle/right, bottom row left/middle/right),
+7 Hold (latching), 8 Next phrase. Left arrow: STOP (silences everything including tails, switches Auto off).
+Right shift: PACKS, then LOAD in the pack list; left shift: BACK.
 
-Outputs: Mix L/R, Hit (5 ms trigger per sounding particle), Hit X/Y (held), Energy, Left zone / Right zone (hit triggers for the outer thirds of the field).
+**Making a pack on the module:** copy WAVs to `/media/BOOT/samples` (subfolders are fine). PACKS, pick
+"+ new pack from samples", then browse: push an encoder to open a folder or pick a file (encoder 2 push picks
+the whole folder), encoder 4 sets the number of fragments, right shift MAKE. The pack is written to
+`/media/BOOT/schwarm/packs/<folder name>` and loaded. Up to 32 files, 5 minutes each are read.
 
-MIDI: notes touch the field (C2 left to C6 right, at Attract Y), MIDI clock and start drive the clock when Clock is `auto` or `midi`. The MIDI input is saved by name, so it reconnects when USB devices come up in another order.
+Inputs: Clock, Reset, Touch (gate; touches at the attractor, level = velocity), Attract X/Y, Motion, Stretch,
+Borrow (CV, added to the knob), Hold (gate), Next (trigger), Follow L/R (audio: onsets touch the swarm,
+brightness and level steer the attractor when Follow is on), Stop (trigger silences; while high nothing new sounds).
+
+Outputs: Mix L/R, Hit (5 ms trigger per sounding particle), Hit X/Y (held), Energy, Left zone / Right zone
+(hit triggers for the outer thirds of the field).
+
+MIDI: notes touch the field (C2 left to C6 right, at Attract Y), MIDI clock and start drive the clock when Clock is
+`auto` or `midi`. The MIDI input is saved by name, so it reconnects when USB devices come up in another order.
 
 Clock `auto` uses the Clock input if it is patched, else MIDI clock if it is running, else the internal clock.

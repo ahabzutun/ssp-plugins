@@ -2,8 +2,8 @@
 
 #include <algorithm>
 
-PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone)
-    : base_type(&p), processor_(p), onDone_(std::move(onDone)) {
+PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake)
+    : base_type(&p), processor_(p), onDone_(std::move(onDone)), onMake_(std::move(onMake)) {
     setSize(1600, 480);
     upBtn_.label("^");
     downBtn_.label("v");
@@ -11,6 +11,11 @@ PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone)
 
 void PackBrowser::scan() {
     entries_.clear();
+    Entry make;
+    make.name = "+ new pack from samples ...";
+    make.valid = true;
+    make.make = true;
+    entries_.push_back(make);
     Entry none;
     none.name = "(no pack)";
     none.valid = true;
@@ -34,8 +39,8 @@ void PackBrowser::scan() {
 
     // start on the pack that is loaded now
     const String current = processor_.packInfo().path;
-    selected_ = 0;
-    for (int i = 0; i < int(entries_.size()); ++i)
+    selected_ = 1;
+    for (int i = 1; i < int(entries_.size()); ++i)
         if (entries_[i].path == current) selected_ = i;
     offset_ = std::max(0, selected_ - kRows / 2);
 }
@@ -53,6 +58,10 @@ void PackBrowser::move(int delta) {
 }
 
 void PackBrowser::loadSelected() {
+    if (selected_ >= 0 && selected_ < int(entries_.size()) && entries_[selected_].make) {
+        if (onMake_) onMake_();
+        return;
+    }
     if (selected_ >= 0 && selected_ < int(entries_.size())) processor_.loadPackAsync(entries_[selected_].path);
     if (onDone_) onDone_();
 }
@@ -84,14 +93,14 @@ void PackBrowser::drawView(Graphics& g) {
 
     g.setColour(accent);
     g.setFont(Font(FontOptions(30, Font::bold)));
-    g.drawText("PACKS", 20, 10, 200, 40, Justification::left);
+    g.drawText("PACKS", 20, 36, 200, 40, Justification::left);
     g.setColour(Colours::grey);
     g.setFont(Font(FontOptions(20, Font::plain)));
-    g.drawText(PluginProcessor::packsRoot(), 140, 10, 700, 40, Justification::left);
+    g.drawText(PluginProcessor::packsRoot(), 140, 36, 700, 40, Justification::left);
 
     // list
     g.setFont(mono);
-    const int rowH = 34, y0 = 60;
+    const int rowH = 32, y0 = 80;
     for (int r = 0; r < kRows; ++r) {
         const int i = offset_ + r;
         if (i >= int(entries_.size())) break;
@@ -101,22 +110,22 @@ void PackBrowser::drawView(Graphics& g) {
             g.fillRect(16, y, 860, rowH - 2);
             g.setColour(Colours::black);
         } else {
-            g.setColour(entries_[i].valid ? Colours::white : Colours::grey);
+            g.setColour(entries_[i].make ? Colour(0xff4fb3bf) : entries_[i].valid ? Colours::white : Colours::grey);
         }
         g.drawText(entries_[i].name, 26, y, 840, rowH, Justification::centredLeft, true);
     }
-    if (entries_.size() == 1) {
+    if (entries_.size() == 2) {
         g.setColour(Colours::grey);
         g.setFont(Font(FontOptions(20, Font::plain)));
-        g.drawText("no packs found - make them with tools/schwarm-pack.py, copy to " + PluginProcessor::packsRoot(), 26,
+        g.drawText("no packs yet - pick the first line to make one from WAVs in " + PluginProcessor::samplesRoot(), 26,
                    y0 + rowH * 2, 860, rowH, Justification::centredLeft, true);
     }
 
     // preview: pack.txt (name, sources, fragments, seconds)
-    if (selected_ > 0 && selected_ < int(entries_.size())) {
+    if (selected_ > 1 && selected_ < int(entries_.size())) {
         const auto& e = entries_[selected_];
         g.setFont(Font(FontOptions(22, Font::plain)));
-        int y = 60;
+        int y = 80;
         if (!e.valid) {
             g.setColour(Colours::red);
             g.drawText("not a pack: needs audio.wav and fragments.txt", 910, y, 680, 32, Justification::centredLeft);

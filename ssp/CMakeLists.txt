@@ -71,6 +71,7 @@ target_sources(SCHWARM
         PRIVATE
         Source/PluginEditor.cpp
         Source/PackBrowser.cpp
+        Source/MakeView.cpp
         Source/PluginProcessor.cpp
         ${COMMON_SRC})
 

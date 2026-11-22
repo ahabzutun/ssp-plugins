@@ -47,6 +47,7 @@ struct Params {
     int pattern = P_ORBIT;
     float motion = 0.5f;      // 0..1: pattern pull against home
     float rate = 1.0f;        // 0.15..3
+    bool motionSync = false;  // motion speed follows the clock: rate 1 = 120 bpm
     float swell = 0.3f;       // 0..1
     // sound
     float stretch = 0.0f;     // 0..1 -> 1x..8x (times particle size)
@@ -60,6 +61,7 @@ struct Params {
     float attrX = 0.5f, attrY = 0.5f;  // 0..1
     float radius = 0.2f;               // 0.02..0.6
     float velocity = 0.8f;             // touch velocity 0..1
+    bool mute = false;  // nothing new sounds (STOP gate held)
     // autonomous
     bool autoOn = false;
     bool hold = false;
@@ -85,6 +87,7 @@ struct Snapshot {
     int activeVoices = 0;
     bool autoOn = false, hold = false;
     int pattern = 0;
+    float tempo = 1.0f;  // motion speed factor from the clock (1 without Motion sync)
 };
 
 struct HitInfo {
@@ -127,6 +130,7 @@ public:
     void touchFragment(int i, float velocity);
     void clockStep();  // a 16th-note clock step, now
     void reset();      // phrase back to step 1, scheduled events dropped
+    void stop();       // silence: every voice fades out over 5 ms, chains and charges dropped
 
     // Autonomous mode
     void nextPhrase();                              // Next
@@ -238,6 +242,7 @@ private:
 
     // motion
     double motionTime_ = 0;
+    float tempoScale_ = 1.0f;
     int patFrom_ = P_ORBIT, patTo_ = P_ORBIT;
     float blend_ = 1.0f;
 

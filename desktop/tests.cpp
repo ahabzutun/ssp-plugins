@@ -1,11 +1,13 @@
 // Engine tests on a synthetic pack. No framework: each test prints ok / FAIL.
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <string>
 #include <vector>
 
 #include "schwarm/Engine.h"
 #include "schwarm/Pack.h"
+#include "schwarm/PackMaker.h"
 
 using namespace schwarm;
 
@@ -277,6 +279,113 @@ void followerFindsOnsets() {
 
 }  // namespace
 
+// motion speed follows the clock with Motion sync: 240 bpm runs the motion about twice as fast
+void motionSyncFollowsClock() {
+    Pack p = makePack();
+    float tempo[2];
+    for (int k = 0; k < 2; ++k) {
+        Engine e;
+        e.prepare(kSr);
+        e.setPack(&p);
+        e.params.motionSync = true;
+        const int stepLen = int(kSr * 60.0f / (k ? 240.0f : 120.0f) / 4.0f);
+        std::vector<float> L(64), R(64);
+        for (int s = 0; s < int(4.0f * kSr); s += 64) {
+            if (s % stepLen < 64) e.clockStep();
+            e.process(L.data(), R.data(), 64);
+            e.clearHits();
+        }
+        Snapshot snap;
+        e.snapshot(snap);
+        tempo[k] = snap.tempo;
+    }
+    CHECK(std::fabs(tempo[0] - 1.0f) < 0.1f);
+    CHECK(std::fabs(tempo[1] - 2.0f) < 0.2f);
+}
+
+void stopSilencesAndMuteHolds() {
+    Pack p = makePack();
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    e.params.spread = 1.2f;
+    render(e, 0.5f, 0.1f);
+    e.stop();
+    std::vector<float> L(64), R(64);
+    for (int s = 0; s < int(0.01f * kSr); s += 64) e.process(L.data(), R.data(), 64);  // 10 ms: fades done
+    float tail = 0.0f;
+    for (int s = 0; s < int(0.5f * kSr); s += 64) {
+        e.process(L.data(), R.data(), 64);
+        for (int i = 0; i < 64; ++i) tail = std::max(tail, std::fabs(L[i]) + std::fabs(R[i]));
+    }
+    CHECK(tail == 0.0f);  // no voices and no chains left
+    e.params.mute = true;
+    e.touch(0.5f, 0.5f, 1.0f);
+    auto r = render(e, 0.3f, 0.05f);
+    CHECK(peak(r) == 0.0f);
+}
+
+void writeWav16(const std::string& path, const std::vector<float>& mono, int rate, int channels) {
+    std::ofstream f(path, std::ios::binary);
+    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
+    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
+    const uint32_t bytes = uint32_t(mono.size() * 2 * channels);
+    f.write("RIFF", 4);
+    u32(36 + bytes);
+    f.write("WAVEfmt ", 8);
+    u32(16);
+    u16(1);
+    u16(uint16_t(channels));
+    u32(uint32_t(rate));
+    u32(uint32_t(rate * 2 * channels));
+    u16(uint16_t(2 * channels));
+    u16(16);
+    f.write("data", 4);
+    u32(bytes);
+    for (float v : mono)
+        for (int c = 0; c < channels; ++c) u16(uint16_t(int16_t(std::lround(v * 30000.0f))));
+}
+
+void packMakerRoundTrip() {
+    // a hit every 250 ms (44.1 kHz stereo) and a slow noisy pad (48 kHz mono)
+    std::vector<float> hits(44100 * 4), pad(48000 * 3);
+    uint32_t noise = 99;
+    for (size_t i = 0; i < hits.size(); ++i) {
+        const float t = float(i % 11025) / 44100.0f;
+        hits[i] = std::sin(6.2831853f * 180.0f * t) * std::exp(-t * 30.0f);
+    }
+    for (size_t i = 0; i < pad.size(); ++i) {
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        pad[i] = 0.3f * (float(noise >> 8) / 8388608.0f - 1.0f) * std::sin(3.14159f * float(i) / float(pad.size()));
+    }
+    writeWav16("/tmp/schwarm-test-hits.wav", hits, 44100, 2);
+    writeWav16("/tmp/schwarm-test-pad.wav", pad, 48000, 1);
+    CHECK(std::fabs(wavSeconds("/tmp/schwarm-test-hits.wav") - 4.0) < 0.01);
+
+    MakeSettings set;
+    set.fragments = 24;
+    set.name = "test made";
+    const auto r = buildPack({ "/tmp/schwarm-test-hits.wav", "/tmp/schwarm-test-pad.wav", "/tmp/nope.wav" },
+                             "/tmp/schwarm-test-pack", set);
+    CHECK(r.ok);
+    CHECK(r.sources == 2);
+    CHECK(r.fragments >= 12 && r.fragments <= 24);
+    CHECK(r.error.find("nope.wav") != std::string::npos);  // the missing file is reported, not fatal
+    std::string err;
+    auto pack = loadPack("/tmp/schwarm-test-pack", err);
+    CHECK(pack != nullptr);
+    CHECK(int(pack->fragments.size()) == r.fragments);
+    CHECK(pack->name == "test made");
+    int fromHits = 0;
+    for (const auto& f : pack->fragments) {
+        CHECK(f.homeX >= 0.0f && f.homeX <= 1.0f && f.homeY >= 0.0f && f.homeY <= 1.0f);
+        fromHits += f.source == 0;
+    }
+    CHECK(fromHits >= 8);  // the 4 s file gets more fragments than the 3 s one, cut at the hits
+}
+
 int main() {
     struct {
         const char* name;
@@ -293,6 +402,9 @@ int main() {
         { "restoring auto replays the same phrase", restoreAutoReplaysPhrases },
         { "autonomous states cycle", autonomousStatesCycle },
         { "follower finds onsets", followerFindsOnsets },
+        { "motion sync follows the clock", motionSyncFollowsClock },
+        { "stop silences, mute holds", stopSilencesAndMuteHolds },
+        { "pack maker round trip", packMakerRoundTrip },
     };
     for (auto& t : tests) {
         const int before = failures;

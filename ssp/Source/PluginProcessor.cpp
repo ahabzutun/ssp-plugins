@@ -2,6 +2,8 @@
 
 #include <cstdio>
 
+#include "schwarm/PackMaker.h"
+
 #include "PluginEditor.h"
 #include "ssp/EditorHost.h"
 
@@ -48,6 +50,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
 
 PluginProcessor::~PluginProcessor() {
     stopTimer();
+    if (maker_.joinable()) maker_.join();
     if (loader_.joinable()) loader_.join();
     // audio has stopped by now: free whatever is left in the hand-over chain
     delete pendingPack_.exchange(nullptr);
@@ -84,6 +87,7 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       bpm(*apvt.getParameter(ID::bpm)),
       pan(*apvt.getParameter(ID::pan)),
       follow(*apvt.getParameter(ID::follow)),
+      msync(*apvt.getParameter(ID::msync)),
       next(*apvt.getParameter(ID::next)) {
     for (int i = 0; i < kTouchPads; ++i) touch[i] = apvt.getParameter(String(ID::touch) + String(i + 1));
 }
@@ -130,6 +134,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseFloatParameter>(ID::bpm, "Int BPM", 60.0f, 240.0f, 120.0f, 1.0f));
     params.add(std::make_unique<BaseBoolParameter>(ID::pan, "Pan", true));
     params.add(std::make_unique<BaseBoolParameter>(ID::follow, "Follow", false));
+    params.add(std::make_unique<BaseBoolParameter>(ID::msync, "Motion sync", false));
 
     // momentary soft buttons; the callbacks catch presses shorter than an audio block
     for (int i = 0; i < kTouchPads; ++i)
@@ -145,7 +150,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
 
 const String PluginProcessor::getInputBusName(int i) {
     static const char* names[I_MAX] = { "Clock",    "Reset",   "Touch",  "Attract X", "Attract Y", "Motion",
-                                        "Stretch", "Borrow",  "Hold",   "Next",      "Follow L",  "Follow R" };
+                                        "Stretch", "Borrow",  "Hold",   "Next",      "Follow L",  "Follow R", "Stop" };
     return i >= 0 && i < I_MAX ? String(names[i]) : "ZZIn-" + String(i);
 }
 
@@ -192,6 +197,77 @@ String PluginProcessor::packsRoot() {
 PluginProcessor::PackInfo PluginProcessor::packInfo() {
     std::lock_guard<std::mutex> l(infoMutex_);
     return info_;
+}
+
+void PluginProcessor::stop() {
+    stopRequest_.store(true);
+    params_.autoOn.setValueNotifyingHost(0.0f);
+}
+
+String PluginProcessor::samplesRoot() {
+    return "/media/BOOT/samples";
+}
+
+PluginProcessor::MakeInfo PluginProcessor::makeInfo() {
+    std::lock_guard<std::mutex> l(infoMutex_);
+    return make_;
+}
+
+bool PluginProcessor::makePackAsync(const StringArray& files, int fragments) {
+    if (files.isEmpty() || making_.exchange(true)) return false;
+    if (maker_.joinable()) maker_.join();  // the previous one has finished (making_ was false)
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        make_ = MakeInfo{ true, 0.0f, "starting ..." };
+    }
+    maker_ = std::thread([this, files, fragments] { makePackJob(files, fragments); });
+    return true;
+}
+
+// Pack name: the folder the files came from (or the first file's name), made unique in packsRoot().
+static String packNameFor(const StringArray& files) {
+    const File first(files[0]);
+    bool sameFolder = true;
+    for (const auto& f : files) sameFolder &= File(f).getParentDirectory() == first.getParentDirectory();
+    String name = files.size() == 1 ? first.getFileNameWithoutExtension()
+                  : sameFolder      ? first.getParentDirectory().getFileName()
+                                    : first.getFileNameWithoutExtension() + " mix";
+    name = name.retainCharacters("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -_.()").trim();
+    if (name.isEmpty()) name = "pack";
+    const File root(PluginProcessor::packsRoot());
+    String unique = name;
+    for (int k = 2; root.getChildFile(unique).exists(); ++k) unique = name + " " + String(k);
+    return unique;
+}
+
+void PluginProcessor::makePackJob(StringArray files, int fragments) {
+    const String name = packNameFor(files);
+    const String dir = File(packsRoot()).getChildFile(name).getFullPathName();
+    std::vector<std::string> paths;
+    for (const auto& f : files) paths.push_back(f.toStdString());
+    schwarm::MakeSettings set;
+    set.fragments = fragments;
+    set.name = name.toStdString();
+    const auto r = schwarm::buildPack(paths, dir.toStdString(), set, [this](float p, const std::string& what) {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        make_.progress = p;
+        make_.status = String(what);
+    });
+    String status;
+    if (r.ok) {
+        status << "made " << name << ": " << r.fragments << " fragments, " << String(r.seconds, 1) << " s from "
+               << r.sources << (r.sources == 1 ? " file" : " files");
+        if (!r.error.empty()) status << "  (" << String(r.error).trim().replaceCharacters("\n", ";") << ")";
+    } else {
+        status << "failed: " << String(r.error).trim().replaceCharacters("\n", ";");
+    }
+    fprintf(stderr, "schwarm: %s\n", status.toRawUTF8());
+    if (r.ok) loadPackJob(dir);  // load it straight away (this thread, like the loader would)
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        make_ = MakeInfo{ false, 1.0f, status };
+    }
+    making_.store(false);
 }
 
 void PluginProcessor::loadPackAsync(const String& folder) {
@@ -310,7 +386,8 @@ void PluginProcessor::uiSnapshot(Snapshot& s) {
 
 // ---- audio ----
 
-void PluginProcessor::applyParams(float motionCv, float stretchCv, float borrowCv, float ax, float ay, bool holdGate) {
+void PluginProcessor::applyParams(float motionCv, float stretchCv, float borrowCv, float ax, float ay, bool holdGate,
+                                  bool muted) {
     auto& p = engine_.params;
     p.attrX = ax;
     p.attrY = ay;
@@ -336,6 +413,8 @@ void PluginProcessor::applyParams(float motionCv, float stretchCv, float borrowC
     p.phraseBars = int(val(params_.bars) + 0.5f);
     p.hold = val(params_.hold) > 0.5f || holdGate;
     p.pan = val(params_.pan) > 0.5f;
+    p.motionSync = val(params_.msync) > 0.5f;
+    p.mute = muted;
 }
 
 void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMessages) {
@@ -354,6 +433,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         lastSeed_ = seed;
     }
     if (nextRequest_.exchange(false)) engine_.nextPhrase();
+    if (stopRequest_.exchange(false)) engine_.stop();
 
     const int sz = std::min(buffer.getNumSamples(), kMaxBlock);
     events_.clear();
@@ -421,6 +501,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             if (edge(v, touchHigh_)) addEvent(s, BlockEvent::TOUCH, ax, ay, jlimit(0.3f, 1.0f, v));
         }
         if (isInputEnabled(I_NEXT) && edge(buffer.getSample(I_NEXT, s), nextHigh_)) addEvent(s, BlockEvent::NEXT);
+        if (isInputEnabled(I_STOP) && edge(buffer.getSample(I_STOP, s), stopHigh_)) addEvent(s, BlockEvent::STOP);
         if (follow) {
             const float l = buffer.getSample(I_FOLLOW_L, s);
             const float r = isInputEnabled(I_FOLLOW_R) ? buffer.getSample(I_FOLLOW_R, s) : l;
@@ -435,7 +516,8 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         fx = jlimit(0.0f, 1.0f, follower_.brightness() + cvX * 0.5f);
         fy = jlimit(0.0f, 1.0f, follower_.level() + cvY * 0.5f);
     }
-    applyParams(cv(I_MOTION), cv(I_STRETCH), cv(I_BORROW), fx, fy, holdGate);
+    if (!isInputEnabled(I_STOP)) stopHigh_ = false;
+    applyParams(cv(I_MOTION), cv(I_STRETCH), cv(I_BORROW), fx, fy, holdGate, stopHigh_);
 
     // render in segments between events (events_ is in time order)
     const uint64_t blockStart = engine_.now();
@@ -451,6 +533,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             case BlockEvent::TOUCH: engine_.touch(e.a, e.b, e.c); break;
             case BlockEvent::NEXT: engine_.nextPhrase(); break;
             case BlockEvent::FOLLOW: engine_.touch(e.a, e.b, jlimit(0.3f, 1.0f, e.b + 0.3f)); break;
+            case BlockEvent::STOP: engine_.stop(); break;
         }
     }
     if (pos < sz) engine_.process(outL_.data() + pos, outR_.data() + pos, sz - pos);

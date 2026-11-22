@@ -13,7 +13,7 @@
 // The outer editor maps the shift buttons to Load and Back.
 class PackBrowser : public ssp::BaseEditor {
 public:
-    PackBrowser(PluginProcessor& p, std::function<void()> onDone);
+    PackBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake);
 
     void editorShown() override;
     void drawView(Graphics& g) override;
@@ -33,13 +33,14 @@ private:
         String path;          // "" = no pack
         StringArray summary;  // lines of pack.txt, for the preview
         bool valid = false;
+        bool make = false;  // "+ new pack": opens the maker instead of loading
     };
 
     void scan();
     void move(int delta);
 
     PluginProcessor& processor_;
-    std::function<void()> onDone_;
+    std::function<void()> onDone_, onMake_;
     std::vector<Entry> entries_;
     int selected_ = 0;
     int offset_ = 0;

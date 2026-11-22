@@ -197,6 +197,13 @@ void Engine::reset() {
     stepInPhrase_ = 0;
 }
 
+void Engine::stop() {
+    for (auto& v : voices_)
+        if (v.on) startFade(v, 0.005f);
+    for (auto& e : queue_) e.used = false;
+    for (int i = 0; i < n_; ++i) p_[i].charge = 0.0f;
+}
+
 // ---------------------------------------------------------------- render
 
 void Engine::process(float* L, float* R, int n) {
@@ -513,6 +520,7 @@ void Engine::schedule(int i, float s, int hops, uint64_t at) {
 }
 
 void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse) {
+    if (params.mute) return;
     if (!forced) {
         if (tokens_ < 1.0f) return;  // hit-rate guard
         tokens_ -= 1.0f;
@@ -616,7 +624,14 @@ void Engine::controlTick() {
 }
 
 void Engine::stepMotion(float dt) {
-    motionTime_ += double(dt * clampf(params.rate, 0.15f, 3.0f));
+    // Motion sync: the clock's tempo scales the speed (120 bpm = as set), eased over ~0.5 s
+    float tempo = 1.0f;
+    if (params.motionSync && haveStep_ && stepPeriod_ > 0 && now_ - lastStep_ < 4 * stepPeriod_) {
+        const float bpm = 15.0f * sr_ / float(stepPeriod_);  // 16th-note steps
+        tempo = clampf(bpm / 120.0f, 0.25f, 4.0f);
+    }
+    tempoScale_ += (tempo - tempoScale_) * (1.0f - std::exp(-dt / 0.5f));
+    motionTime_ += double(dt * clampf(params.rate, 0.15f, 3.0f) * tempoScale_);
     const int want = std::clamp(params.pattern, 0, kPatterns - 1);
     if (want != patTo_) {
         patFrom_ = patTo_;
@@ -872,6 +887,7 @@ void Engine::snapshot(Snapshot& s) const {
     s.autoOn = params.autoOn;
     s.hold = params.hold;
     s.pattern = patTo_;
+    s.tempo = tempoScale_;
 }
 
 }  // namespace schwarm
