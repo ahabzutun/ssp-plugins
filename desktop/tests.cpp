@@ -47,7 +47,7 @@ Pack makePack(int n = 24) {
         }
         f.feat = { 0.5f, float(i % 5) / 4.0f, float(i % 3 == 0), float(i % 6) / 5.0f, 0.0f };
         f.homeX = 0.1f + 0.8f * float(i % 6) / 5.0f;
-        f.homeY = 0.1f + 0.8f * float(i / 6) / 4.0f;
+        f.homeY = 0.1f + 0.8f * float((i / 6) % 5) / 4.0f + 0.03f * float(i / 30);  // stays inside for big packs
         p.fragments.push_back(f);
     }
     return p;
@@ -386,6 +386,40 @@ void packMakerRoundTrip() {
     CHECK(fromHits >= 8);  // the 4 s file gets more fragments than the 3 s one, cut at the hits
 }
 
+// every pattern keeps particles in the field, and each one places them differently from all others
+void allPatternsBoundedAndDistinct() {
+    Pack p = makePack(kMaxFragments);
+    std::vector<std::vector<float>> where;
+    for (int pat = 0; pat < kPatterns; ++pat) {
+        Engine e;
+        e.prepare(kSr);
+        e.setPack(&p);
+        e.params.pattern = pat;
+        e.params.motion = 1.0f;
+        std::vector<float> xy;  // positions at four moments, so a pattern passing near another once still differs
+        for (int k = 0; k < 4; ++k) {
+            render(e, 3.0f, 0.0f);
+            Snapshot s;
+            e.snapshot(s);
+            CHECK(s.n == kMaxFragments);
+            for (int i = 0; i < s.n; ++i) {
+                CHECK(std::isfinite(s.x[i]) && std::isfinite(s.y[i]));
+                CHECK(s.x[i] >= 0.0f && s.x[i] <= 1.0f && s.y[i] >= 0.0f && s.y[i] <= 1.0f);
+                xy.push_back(s.x[i]);
+                xy.push_back(s.y[i]);
+            }
+        }
+        where.push_back(xy);
+    }
+    for (int a = 0; a < kPatterns; ++a)
+        for (int b = a + 1; b < kPatterns; ++b) {
+            float d = 0.0f;
+            for (size_t k = 0; k < where[a].size(); ++k) d += std::fabs(where[a][k] - where[b][k]);
+            if (d / float(where[a].size()) < 0.02f) std::printf("  patterns %s and %s look alike\n", patternName(a), patternName(b));
+            CHECK(d / float(where[a].size()) >= 0.02f);
+        }
+}
+
 int main() {
     struct {
         const char* name;
@@ -405,6 +439,7 @@ int main() {
         { "motion sync follows the clock", motionSyncFollowsClock },
         { "stop silences, mute holds", stopSilencesAndMuteHolds },
         { "pack maker round trip", packMakerRoundTrip },
+        { "all patterns bounded and distinct", allPatternsBoundedAndDistinct },
     };
     for (auto& t : tests) {
         const int before = failures;

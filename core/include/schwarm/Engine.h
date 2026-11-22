@@ -15,20 +15,25 @@
 namespace schwarm {
 
 constexpr int kMaxLinks = 6;
-constexpr int kVoices = 16;      // voices that may sound at once
-constexpr int kVoiceSlots = 20;  // + room for voices fading out
+constexpr int kVoices = 24;      // voices that may sound at once
+constexpr int kVoiceSlots = 30;  // + room for voices fading out
 constexpr int kGrains = 4;
 constexpr int kQueue = 256;
 constexpr int kMaxHops = 12;
 constexpr float kMinStimulus = 0.05f;
 constexpr int kChunk = 32;
-constexpr int kPatterns = 8;
+constexpr int kPatterns = 24;
 constexpr int kPhraseSteps = 16;
 constexpr int kHistory = 8;
 constexpr int kCandidates = 8;
 constexpr int kMaxHitsPerSecond = 24;
 
-enum Pattern { P_REST, P_ORBIT, P_CLUSTERS, P_TIDE, P_BREATHE, P_LATTICE, P_SWIRL, P_SCATTER };
+enum Pattern {
+    P_REST, P_ORBIT, P_CLUSTERS, P_TIDE, P_BREATHE, P_LATTICE, P_SWIRL, P_SCATTER,
+    // added in 0.3 (appended, so saved patches keep their pattern)
+    P_RING, P_SPIRAL, P_PENDULUM, P_LANES, P_SPLIT, P_PULSE, P_SNAKE, P_BLOB,
+    P_SHEAR, P_VORTEX, P_RAIN, P_PLANETS, P_WEAVE, P_MIRROR, P_TANGLE, P_COLUMNS
+};
 const char* patternName(int p);
 
 enum class State { Apart, Merging, Returning };

@@ -57,8 +57,15 @@ void rotate(float cx, float cy, float a, float& x, float& y) {
     y = cy + dx * s + dy * c;
 }
 
-// Where pattern `pat` wants particle i (home hx, hy) at motion time t. All bounded to the field.
-void patternPos(int pat, int i, float hx, float hy, float t, float& x, float& y) {
+// triangle wave 0..1..0 with period 2: moves back and forth instead of jumping when it wraps
+float tri(float v) {
+    v = v - 2.0f * std::floor(v * 0.5f);
+    return v < 1.0f ? v : 2.0f - v;
+}
+
+// Where pattern `pat` wants particle i of n (home hx, hy) at motion time t. All bounded to the field.
+void patternPos(int pat, int i, int n, float hx, float hy, float t, float& x, float& y) {
+    const float u = (float(i) + 0.5f) / float(std::max(1, n));  // 0..1 by fragment order (= time in the pack)
     x = hx;
     y = hy;
     switch (pat) {
@@ -103,6 +110,91 @@ void patternPos(int pat, int i, float hx, float hy, float t, float& x, float& y)
             y = 0.5f + dy / len * 0.45f;
             break;
         }
+        case P_RING: {  // all on one slowly turning circle, in pack order
+            const float a = kTwoPi * u + t * 0.15f;
+            x = 0.5f + 0.38f * std::cos(a);
+            y = 0.5f + 0.38f * std::sin(a);
+            break;
+        }
+        case P_SPIRAL: {  // sunflower spiral, early fragments in the middle
+            const float a = float(i) * 2.39996f + t * 0.2f, r = 0.44f * std::sqrt(u);
+            x = 0.5f + r * std::cos(a);
+            y = 0.5f + r * std::sin(a);
+            break;
+        }
+        case P_PENDULUM:  // a slow wave across the field, left to right
+            y = 0.5f + 0.36f * std::sin(0.6f * t - kTwoPi * hx);
+            break;
+        case P_LANES: {  // four lanes by height, each drifting at its own speed
+            const int lane = std::min(3, int(hy * 4.0f));
+            y = 0.2f + 0.2f * float(lane);
+            x = 0.05f + 0.9f * tri(hx * 2.0f + t * 0.05f * float(lane + 1) * (lane % 2 ? -1.0f : 1.0f));
+            break;
+        }
+        case P_SPLIT: {  // two groups swap sides
+            const float side = (i % 2 ? 1.0f : -1.0f) * std::cos(0.2f * t);
+            x = 0.5f + 0.3f * side + (hx - 0.5f) * 0.25f;
+            y = 0.5f + (hy - 0.5f) * 0.6f;
+            break;
+        }
+        case P_PULSE: {  // rings of the swarm breathe one after another, outwards
+            const float dx = hx - 0.5f, dy = hy - 0.5f, r = std::sqrt(dx * dx + dy * dy);
+            const float k = 1.0f + 0.35f * std::sin(1.2f * t - 8.0f * r);
+            x = 0.5f + dx * k;
+            y = 0.5f + dy * k;
+            break;
+        }
+        case P_SNAKE: {  // one line through the pack, winding along a figure eight
+            const float p = 0.3f * t - u * 2.2f;
+            x = 0.5f + 0.4f * std::sin(p);
+            y = 0.5f + 0.3f * std::sin(2.0f * p);
+            break;
+        }
+        case P_BLOB: {  // everything in one tight crowd that wanders
+            const float cx = 0.5f + 0.3f * std::sin(0.13f * t), cy = 0.5f + 0.25f * std::sin(0.21f * t + 1.0f);
+            x = cx + (hx - 0.5f) * 0.18f;
+            y = cy + (hy - 0.5f) * 0.18f;
+            break;
+        }
+        case P_SHEAR:  // top and bottom slide against each other
+            x = hx + 0.3f * std::sin(0.3f * t) * (hy - 0.5f) * 2.0f;
+            break;
+        case P_VORTEX: {  // the middle turns fastest
+            const float dx = hx - 0.5f, dy = hy - 0.5f, r = std::sqrt(dx * dx + dy * dy);
+            rotate(0.5f, 0.5f, t * 0.5f / (0.15f + 2.0f * r), x, y);
+            break;
+        }
+        case P_RAIN:  // falling and rising columns, brighter ones faster
+            y = 0.05f + 0.9f * tri(hy * 2.0f + t * 0.08f * (0.5f + hx));
+            break;
+        case P_PLANETS: {  // three orbits at three speeds
+            const int ring = i % 3;
+            const float a = kTwoPi * u * 3.0f + t * (0.35f - 0.1f * float(ring));
+            const float r = 0.14f + 0.13f * float(ring);
+            x = 0.5f + r * std::cos(a);
+            y = 0.5f + r * std::sin(a);
+            break;
+        }
+        case P_WEAVE: {  // the lattice, rippling
+            const float lx = (float(i % 12) + 0.5f) / 12.0f, ly = (float((i / 12) % 11) + 0.5f) / 11.0f;
+            x = lx + 0.04f * std::sin(t + ly * 6.0f);
+            y = ly + 0.04f * std::sin(0.8f * t + lx * 6.0f);
+            break;
+        }
+        case P_MIRROR:  // the field folds over its middle and back
+            x = 0.5f + (hx - 0.5f) * std::cos(0.3f * t);
+            break;
+        case P_TANGLE: {  // each on its own loop, from its sound
+            x = 0.5f + 0.4f * std::sin(t * (0.15f + 0.3f * hx) + float(i));
+            y = 0.5f + 0.4f * std::sin(t * (0.12f + 0.3f * hy) + 2.0f * float(i));
+            break;
+        }
+        case P_COLUMNS: {  // six columns by brightness, each squeezing and opening in turn
+            const float col = std::min(5.0f, std::floor(hx * 6.0f));
+            x = (col + 0.5f) / 6.0f;
+            y = 0.5f + (hy - 0.5f) * (0.25f + 0.75f * std::fabs(std::sin(0.3f * t + col)));
+            break;
+        }
         default: break;  // P_REST: home
     }
     x = clampf(x, 0.03f, 0.97f);
@@ -112,7 +204,10 @@ void patternPos(int pat, int i, float hx, float hy, float t, float& x, float& y)
 }  // namespace
 
 const char* patternName(int p) {
-    static const char* names[kPatterns] = { "rest", "orbit", "clusters", "tide", "breathe", "lattice", "swirl", "scatter" };
+    static const char* names[kPatterns] = { "rest",    "orbit",  "clusters", "tide",    "breathe", "lattice",
+                                            "swirl",   "scatter", "ring",    "spiral",  "pendulum", "lanes",
+                                            "split",   "pulse",  "snake",    "blob",    "shear",   "vortex",
+                                            "rain",    "planets", "weave",   "mirror",  "tangle",  "columns" };
     return p >= 0 && p < kPatterns ? names[p] : "?";
 }
 
@@ -650,8 +745,8 @@ void Engine::stepMotion(float dt) {
         Particle& P = p_[i];
         const auto& f = pack_->fragments[i];
         float fx, fy, tx, ty;
-        patternPos(patFrom_, i, f.homeX, f.homeY, t, fx, fy);
-        patternPos(patTo_, i, f.homeX, f.homeY, t, tx, ty);
+        patternPos(patFrom_, i, n_, f.homeX, f.homeY, t, fx, fy);
+        patternPos(patTo_, i, n_, f.homeX, f.homeY, t, tx, ty);
         float gx = f.homeX + ((fx + (tx - fx) * b) - f.homeX) * motion;
         float gy = f.homeY + ((fy + (ty - fy) * b) - f.homeY) * motion;
         gx += (0.5f - gx) * pull_;
@@ -809,7 +904,8 @@ void Engine::updateAuto(float dt) {
         borrow += v.share;
         for (const auto& g : v.grains) grains += g.on;
     }
-    const float work = float(voices) / kVoices * 0.6f + float(grains) / (kVoices * kGrains) * 0.4f +
+    // measured against the 0.2 voice count (16), so more voices do not change how fast energy drains
+    const float work = float(voices) / 16.0f * 0.6f + float(grains) / (16.0f * kGrains) * 0.4f +
                        (voices ? borrow / float(voices) : 0.0f) * 0.3f;
     // spent by work above a quiet baseline, recovered by everything below full load
     // merging is expensive in itself, so it always ends; returning rests

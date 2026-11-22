@@ -2,7 +2,7 @@
 """
 schwarm-pack: turn a few audio files into a Schwarm pack folder.
 
-    python3 tools/schwarm-pack.py <pack-folder> <file.wav> [<file.wav> ...] [--fragments 64] [--name NAME]
+    python3 tools/schwarm-pack.py <pack-folder> <file.wav> [<file.wav> ...] [--fragments 64] (up to 128) [--name NAME]
 
 Writes <pack-folder>/audio.wav (all fragments back to back, mono, 48 kHz, 32-bit float),
 fragments.txt (start length source loud bright noisy len pitch homeX homeY per line) and pack.txt.
@@ -157,7 +157,7 @@ def main():
     ap.add_argument("--fragments", type=int, default=64)
     ap.add_argument("--name")
     a = ap.parse_args()
-    total_frags = int(np.clip(a.fragments, 2, 64))
+    total_frags = int(np.clip(a.fragments, 2, 128))
 
     sources = []
     for path in a.files:

@@ -17,7 +17,7 @@
 
 namespace schwarm {
 
-constexpr int kMaxFragments = 64;
+constexpr int kMaxFragments = 128;
 constexpr int kFeatures = 5;  // loudness, brightness, noisiness, length, pitch
 constexpr float kMaxPackSeconds = 180.0f;
 
