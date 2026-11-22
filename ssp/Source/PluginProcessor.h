@@ -182,6 +182,7 @@ public:
     void saveTakeAsync();
     String takeStatus();
     int uiPause() const { return uiPause_.load(std::memory_order_relaxed); }  // kette::PauseKind
+    float uiMidiBpm() const { return uiMidiBpm_.load(std::memory_order_relaxed); }
 
     // Kits: folders of WAVs under kitsRoot(). Loading runs on a worker thread.
     static String kitsRoot();
@@ -311,6 +312,7 @@ private:
     std::atomic<uint32_t> hitCount_[kette::kBoxes] = {};
     std::atomic<int> activeClock_{ CLK_INTERNAL };
     std::atomic<int> uiPause_{ -1 };
+    std::atomic<float> uiMidiBpm_{ 0.0f };  // tempo of the incoming MIDI clock, 0 = no pulses
 
     // tells the grid macros which kit is loaded and loads one by name (StateLink.h); made last,
     // stopped first

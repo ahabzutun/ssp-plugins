@@ -103,6 +103,10 @@ void MainView::drawView(Graphics& g) {
     if (clock == PluginProcessor::CLK_INTERNAL)
         clockText << "  " << String(int(processor_.params_.bpm.convertFrom0to1(processor_.params_.bpm.getValue()) + 0.5f))
                   << " bpm";
+    else if (clock == PluginProcessor::CLK_MIDI) {
+        const float midiBpm = processor_.uiMidiBpm();
+        clockText << (midiBpm > 0.0f ? "  " + String(midiBpm, 1) + " bpm" : String("  - no pulses"));
+    }
     g.setColour(Colours::grey);
     g.setFont(Font(FontOptions(22, Font::plain)));
     const int pause = processor_.uiPause();

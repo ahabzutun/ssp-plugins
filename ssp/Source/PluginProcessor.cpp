@@ -74,6 +74,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     parsePreset(kDefaultGraph, engine_.graph, unused);
     uiGraph_ = engine_.graph;
     for (auto& n : noteOn_) n = -1;
+    midiTransportInput(true);  // MIDI start (e.g. I2M.START) restarts at bar 1; off by default in the base class
     info_.name = "test sounds";
     init();
     house_ = std::thread([this] {
@@ -758,6 +759,13 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     }
     // stopped = no pulse for a while (a quarter-note pulse at 60 BPM comes once a second)
     const bool midiClockRunning = samplesSinceMidiClock_ < int(sampleRate_ * (rate >= 2 ? 1.6f : 0.6f));
+    {
+        static const float pulsesPerQuarter[] = { 24.0f, 4.0f, 2.0f, 1.0f };
+        uiMidiBpm_.store(midiClockRunning && tickInterval_ > 0
+                             ? 60.0f * sampleRate_ / (float(tickInterval_) * pulsesPerQuarter[rate])
+                             : 0.0f,
+                         std::memory_order_relaxed);
+    }
     samplesSinceMidiClock_ = std::min(samplesSinceMidiClock_ + sz, 1 << 30);
 
     // pick the clock: a fixed choice, or auto = clock input if patched, else MIDI if running, else internal
