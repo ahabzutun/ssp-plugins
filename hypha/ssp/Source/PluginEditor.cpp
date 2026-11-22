@@ -1,0 +1,265 @@
+#include "PluginEditor.h"
+
+#include "ssp/controls/ParamButton.h"
+#include "ssp/controls/ParamControl.h"
+
+using pcontrol_type = ssp::LineParamControl;
+using bcontrol_type = ssp::ParamButton;
+
+namespace {
+
+const char* kPageNames[] = { "POINT", "MODE", "FIELD", "SOUND", "TONE", "AUTO", "CLOCK", "INPUT", "SPACE", "MORE" };
+constexpr int kPages = 10;
+const char* kClockNames[] = { "auto", "internal", "clock in", "midi" };
+const char* kStateNames[] = { "APART", "MERGING", "RETURNING" };
+
+// the cloud panel: under the SSP's title line, above the parameter row (y 379), left of the
+// SSP's menu column (x 1530)
+constexpr int kFx = 14, kFy = 40, kFw = 1500, kFh = 334;
+
+const Colour kParticle(0xff4fb3bf);
+const Colour kAccent(0xffff9a1f);
+const Colour kText(0xfffafbfb);
+const Colour kTextDim(0xffe6e9ea);
+const Colour kShade(0x40000000);
+
+float val(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
+
+Font mono(float size) {
+    return Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain));
+}
+
+// text with a faint shade under it, so it reads on the light panel
+void label(Graphics& g, const String& s, int x, int y, int w, int h, Justification j, Colour c) {
+    g.setColour(kShade);
+    g.drawText(s, x + 1, y + 1, w, h, j, false);
+    g.setColour(c);
+    g.drawText(s, x, y, w, h, j, false);
+}
+
+}  // namespace
+
+// ---- main view ----
+
+MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p), image_(Image::ARGB, kFw, kFh, true) {
+    auto& pr = processor_.params_;
+    auto c = [](RangedAudioParameter& param, float coarse, float fine) {
+        return std::make_shared<pcontrol_type>(param, coarse, fine, kParticle);
+    };
+    // order must match kPageNames; the first five follow MYCEL's controls
+    addParamPage(c(pr.attrX, 0.02f, 0.005f), c(pr.attrY, 0.02f, 0.005f), c(pr.attrZ, 0.02f, 0.005f),
+                 c(pr.radius, 0.02f, 0.005f));
+    addParamPage(c(*pr.mode, 1.0f, 1.0f), c(*pr.explore, 0.05f, 0.01f), c(pr.pattern, 1.0f, 1.0f),
+                 c(pr.swell, 0.05f, 0.01f));
+    addParamPage(c(pr.spread, 0.05f, 0.01f), c(pr.motion, 0.05f, 0.01f), c(pr.rate, 0.05f, 0.01f),
+                 c(*pr.memory, 0.05f, 0.01f));
+    addParamPage(c(pr.stretch, 0.05f, 0.01f), c(pr.borrow, 0.05f, 0.01f), c(*pr.chop, 50.0f, 5.0f),
+                 c(pr.rest, 0.05f, 0.01f));
+    addParamPage(c(pr.pitch, 1.0f, 1.0f), c(pr.level, 0.05f, 0.01f), c(pr.pan, 1.0f, 1.0f), c(pr.delay, 0.05f, 0.01f));
+    addParamPage(c(pr.autoOn, 1.0f, 1.0f), c(pr.bars, 1.0f, 1.0f), c(pr.hold, 1.0f, 1.0f), c(pr.seed, 1.0f, 1.0f));
+    addParamPage(c(pr.clockSrc, 1.0f, 1.0f), c(pr.clkRate, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f), c(pr.sync, 1.0f, 1.0f));
+    addParamPage(c(pr.msync, 1.0f, 1.0f), nullptr, nullptr, nullptr);
+    addParamPage(c(pr.follow, 1.0f, 1.0f), c(*pr.gate, 3.0f, 1.0f), c(pr.notes, 1.0f, 1.0f), c(pr.velocity, 0.05f, 0.01f));
+    addParamPage(c(pr.depth, 0.05f, 0.01f), c(pr.view, 5.0f, 1.0f), c(*pr.tilt, 2.0f, 1.0f), c(*pr.pull, 0.05f, 0.01f));
+    addParamPage(c(pr.reach, 1.0f, 1.0f), c(pr.likeness, 0.05f, 0.01f), c(pr.grain, 5.0f, 1.0f),
+                 c(pr.gspread, 0.05f, 0.01f));
+
+    auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
+        return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);
+    };
+    addButtonPage(b(*pr.touch[0], kParticle, true), b(pr.autoOn, kAccent, false), b(pr.hold, kAccent, false),
+                  b(pr.next, kAccent, true), b(pr.follow, kParticle, false), nullptr, nullptr, nullptr);
+}
+
+void MainView::drawView(Graphics& g) {
+    ssp::LineParamEditor::drawView(g);
+    processor_.uiSnapshot(snap_);
+    drawField(g);
+    drawStatus(g);
+}
+
+void MainView::drawField(Graphics& g) {
+    auto& pr = processor_.params_;
+    schwarm::CloudView view;
+    view.yaw = val(pr.view) * 0.01745329f;
+    view.tilt = val(*pr.tilt) * 0.01745329f;
+    view.depth = jlimit(0.0f, 1.0f, snap_.depth);
+    const double t0 = Time::getMillisecondCounterHiRes();
+    const bool gpu = t0 - lastGL_ < 300.0 && !gl_.failed() && !processor_.forceCpuDrawing();
+    if (t0 - lastBuild_ >= 45.0 || gpu != builtForGpu_) {
+        if (gpu) {
+            cloud_.setGeometry(&geo_);
+            cloud_.render(snap_, view, nullptr, kFw, kFh, kFw);
+        } else {
+            cloud_.setGeometry(nullptr);
+            Image::BitmapData bd(image_, Image::BitmapData::writeOnly);
+            cloud_.render(snap_, view, reinterpret_cast<uint32_t*>(bd.data), kFw, kFh, bd.lineStride / 4);
+        }
+        buildMs_ += (float(Time::getMillisecondCounterHiRes() - t0) - buildMs_) * 0.1f;
+        lastBuild_ = t0;
+        builtForGpu_ = gpu;
+        processor_.reportDrawing(gpu, buildMs_);
+    }
+    if (gpu) {
+        g.setColour(Colour(0xff111111));  // the SSP UI's background: no visible frame
+        g.fillRect(kFx, kFy, kFw, kFh);
+    } else {
+        g.drawImageAt(image_, kFx, kFy);
+    }
+
+    // the SSP only runs modules that are patched: say so instead of showing an empty field
+    const double now = Time::getMillisecondCounterHiRes();
+    const uint32_t blocks = processor_.audioBlocks();
+    if (blocks != lastBlocks_) {
+        lastBlocks_ = blocks;
+        lastBlocksChange_ = now;
+    }
+    const bool running = blocks > 0 && now - lastBlocksChange_ < 500.0;
+    if (!running || snap_.n == 0) {
+        g.setFont(mono(26));
+        label(g, running ? "NO PACK LOADED - PRESS PACKS" : "NOT RUNNING - PATCH MIX L / MIX R TO AN OUTPUT", kFx, kFy,
+              kFw, kFh, Justification::centred, kText);
+    }
+}
+
+void MainView::drawGL(int width, int height) {
+    lastGL_ = Time::getMillisecondCounterHiRes();
+    // the editor is 1600 x 480 and fills the screen; lines stay between the title and the
+    // parameter row, left of the menu column
+    static const int clip[4] = { 0, 38, 1528, 376 - 38 };
+    if (builtForGpu_) gl_.draw(geo_, float(kFx), float(kFy), 1600, 480, clip, width, height);
+}
+
+// MYCEL-style status in the panel's corners
+void MainView::drawStatus(Graphics& g) {
+    const auto& s = snap_;
+    const auto info = processor_.packInfo();
+    const int x0 = kFx + 22, x1 = kFx + kFw - 22, top = kFy + 12, bottom = kFy + kFh - 34;
+    auto& pr = processor_.params_;
+
+    // top left: state (and HOLD), pattern
+    g.setFont(mono(20));
+    String state = kStateNames[jlimit(0, 2, s.state)];
+    if (s.autoOn && s.hold) state = "HOLD " + state;
+    label(g, state, x0, top, 600, 24, Justification::centredLeft, kText);
+    g.setFont(mono(17));
+    String pat = String(schwarm::patternName(s.pattern)).toUpperCase();
+    if (s.blend < 0.999f) pat = String(schwarm::patternName(s.patternFrom)).toUpperCase() + " > " + pat;
+    label(g, pat, x0, top + 26, 600, 22, Justification::centredLeft, kTextDim);
+    label(g, "MODE " + String(schwarm::modeName(s.mode)).toUpperCase(), x0, top + 50, 600, 22,
+          Justification::centredLeft, kTextDim);
+
+    // top right: what the voices do right now
+    g.setFont(mono(22));
+    label(g, "STRETCH " + String(s.stretchNow, 1) + "x", x1 - 400, top, 400, 26, Justification::centredRight, kText);
+    label(g, "MIX " + String(int(100.0f * s.mixNow + 0.5f)) + "%", x1 - 400, top + 28, 400, 26,
+          Justification::centredRight, kText);
+
+    // bottom left: pack, particles, page
+    g.setFont(mono(16));
+    String pack = info.loading ? info.status : info.name;
+    String left = String(s.n) + " PARTICLES  -  " + pack.toUpperCase();
+    if (!info.loading && info.status.isNotEmpty()) left << "  (" << info.status.replaceCharacters("\n", " ") << ")";
+    label(g, left, x0, bottom, 760, 22, Justification::centredLeft, kTextDim);
+    const int page = jlimit(0, kPages - 1, int(paramPage_));
+    label(g, String(kPageNames[page]) + "  " + String(page + 1) + "/" + String(kPages), x0, bottom - 22, 400, 22,
+          Justification::centredLeft, kTextDim);
+
+    // bottom middle: the phrase in Auto
+    if (s.autoOn) {
+        const int dx = kFx + kFw / 2 - 150;
+        for (int i = 0; i < schwarm::kPhraseSteps; ++i) {
+            g.setColour(i == s.phraseStep ? kText : (i % 4 == 0 ? kTextDim : kTextDim.withAlpha(0.45f)));
+            g.fillEllipse(float(dx + i * 18), float(bottom + 6), 10.0f, 10.0f);
+        }
+        label(g, "PHRASE " + String(s.phraseIndex), dx + 300, bottom, 160, 22, Justification::centredLeft, kTextDim);
+    }
+
+    // bottom right: voices, clock
+    const auto clock = processor_.activeClock();
+    String right = String(s.activeVoices) + " VOICES  -  CLOCK " + String(kClockNames[clock]).toUpperCase();
+    if (clock == PluginProcessor::CLK_INTERNAL) right << " " << int(val(pr.bpm) + 0.5f) << " BPM";
+    if (clock == PluginProcessor::CLK_MIDI) {
+        const float midiBpm = processor_.uiMidiBpm();
+        right << (midiBpm > 0.0f ? " " + String(midiBpm, 1) + " BPM" : String(" - NO PULSES"));
+    }
+    if (val(pr.msync) > 0.5f) right << "  MOTION x" << String(s.tempo, 2);
+    right << "  -  " << (builtForGpu_ ? "GPU " : "CPU ") << String(buildMs_, 1) << " MS";
+    label(g, right, x1 - 700, bottom, 700, 22, Justification::centredRight, kTextDim);
+}
+
+// ---- editor ----
+
+PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
+    main_ = std::make_shared<MainView>(p);
+    packs_ = std::make_shared<PackBrowser>(p, [this] { setView(V_MAIN); }, [this] { setView(V_MAKE); });
+    make_ = std::make_shared<MakeView>(p, [this] { setView(V_MAIN); });
+    addView(main_);
+    addView(packs_);
+    addView(make_);
+
+    leftBtn_.label("STOP");
+    addAndMakeVisible(leftBtn_);
+    rightBtn_.setVisible(false);
+    addAndMakeVisible(rightShiftBtn_);
+    addAndMakeVisible(leftShiftBtn_);
+
+    setView(V_MAIN);
+    setSize(1600, 480);
+}
+
+void PluginEditor::setView(unsigned newView) {
+    base_type::setView(newView);
+    const bool main = newView == V_MAIN;
+    rightShiftBtn_.label(newView == V_PACKS ? "LOAD" : newView == V_MAKE ? "MAKE" : "PACKS");
+    leftShiftBtn_.label(main ? "" : "BACK");
+    leftShiftBtn_.setVisible(!main);
+    leftBtn_.setVisible(main);  // STOP lives on the main view
+    rightShiftBtn_.toFront(false);
+    leftShiftBtn_.toFront(false);
+    leftBtn_.toFront(false);
+    repaint();
+}
+
+// True on a release that should act: its press was seen here not long ago, and the other shift
+// button was not held at any point in between (both together open / close MIDI learn).
+bool PluginEditor::shiftAct(double& mine, double other, bool v) {
+    const double now = Time::getMillisecondCounterHiRes() / 1000.0;
+    const bool otherHeld = other > 0.0 && now - other < kShiftHoldS;
+    if (v) {
+        shiftCombo_ = otherHeld;
+        mine = now;
+        return false;
+    }
+    const bool act = mine > 0.0 && now - mine < kShiftHoldS && !shiftCombo_ && !otherHeld;
+    mine = 0.0;
+    if (!otherHeld) shiftCombo_ = false;
+    return act;
+}
+
+void PluginEditor::onRightShiftButton(bool v) {
+    ssp::BaseEditor::onRightShiftButton(v);  // button highlight only
+    if (!shiftAct(rsAt_, lsAt_, v)) return;  // act on a lone release
+    if (view_ == V_PACKS)
+        packs_->loadSelected();  // goes back to the main view, or on to the maker
+    else if (view_ == V_MAKE)
+        make_->make();  // goes back to the main view when done
+    else
+        setView(V_PACKS);
+}
+
+void PluginEditor::onLeftShiftButton(bool v) {
+    ssp::BaseEditor::onLeftShiftButton(v);
+    if (!shiftAct(lsAt_, rsAt_, v)) return;
+    if (view_ == V_PACKS) setView(V_MAIN);
+    else if (view_ == V_MAKE) setView(V_PACKS);
+}
+
+void PluginEditor::onLeftButton(bool v) {
+    ssp::BaseEditor::onLeftButton(v);  // button highlight only
+    if (!v && view_ == V_MAIN) processor_.stop();
+}
+
+void PluginEditor::drawGL(int width, int height) {
+    if (view_ == V_MAIN) main_->drawGL(width, height);
+}
