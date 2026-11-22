@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include "MakeView.h"
 #include "PackBrowser.h"
 #include "PluginProcessor.h"
@@ -15,8 +17,16 @@ class MainView : public ssp::LineParamEditor {
 public:
     explicit MainView(PluginProcessor& p);
     void drawView(Graphics& g) override;
+    void nextRing();  // RING+ button: select the next ring in use (no trigger)
+
+protected:
+    // pages 0..5 are RING 1..6; only the selected ring's page is ever shown (as page 1)
+    void chgParamPage(int delta, bool changeVis) override;
 
 private:
+    int logicalPage() const;
+    void showPage(unsigned physical);
+    void drawRings(Graphics& g, const std::function<void(float, float, float, float&, float&, float&)>& project);
     void drawField(Graphics& g);
     void drawStatus(Graphics& g);
 
@@ -41,7 +51,7 @@ protected:
     void onRightShiftButton(bool v) override;
     void onLeftShiftButton(bool v) override;
     void onLeftButton(bool v) override;    // STOP on the main view
-    void onRightButton(bool) override {}
+    void onRightButton(bool v) override;  // RING+ on the main view
 
 private:
     enum { V_MAIN, V_PACKS, V_MAKE };

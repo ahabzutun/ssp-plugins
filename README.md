@@ -29,36 +29,37 @@ Design spec: https://claude.ai/artifact/AxUzzjUgm6eCfDuq3m569w
 ```
  schwarm : particle-network sampler @ ahabzutun         (SSP title line)
  MELODIC  64 fragments                    apart  [====    ]  6 voices
- PLAY 1/8    pattern: orbit      o o o o ...  phrase 3   clock: internal 120 bpm
+ RING 3  1/10    pattern: orbit      o o o o ...  phrase 3   clock: internal 120 bpm
 +--------------------------------------------------------------------------+
-|        .   o       o --- O         (o)                .                   |
-|   (o)      o --- o          +            (o)       o                      |
-|        o        o     \   ( + )   <- the circle      o                    |
-|   (o)        o         O       (o)                (o)                     |
+|     2                o --- O              3                               |
+|   (  *  )      o --- o          1      ( *    )      o                    |
+|        o        o     \   ( + * )            o           6               |
+|     4        o         O       o       5               ( * )             |
 +--------------------------------------------------------------------------+
- [ Attract X ] [ Attract Y ] [ Radius ] [ Velocity ]      [1][2][3][4]
+ [ Ring 3 X ] [ Ring 3 Y ] [ Ring 3 Z ] [ Ring 3 angle ]   [1][2][3][4]
                                                           [5][6][H][N]
 ```
 
-**Particles** (filled dots): one per fragment. Bigger = currently swelling; bright = just played.
-**Lines**: links. They light up as a hit runs along them. Orange lines: one particle is borrowing
-sound from its neighbour (Borrow).
+**Particles** (filled dots): one per fragment. Bigger = currently swelling; bright = just played,
+with a soft halo while it rings. **Lines**: links. They light up as a hit runs along them. Orange
+lines: one particle is borrowing sound from its neighbour (Borrow).
 
-**The circle with the cross** is the **attractor**. Its centre is *Attract X / Attract Y* and its
-size is *Radius* (PLAY page, or the Attract X/Y inputs). It does four things:
-- **gravity**: particles inside the circle are pulled hard towards the cross, and the pull fades
-  out to twice the radius, so the swarm gathers there. A tiny Radius (0.02) means no gravity;
+**Rings** (the numbered ellipses): up to six places in the 3D cloud where you play. Each ring
+has a centre (X, Y, Z) and one **trigger point** on it (the dot). Triggering a ring plays the
+particle nearest its trigger point (in 3D; of the 4 nearest, the closest that is not resting,
+so triggering again walks through the neighbourhood). Move the point around the ring with
+*Angle* (or turn all points with *Orbit*) and the same trigger walks through different sounds.
+The ring you are editing is orange; a ring flashes when it is triggered.
+
+Every ring also does:
+- **gravity**: particles inside a ring are pulled towards its centre (*Pull*, SPACE page), fading
+  out to twice its size, so the swarm gathers at the rings you placed;
+
+and **ring 1** (with the cross) is also the **attractor**:
 - **centre of the round patterns**: orbit, breathe, scatter, ring, spiral, pulse, vortex and
-  planets turn around the cross, not the middle of the screen. Move the cross and they follow;
-- **where touches land**: the **Touch input** and the **Touch circle** trigger (MIDI) play a
-  particle inside the circle, picked by dice (closer to the cross = more likely, resting ones
-  skipped). With nothing inside, the one nearest the cross;
-- with **Follow** on, the incoming audio moves it (see Follow).
-
-**The six small faint circles** are where the **touch pads** strike: buttons 1–3 are the top row
-(left, middle, right), 4–6 the bottom row. The pads do not follow the attractor: each always
-strikes its own fixed spot. It plays the nearest of the 4 particles closest to that spot that is
-not resting, so pressing a pad again and again walks through that corner of the swarm.
+  planets turn around ring 1's centre. Move it and they follow;
+- the **merging** state (Auto) pulls the swarm to it, and **Follow** moves it with the audio;
+- **Touch circle** plays a particle anywhere inside it, by dice (closer to the cross = likelier).
 
 **Status rows**: pack and fragment count; the state of the swarm (*apart*, *merging*, *returning*,
 see Auto) with its energy bar; voices sounding; current page and pattern; in Auto, the 16 phrase
@@ -73,20 +74,30 @@ Push an encoder while turning for fine steps.
 
 | page    | encoder 1 | encoder 2   | encoder 3    | encoder 4   |
 |---------|-----------|-------------|--------------|-------------|
-| PLAY    | Attract X | Attract Y   | Radius       | Velocity    |
+| RING n  | Ring n X  | Ring n Y    | Ring n Z     | Ring n angle |
+| RINGS   | Rings     | Size        | Inset        | Orbit /bar  |
 | NETWORK | Reach     | Likeness    | Spread       | Rest        |
 | MOTION  | Pattern   | Motion      | Rate         | Swell       |
 | SOUND   | Stretch   | Grain ms    | Grain spread | Borrow      |
 | TONE    | Pitch     | Delay       | Level        | Pan         |
 | AUTO    | Auto      | Phrase bars | Hold         | Seed        |
 | CLOCK   | Clock     | Int BPM     | Sync         | Motion sync |
-| INPUT   | Follow    | Touch circle | Notes       |             |
-| DEPTH   | Depth     | Attract Z   | View         |             |
+| INPUT   | Follow    | Touch circle | Notes       | Velocity    |
+| SPACE   | Depth     | View        | Pull         |             |
 
-**PLAY**
-- *Attract X / Y*: where the attractor sits (0–1 across / down the field).
-- *Radius*: how far the attractor pulls (0.02 = hardly at all, 0.6 = most of the field).
-- *Velocity*: how hard pads and the Touch input play (also scales phrase steps).
+**RING n**: the ring you last triggered with a pad, or picked with **RING+** (right arrow).
+There are six rings but only one RING page: it always shows the selected ring.
+- *X / Y*: where the ring sits across / down the field; *Z*: its depth (0 = front, 1 = back).
+  Ring 1's X/Y/Z are the old Attract X/Y/Z (same parameters, same CV inputs, same mappings).
+- *Angle*: where the trigger point sits on the ring (0° = right, 90° = top, counter-clockwise).
+  Map it to a fader and the same note walks around the ring.
+
+**RINGS**: settings all rings share.
+- *Rings*: how many are in use (1–6). The others are hidden, do not pull and do not play.
+- *Size*: the rings' radius (0.02–0.6); also how far each ring pulls.
+- *Inset*: 0 = trigger points on the ring, 1 = at the centre.
+- *Orbit /bar*: turns every trigger point around its ring, in turns per bar (−2 to 2; negative =
+  clockwise), with the clock (120 bpm without one). Reset puts the points back to their angles.
 
 **NETWORK**: how hits travel.
 - *Reach*: links per particle (2–6). More links = more possible paths.
@@ -145,11 +156,13 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
   attractor follows the audio: brightness moves it across, loudness up and down.
 - *Touch circle*: a trigger that plays a particle inside the circle. Turn the encoder to fire it;
   mainly here so MIDI learn can find it (see MIDI).
-- *Notes*: what incoming MIDI notes do (note input on in the MIDI settings). *place*: C2–C6 play
-  across the field, left to right. *pitch*: every note plays inside the circle, transposed by the
-  note (C4 = as recorded, C5 = an octave up); the chain it starts keeps that transposition.
+- *Notes*: what incoming MIDI notes do (note input on in the MIDI settings). *rings*: C, C#, D,
+  D#, E, F trigger rings 1–6 (F# to B start over at ring 1; every octave is the same).
+  *pitch*: every note triggers the selected ring, transposed by the note (C4 = as recorded, C5 =
+  an octave up); the chain it starts keeps that transposition.
+- *Velocity*: how hard the pads play (notes and gates bring their own).
 
-**DEPTH**: the swarm is three-dimensional, and depth is heard.
+**SPACE**: the swarm is three-dimensional, and depth is heard.
 - *Depth*: how deep the swarm is. 0 = flat. Higher: particles spread front to back, links use the
   real 3D distance (so two particles on top of each other on screen can be far apart), and a
   particle further back sounds quieter and darker (at full Depth up to about half as loud, with
@@ -157,16 +170,16 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
   fragments live at the back. Patterns move in depth too: the round ones tilt like a turning
   plate, breathe breathes front to back, the waves roll through, lattice gets a second layer
   with more than 64 fragments.
-- *Attract Z*: the attractor's depth (0 = front, 1 = back). Gravity and the merging state pull the
-  swarm to that depth too, so moving it brings sounds forward or sends them back.
 - *View*: turn the picture around the vertical axis (−180° to 180°). Only the picture turns; the
-  sound and where pads and touches land stay the same. At View 0 (from the front) depth shows as
+  sound stays the same, and the rings turn with the picture. At View 0 (from the front) depth shows as
   size and shade: smaller and dimmer = further back.
 
 **Buttons**
-- 1–6: touch pads (fixed spots). 7: **Hold** (on/off). 8: **Next** phrase.
+- 1–6: trigger rings 1–6 (and select that ring for the RING page). 7: **Hold** (on/off).
+  8: **Next** phrase.
 - *Touch circle* has no button; it is on the INPUT page (encoder 2) for MIDI learn.
-- Left arrow: **STOP**. Right shift: **PACKS** / **LOAD** / **MAKE**. Left shift: **BACK**.
+- Left arrow: **STOP**. Right arrow: **RING+** (select the next ring without playing it).
+  Right shift: **PACKS** / **LOAD** / **MAKE**. Left shift: **BACK**.
 
 ---
 
@@ -174,9 +187,9 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
 
 **What starts a hit.** A *touch* plays one particle, always at full strength, even if it is
 resting:
-- **pads 1–6**: their fixed spot, the nearest of the 4 closest particles that is not resting;
-- **Touch input, Touch circle, notes in *pitch* mode**: a particle inside the circle, by dice;
-- **notes in *place* mode**: the spot the note points at (left = low, right = high);
+- **a ring** (pad 1–6, Touch / Ring 2–6 inputs, notes): at its trigger point, the nearest of the
+  4 closest particles that is not resting;
+- **Touch circle**: a particle inside ring 1, by dice;
 - **Follow**: every onset in the audio, at the spot the audio steers the attractor to;
 - **Auto**: each step of the phrase, at its spot (nearest particle that is not resting).
 
@@ -202,15 +215,17 @@ how often the same particle can sound, and the pattern which particles are neigh
 |---|---|
 | Clock | 16th-note clock (trigger) |
 | Reset | phrase back to step 1, travelling hits dropped |
-| Touch | gate: plays a particle inside the attractor's circle; the voltage sets velocity |
-| Attract X, Attract Y | CV added to the knobs (±5 V = ±half the field) |
+| Touch | gate: triggers ring 1; the voltage sets velocity |
+| Attract X, Attract Y | CV added to ring 1's X / Y (±5 V = ±half the field) |
 | Motion, Stretch, Borrow | CV added to the knobs |
 | Hold | gate: holds the phrase while high |
 | Next | trigger: next phrase |
 | Follow L, Follow R | audio for Follow |
 | Stop | trigger: silence now. While high, nothing new sounds |
 | Depth | CV added to Depth (+5 V = full) |
-| Attract Z | CV added to Attract Z (±5 V = ±half the depth) |
+| Attract Z | CV added to ring 1's Z (±5 V = ±half the depth) |
+| Ring 2 … Ring 6 | gates: trigger rings 2–6; the voltage sets velocity |
+| Angle | CV added to every ring's angle (+5 V = a full turn): sweep it and the triggers walk round |
 
 | output | |
 |---|---|
@@ -233,24 +248,21 @@ Schwarm takes MIDI in three ways. Set them on Schwarm's MIDI page (TheTechnobear
    USB devices come up in another order.
 2. **Channel**: give Schwarm its **own channel** (not "all"). On "all" every message meant for
    other modules reaches Schwarm too.
-3. **Note input on** if you want to play it from keys: notes C2–C6 play across the field from
-   left to right (height = Attract Y), velocity = loudness. Every note plays the nearest particle,
-   so playing a melody walks through the swarm.
+3. **Note input on** if you want to play it from keys or a sequencer: with *Notes* = *rings*,
+   C–F trigger rings 1–6, velocity = loudness.
 4. **Clock**: send MIDI clock and set Clock to *auto* or *midi* (24 clocks per quarter, Schwarm
    steps on 16ths). A MIDI Start resets the phrase when transport input is on in the MIDI settings.
-5. **MIDI learn** (CC → parameter) for continuous controls: Attract X / Y (move the circle around
-   with two knobs), Radius, Motion, Spread, Stretch, Borrow, Rate, Pitch. Map a button to **Hold**
-   or **Next** if you like.
-6. **A trigger that plays "here"**: MIDI learn on **Touch circle** (INPUT page, encoder 2: start
-   learn, turn that encoder, send the CC). Every message then plays a particle inside the circle,
-   so the circle (Attract X/Y on two faders) is where you play. Touch 1–6 always play their fixed
-   spots.
-7. **Playing in key**: note input on, *Notes* = *pitch*. Notes play inside the circle at the
-   note's pitch, and their chains follow in that key. With *Notes* = *place*, the note picks
-   where in the field to play instead.
+5. **MIDI learn** (CC → parameter) for continuous controls. The most playable: the **angles**
+   of the rings you trigger (the trigger walks round, so one note plays a moving melody of
+   sounds), *Orbit*, *Inset*, ring 1 X / Y, *Size*, *Pull*, Motion, Spread, Stretch. Map a button
+   to **Hold** or **Next** if you like.
+6. **One trigger, a moving position**: one note (or a pad mapping, or a gate) on a ring, and its
+   *Angle* on a fader or CV. The trigger always plays the ring's point; the fader moves it.
+7. **Playing in key**: *Notes* = *pitch*. Notes trigger the selected ring at the note's pitch,
+   and their chains follow in that key.
 
-**Avoid** mapping a stream of notes or a moving CC (a sequencer track, an LFO) to the touch pads:
-every message becomes a touch, so the same spot plays over and over. Use note input for that.
+**Avoid** mapping a moving CC (an LFO) to the pads: every message becomes a trigger. Map the
+LFO to an *Angle* instead, and trigger with notes.
 
 The SSP keeps MIDI mappings by parameter position. New parameters are only ever added at the end
 of the list, so mappings stay where they are across updates.
@@ -283,11 +295,11 @@ contrasting sources (a loop, a pad, a voice) gives the most interesting swarms.
 ## When something seems wrong
 
 - **"not running – patch Mix L / Mix R"**: the SSP does not run unpatched modules.
-- **It plays although nothing is touching it**: Auto is on, or something is coming in: the Touch
-  or Follow input, MIDI notes, MIDI mappings on the pads.
+- **It plays although nothing is touching it**: Auto is on, or something is coming in: the Touch,
+  Follow or Ring inputs, MIDI notes, MIDI mappings on the pads.
 - **The same sample over and over**: with a very short Rest every particle is awake again at once,
   so a pad keeps finding the same one; lengthen Rest a little. Or the circle holds only one or two
-  particles: make Radius bigger.
+  particles: make Size bigger (RINGS page).
 - **Hold seems to do nothing**: Hold keeps the phrase; the change only shows at the end of the
   phrase. Press Next.
 

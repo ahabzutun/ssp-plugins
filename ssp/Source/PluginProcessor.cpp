@@ -16,8 +16,11 @@ constexpr float kTrigHysteresis = 0.1f;  // falls below 0.1 to re-arm
 constexpr int kMidiTicksPerStep = 6;     // 24 PPQN, 16th-note steps
 constexpr int kMaxBlock = 8192;
 constexpr int kMaxEvents = 512;
-const float kPadX[PluginProcessor::kTouchPads] = { 0.17f, 0.5f, 0.83f, 0.17f, 0.5f, 0.83f };
-const float kPadY[PluginProcessor::kTouchPads] = { 0.3f, 0.3f, 0.3f, 0.7f, 0.7f, 0.7f };
+// where rings 2..6 start: the four corners and the front middle (ring 1 = the attractor)
+const float kRingX[schwarm::kRings] = { 0.5f, 0.17f, 0.83f, 0.17f, 0.83f, 0.5f };
+const float kRingY[schwarm::kRings] = { 0.5f, 0.3f, 0.3f, 0.7f, 0.7f, 0.5f };
+const float kRingZ[schwarm::kRings] = { 0.5f, 0.35f, 0.35f, 0.65f, 0.65f, 0.15f };
+String ringId(int k, const char* what) { return "ring" + String(k + 1) + what; }
 
 const char* kPackTag = "SCHWARM_PACK";
 const char* kPhraseTag = "SCHWARM_PHRASE";
@@ -104,6 +107,21 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       view(*apvt.getParameter(ID::view)),
       next(*apvt.getParameter(ID::next)) {
     for (int i = 0; i < kTouchPads; ++i) touch[i] = apvt.getParameter(String(ID::touch) + String(i + 1));
+    ringX[0] = &attrX;
+    ringY[0] = &attrY;
+    ringZ[0] = &attrZ;
+    for (int k = 0; k < schwarm::kRings; ++k) {
+        if (k > 0) {
+            ringX[size_t(k)] = apvt.getParameter(ringId(k, "x"));
+            ringY[size_t(k)] = apvt.getParameter(ringId(k, "y"));
+            ringZ[size_t(k)] = apvt.getParameter(ringId(k, "z"));
+        }
+        ringAngle[size_t(k)] = apvt.getParameter(ringId(k, "angle"));
+    }
+    rings = apvt.getParameter(ID::rings);
+    inset = apvt.getParameter(ID::inset);
+    orbit = apvt.getParameter(ID::orbit);
+    pull = apvt.getParameter(ID::pull);
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -113,9 +131,9 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     StringArray patterns;
     for (int i = 0; i < kPatterns; ++i) patterns.add(patternName(i));
 
-    params.add(std::make_unique<BaseFloatParameter>(ID::attrx, "Attract X", 0.0f, 1.0f, 0.5f));
-    params.add(std::make_unique<BaseFloatParameter>(ID::attry, "Attract Y", 0.0f, 1.0f, 0.5f));
-    params.add(std::make_unique<BaseFloatParameter>(ID::radius, "Radius", 0.02f, 0.6f, 0.2f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::attrx, "Ring 1 X", 0.0f, 1.0f, 0.5f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::attry, "Ring 1 Y", 0.0f, 1.0f, 0.5f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::radius, "Size", 0.02f, 0.6f, 0.2f));
     params.add(std::make_unique<BaseFloatParameter>(ID::velocity, "Velocity", 0.0f, 1.0f, 0.8f));
 
     params.add(std::make_unique<BaseIntParameter>(ID::reach, "Reach", 2, 6, 3));
@@ -151,7 +169,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
 
     // momentary soft buttons; the callbacks catch presses shorter than an audio block
     for (int i = 0; i < kTouchPads; ++i)
-        params.add(std::make_unique<BaseBoolParameter>(String(ID::touch) + String(i + 1), "Touch " + String(i + 1), false,
+        params.add(std::make_unique<BaseBoolParameter>(String(ID::touch) + String(i + 1), "Ring " + String(i + 1), false,
                                                        [this, i](const String&, bool on) {
                                                            if (on) touchPad(i);
                                                        }));
@@ -164,21 +182,37 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseBoolParameter>(ID::tcircle, "Touch circle", false, [this](const String&, bool on) {
         if (on) circleRequest_.store(true);
     }));
-    // MIDI notes (note input on in the MIDI settings): "place" = C2..C6 across the field,
-    // "pitch" = play inside the circle, transposed by the note (C4 = as recorded)
-    params.add(std::make_unique<BaseChoiceParameter>(ID::notes, "Notes", StringArray{ "place", "pitch" }, 0));
+    // MIDI notes (note input on in the MIDI settings): "rings" = C, C#, D, D#, E, F of any octave
+    // trigger rings 1..6 (F# again ring 1 ...); "pitch" = the selected ring, transposed by the
+    // note (C4 = as recorded)
+    params.add(std::make_unique<BaseChoiceParameter>(ID::notes, "Notes", StringArray{ "rings", "pitch" }, 0));
     // depth (0.4): how deep the swarm is (0 = flat), the attractor's depth, and the view angle
     // (the view only turns the picture, it does not change the sound)
     params.add(std::make_unique<BaseFloatParameter>(ID::depth, "Depth", 0.0f, 1.0f, 0.5f));
-    params.add(std::make_unique<BaseFloatParameter>(ID::attrz, "Attract Z", 0.0f, 1.0f, 0.5f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::attrz, "Ring 1 Z", 0.0f, 1.0f, 0.5f));
     params.add(std::make_unique<BaseFloatParameter>(ID::view, "View", -180.0f, 180.0f, 0.0f, 1.0f));
+    // rings (0.5): ring 1 is Attract X/Y/Z above; each ring's trigger point sits on its edge at
+    // Angle (degrees, 0 = right, counter-clockwise), Inset of the way to the centre, turned by Orbit
+    params.add(std::make_unique<BaseFloatParameter>(ringId(0, "angle"), "Ring 1 angle", 0.0f, 360.0f, 0.0f, 1.0f));
+    for (int k = 1; k < schwarm::kRings; ++k) {
+        const String n = "Ring " + String(k + 1);
+        params.add(std::make_unique<BaseFloatParameter>(ringId(k, "x"), n + " X", 0.0f, 1.0f, kRingX[k]));
+        params.add(std::make_unique<BaseFloatParameter>(ringId(k, "y"), n + " Y", 0.0f, 1.0f, kRingY[k]));
+        params.add(std::make_unique<BaseFloatParameter>(ringId(k, "z"), n + " Z", 0.0f, 1.0f, kRingZ[k]));
+        params.add(std::make_unique<BaseFloatParameter>(ringId(k, "angle"), n + " angle", 0.0f, 360.0f, 0.0f, 1.0f));
+    }
+    params.add(std::make_unique<BaseIntParameter>(ID::rings, "Rings", 1, schwarm::kRings, schwarm::kRings));
+    params.add(std::make_unique<BaseFloatParameter>(ID::inset, "Inset", 0.0f, 1.0f, 0.0f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::orbit, "Orbit /bar", -2.0f, 2.0f, 0.0f, 0.05f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::pull, "Pull", 0.0f, 1.0f, 0.4f));
     return params;
 }
 
 const String PluginProcessor::getInputBusName(int i) {
     static const char* names[I_MAX] = { "Clock",    "Reset",   "Touch",  "Attract X", "Attract Y", "Motion",
                                         "Stretch", "Borrow",  "Hold",   "Next",      "Follow L",  "Follow R", "Stop",
-                                        "Depth",    "Attract Z" };
+                                        "Depth",    "Attract Z", "Ring 2", "Ring 3", "Ring 4", "Ring 5",   "Ring 6",
+                                        "Angle" };
     return i >= 0 && i < I_MAX ? String(names[i]) : "ZZIn-" + String(i);
 }
 
@@ -198,7 +232,9 @@ void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPe
 // ---- from other threads ----
 
 void PluginProcessor::touchPad(int pad) {
-    if (pad >= 0 && pad < kTouchPads) padMask_.fetch_or(1u << pad, std::memory_order_release);
+    if (pad < 0 || pad >= kTouchPads) return;
+    padMask_.fetch_or(1u << pad, std::memory_order_release);
+    selectRing(pad);  // the RING page shows the ring last played on the pads
 }
 
 void PluginProcessor::midiNoteInput(unsigned note, unsigned velocity) {
@@ -409,8 +445,8 @@ void PluginProcessor::writeDebugState() {
         if (isOutputEnabled(i)) t << " " << getOutputBusName(i);
     t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")\n";
     t << "\nsince last dump:\n";
-    static const char* kinds[] = { "clock", "reset", "touch", "next", "follow", "stop", "circle" };
-    for (int k = 0; k < 7; ++k) t << "  " << kinds[k] << " events " << int(eventCount_[size_t(k)].exchange(0)) << "\n";
+    static const char* kinds[] = { "clock", "reset", "touch", "next", "follow", "stop", "circle", "ring" };
+    for (int k = 0; k < 8; ++k) t << "  " << kinds[k] << " events " << int(eventCount_[size_t(k)].exchange(0)) << "\n";
     t << "  touches from pads " << int(padEvents_.exchange(0)) << ", midi notes " << int(noteEvents_.exchange(0))
       << ", touch input " << int(touchInEvents_.exchange(0)) << "\n";
     t << "  hits direct " << int(directHits_.exchange(0)) << ", by chains " << int(chainHits_.exchange(0)) << "\n  hits per fragment:";
@@ -530,6 +566,19 @@ void PluginProcessor::applyParams(float motionCv, float stretchCv, float borrowC
     p.motionSync = val(params_.msync) > 0.5f;
     p.depth = jlimit(0.0f, 1.0f, val(params_.depth) + depthCv_);
     p.attrZ = jlimit(0.0f, 1.0f, val(params_.attrZ) + attrZCv_ * 0.5f);
+    for (int k = 0; k < schwarm::kRings; ++k) {
+        auto& r = p.ring[size_t(k)];
+        if (k > 0) {
+            r.x = val(*params_.ringX[size_t(k)]);
+            r.y = val(*params_.ringY[size_t(k)]);
+            r.z = val(*params_.ringZ[size_t(k)]);
+        }
+        r.angle = val(*params_.ringAngle[size_t(k)]) / 360.0f + angleCv_;
+    }
+    p.rings = ringsInUse();
+    p.inset = val(*params_.inset);
+    p.orbit = val(*params_.orbit);
+    p.pull = val(*params_.pull);
     p.mute = muted;
 }
 
@@ -585,19 +634,17 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         const uint32_t v = noteFifo_[noteRead_ % kNoteFifo].load(std::memory_order_relaxed);
         const int note = int(v >> 8);
         const float velocity = float(v & 0x7f) / 127.0f;
-        if (val(params_.notes) > 0.5f) {
-            addEvent(0, BlockEvent::CIRCLE, velocity, float(note - 60));  // pitch: C4 = as recorded
-        } else {
-            const float x = jlimit(0.0f, 1.0f, (float(note) - 36.0f) / 48.0f);  // place: C2..C6 across the field
-            addEvent(0, BlockEvent::TOUCH, x, ay, velocity);
-        }
+        if (val(params_.notes) > 0.5f)  // pitch: the selected ring, C4 = as recorded
+            addEvent(0, BlockEvent::RING, float(selectedRing()), velocity, float(note - 60));
+        else  // rings: C..F = rings 1..6, F#..B and every octave wrap round
+            addEvent(0, BlockEvent::RING, float(note % schwarm::kRings), velocity, 0.0f);
         noteEvents_.fetch_add(1, std::memory_order_relaxed);
     }
     if (circleRequest_.exchange(false)) addEvent(0, BlockEvent::CIRCLE, vel);
     const uint32_t pads = padMask_.exchange(0, std::memory_order_acquire);
     for (int i = 0; i < kTouchPads; ++i)
         if (pads & (1u << i)) {
-            addEvent(0, BlockEvent::TOUCH, kPadX[i], kPadY[i], vel);
+            addEvent(0, BlockEvent::RING, float(i), vel, 0.0f);
             padEvents_.fetch_add(1, std::memory_order_relaxed);
         }
 
@@ -626,9 +673,15 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         if (isInputEnabled(I_TOUCH)) {
             const float v = buffer.getSample(I_TOUCH, s);
             if (edge(v, touchHigh_)) {
-                addEvent(s, BlockEvent::CIRCLE, jlimit(0.3f, 1.0f, v));
+                addEvent(s, BlockEvent::RING, 0.0f, jlimit(0.3f, 1.0f, v), 0.0f);  // ring 1
                 touchInEvents_.fetch_add(1, std::memory_order_relaxed);
             }
+        }
+        for (int k = 1; k < schwarm::kRings; ++k) {
+            const int ch = I_RING2 + k - 1;
+            if (!isInputEnabled(ch)) continue;
+            const float v = buffer.getSample(ch, s);
+            if (edge(v, ringHigh_[size_t(k)])) addEvent(s, BlockEvent::RING, float(k), jlimit(0.3f, 1.0f, v), 0.0f);
         }
         if (isInputEnabled(I_NEXT) && edge(buffer.getSample(I_NEXT, s), nextHigh_)) addEvent(s, BlockEvent::NEXT);
         if (isInputEnabled(I_STOP) && edge(buffer.getSample(I_STOP, s), stopHigh_)) addEvent(s, BlockEvent::STOP);
@@ -649,6 +702,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     if (!isInputEnabled(I_STOP)) stopHigh_ = false;
     depthCv_ = cv(I_DEPTH);
     attrZCv_ = cv(I_ATTR_Z);
+    angleCv_ = cv(I_ANGLE);
     applyParams(cv(I_MOTION), cv(I_STRETCH), cv(I_BORROW), fx, fy, holdGate, stopHigh_);
 
     // render in segments between events (events_ is in time order)
@@ -668,6 +722,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             case BlockEvent::FOLLOW: engine_.touch(e.a, e.b, jlimit(0.3f, 1.0f, e.b + 0.3f)); break;
             case BlockEvent::STOP: engine_.stop(); break;
             case BlockEvent::CIRCLE: engine_.touchCircle(e.a, e.b); break;
+            case BlockEvent::RING: engine_.triggerRing(int(e.a), e.b, e.c); break;
         }
     }
     if (pos < sz) engine_.process(outL_.data() + pos, outR_.data() + pos, sz - pos);

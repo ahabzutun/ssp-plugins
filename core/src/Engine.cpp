@@ -332,6 +332,7 @@ void Engine::reset() {
     for (auto& e : queue_) e.used = false;
     for (int i = 0; i < n_; ++i) p_[i].charge = 0.0f;
     stepInPhrase_ = 0;
+    orbitPhase_ = 0;  // trigger points back to their angles
 }
 
 void Engine::stop() {
@@ -632,11 +633,13 @@ void Engine::touch(float x, float y, float velocity, float pitch) {
 
 // Of the 4 particles nearest (x, y), the closest that is not resting; if all rest, the nearest.
 // Repeated touches on one spot move through its neighbourhood instead of replaying one fragment.
-int Engine::pickNear(float x, float y) const {
+int Engine::pickNear(float x, float y, float z) const {
     int idx[4] = { -1, -1, -1, -1 };
     float dist[4] = { 1e9f, 1e9f, 1e9f, 1e9f };
+    const float dz = z < 0.0f ? 0.0f : clampf(params.depth, 0.0f, 1.0f);
     for (int i = 0; i < n_; ++i) {
-        const float dx = p_[i].x - x, dy = p_[i].y - y, d = dx * dx + dy * dy;
+        const float dx = p_[i].x - x, dy = p_[i].y - y, ez = (p_[i].z - z) * dz;
+        const float d = dx * dx + dy * dy + ez * ez;
         if (d >= dist[3]) continue;
         int k = 3;
         while (k > 0 && dist[k - 1] > d) {
@@ -678,6 +681,41 @@ void Engine::touchCircle(float velocity, float pitch) {
         }
     }
     touch(ax, ay, velocity, pitch);
+}
+
+void Engine::ringCentre(int k, float& x, float& y, float& z) const {
+    if (k <= 0) {
+        x = params.attrX;
+        y = params.attrY;
+        z = params.attrZ;
+    } else {
+        const auto& r = params.ring[std::min(k, kRings - 1)];
+        x = r.x;
+        y = r.y;
+        z = r.z;
+    }
+    x = clampf(x, 0.0f, 1.0f);
+    y = clampf(y, 0.0f, 1.0f);
+    z = clampf(z, 0.0f, 1.0f);
+}
+
+// On the ring's edge (in the front plane, at the ring's depth), `inset` of the way to the centre.
+// Screen y grows downwards, so angle 0.25 is the top of the ring.
+void Engine::ringPoint(int k, float& x, float& y, float& z) const {
+    ringCentre(k, x, y, z);
+    const float r = clampf(params.radius, 0.02f, 0.6f) * (1.0f - clampf(params.inset, 0.0f, 1.0f));
+    const double turns = double(params.ring[std::clamp(k, 0, kRings - 1)].angle) + orbitPhase_;
+    const float th = float(kTwoPi * (turns - std::floor(turns)));
+    x = clampf(x + r * std::cos(th), 0.0f, 1.0f);
+    y = clampf(y - r * std::sin(th), 0.0f, 1.0f);
+}
+
+void Engine::triggerRing(int k, float velocity, float pitch) {
+    if (k < 0 || k >= std::clamp(params.rings, 1, kRings) || n_ == 0) return;
+    float x, y, z;
+    ringPoint(k, x, y, z);
+    ringHeat_[k] = 1.0f;
+    touchFragment(pickNear(x, y, z), velocity, pitch);
 }
 
 void Engine::touchFragment(int i, float velocity, float pitch) {
@@ -822,6 +860,8 @@ void Engine::controlTick() {
     const float actDecay = std::exp(-dt / 0.25f), chargeLeak = std::exp(-dt / 0.4f);
     const float sizeCoef = 1.0f - std::exp(-dt / 0.08f), borrowDecay = std::exp(-dt / 0.15f);
     const float swell = clampf(params.swell, 0.0f, 1.0f) * sScale_;
+    const float heatDecay = std::exp(-dt / 0.3f);
+    for (auto& hv : ringHeat_) hv *= heatDecay;
     for (int i = 0; i < n_; ++i) {
         Particle& P = p_[i];
         P.act *= actDecay;
@@ -847,6 +887,11 @@ void Engine::stepMotion(float dt) {
     }
     tempoScale_ += (tempo - tempoScale_) * (1.0f - std::exp(-dt / 0.5f));
     motionTime_ += double(dt * clampf(params.rate, 0.15f, 3.0f) * tempoScale_);
+    {  // ring trigger points: turns per bar, a bar = 4 beats of the clock (120 bpm without one)
+        const float bpm = clockBpm() > 0.0f ? clockBpm() : 120.0f;
+        orbitPhase_ += double(clampf(params.orbit, -2.0f, 2.0f) * dt * bpm / 240.0f);
+        orbitPhase_ -= std::floor(orbitPhase_);
+    }
     const int want = std::clamp(params.pattern, 0, kPatterns - 1);
     if (want != patTo_) {
         patFrom_ = patTo_;
@@ -860,6 +905,10 @@ void Engine::stepMotion(float dt) {
     const float ax = clampf(params.attrX, 0.0f, 1.0f), ay = clampf(params.attrY, 0.0f, 1.0f);
     const float radius = clampf(params.radius, 0.02f, 0.6f);
     const float az = clampf(params.attrZ, 0.0f, 1.0f);
+    const int nRings = std::clamp(params.rings, 1, kRings);
+    const float pull = clampf(params.pull, 0.0f, 1.0f), dScale = clampf(params.depth, 0.0f, 1.0f);
+    float rx[kRings], ry[kRings], rz[kRings];
+    for (int k = 0; k < nRings; ++k) ringCentre(k, rx[k], ry[k], rz[k]);
     const float damp = std::pow(0.88f, dt * 120.0f), maxSpeed = 0.8f;
 
     for (int i = 0; i < n_; ++i) {
@@ -876,13 +925,15 @@ void Engine::stepMotion(float dt) {
         gx += (ax - gx) * pull_;  // merging: the swarm gathers at the attractor
         gy += (ay - gy) * pull_;
         gz += (az - gz) * pull_;
-        // gravity: full pull inside the circle, fading out to twice its radius
-        const float dx = P.x - ax, dy = P.y - ay, d = std::sqrt(dx * dx + dy * dy);
-        if (d < 2.0f * radius) {
-            const float k = 0.75f * smoothstep(2.0f - d / radius);
-            gx += (ax - gx) * k;
-            gy += (ay - gy) * k;
-            gz += (az - gz) * k;
+        // gravity of each ring: full pull inside it, fading out to twice its radius (in 3D)
+        for (int r = 0; r < nRings && pull > 0.0f; ++r) {
+            const float dx = P.x - rx[r], dy = P.y - ry[r], dz = (P.z - rz[r]) * dScale;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 >= 4.0f * radius * radius) continue;
+            const float k = pull * smoothstep(2.0f - std::sqrt(d2) / radius);
+            gx += (rx[r] - gx) * k;
+            gy += (ry[r] - gy) * k;
+            gz += (rz[r] - gz) * k;
         }
         P.vz = (P.vz + (gz - P.z) * 16.0f * dt) * damp;
         P.z = clampf(P.z + P.vz * dt, 0.0f, 1.0f);
@@ -1118,6 +1169,12 @@ void Engine::snapshot(Snapshot& s) const {
     s.tempo = tempoScale_;
     s.depth = params.depth;
     s.attrZ = params.attrZ;
+    s.rings = std::clamp(params.rings, 1, kRings);
+    for (int k = 0; k < kRings; ++k) {
+        ringCentre(k, s.ringX[k], s.ringY[k], s.ringZ[k]);
+        ringPoint(k, s.pointX[k], s.pointY[k], s.pointZ[k]);
+        s.ringHeat[k] = ringHeat_[k];
+    }
 }
 
 }  // namespace schwarm

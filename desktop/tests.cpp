@@ -517,6 +517,70 @@ void depthIsHeard() {
     CHECK(peaks[1] < peaks[0] * 0.6f);
 }
 
+// a ring plays near its trigger point: angle 0 is the right edge, 0.5 the left; inset 1 the centre;
+// rings beyond Rings stay silent; Orbit turns the point
+void ringsPlayAtTheirPoint() {
+    Pack p = makePack(48);
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    e.params.pattern = P_REST;
+    e.params.spread = 0.0f;
+    e.params.pull = 0.0f;
+    e.params.depth = 0.0f;
+    e.params.radius = 0.3f;
+    e.params.rings = 2;
+    e.params.ring[1] = { 0.2f, 0.7f, 0.5f, 0.25f };  // top of a ring at (0.2, 0.7)
+    auto hitAt = [&](int k, float& x, float& y) {
+        e.clearHits();
+        e.triggerRing(k, 0.9f);
+        if (e.hitCount() == 0) return false;
+        x = e.hit(e.hitCount() - 1).x;
+        y = e.hit(e.hitCount() - 1).y;
+        return true;
+    };
+    float x, y;
+    e.params.ring[0].angle = 0.0f;
+    CHECK(hitAt(0, x, y) && x > 0.7f);
+    e.params.ring[0].angle = 0.5f;
+    CHECK(hitAt(0, x, y) && x < 0.3f);
+    e.params.inset = 1.0f;
+    CHECK(hitAt(0, x, y) && std::fabs(x - 0.5f) < 0.15f);
+    e.params.inset = 0.0f;
+    CHECK(hitAt(1, x, y) && std::hypot(x - 0.2f, y - 0.4f) < 0.15f);
+    CHECK(!hitAt(2, x, y));  // only 2 rings in use
+    // orbit: one turn per bar = a quarter turn in one beat (0.5 s at 120 bpm)
+    e.params.ring[0].angle = 0.0f;
+    e.params.orbit = 1.0f;
+    std::vector<float> L(64), R(64);
+    for (int s = 0; s < int(0.5f * kSr); s += 64) e.process(L.data(), R.data(), 64);
+    float px, py, pz;
+    e.ringPoint(0, px, py, pz);
+    CHECK(std::fabs(px - 0.5f) < 0.03f && py < 0.25f);  // at the top
+}
+
+// each ring in use gathers particles; a ring past Rings does not
+void ringsPull() {
+    Pack p = makePack(48);
+    auto near = [&](int rings) {
+        Engine e;
+        e.prepare(kSr);
+        e.setPack(&p);
+        e.params.pattern = P_REST;
+        e.params.radius = 0.15f;
+        e.params.attrX = 0.25f;
+        e.params.rings = rings;
+        e.params.ring[1] = { 0.75f, 0.5f, 0.5f, 0.0f };
+        render(e, 3.0f, 0.0f);
+        Snapshot s;
+        e.snapshot(s);
+        int c = 0;
+        for (int i = 0; i < s.n; ++i) c += std::hypot(s.x[i] - 0.75f, s.y[i] - 0.5f) < 0.15f;
+        return c;
+    };
+    CHECK(near(2) > near(1) + 3);
+}
+
 int main() {
     struct {
         const char* name;
@@ -540,6 +604,8 @@ int main() {
         { "the attractor gathers, breathe centres on it", attractorGathers },
         { "touches move through the neighbourhood", touchesVary },
         { "depth is heard", depthIsHeard },
+        { "rings play at their point", ringsPlayAtTheirPoint },
+        { "rings pull", ringsPull },
     };
     for (auto& t : tests) {
         const int before = failures;
