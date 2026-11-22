@@ -65,6 +65,8 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
         b.addEvent(m, 0);
         sendMidiMessagesNow(b);
     };
+    hooks.processor = this;
+    hooks.skip = { "touch", "next", "tcircle" };  // triggers: not part of a snapshot
     stateLink_ = std::make_unique<StateLink>("hypha", std::move(hooks));
 }
 
