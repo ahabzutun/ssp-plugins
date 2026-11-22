@@ -40,7 +40,8 @@ Main screen:
 - up/down: parameter pages (density/chaos/lock/seed, clock/BPM/level, MIDI notes 1-4, 5-8)
 - soft buttons 1-8: hit boxes 1-8 (lands on the next step)
 - right shift: KITS (kit chooser: encoder or up/down to pick, push or LOAD to load, BACK to leave;
-  its second line, *+ new kit from samples*, opens the kit maker)
+  its second line, *+ new kit from samples*, opens the kit maker; soft button 8 DELETEs the
+  selected kit folder: push it twice, the first push only asks)
 - left shift: WIRES (the wire editor)
 
 Clock: auto (clock input if patched, else MIDI clock if running, else internal), or forced internal / clock in / MIDI.
