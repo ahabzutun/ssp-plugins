@@ -10,11 +10,13 @@
 // would go to which box, and loads the chosen one. The second line opens the kit maker.
 //   any encoder / up-down buttons : move through the list
 //   encoder push                  : load
+//   soft button 1                 : patterns
 //   soft button 8                 : delete the selected kit (push twice: the first push only asks)
 // The outer editor maps the shift buttons to Load and Back.
 class KitBrowser : public ssp::BaseEditor {
 public:
-    KitBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake);
+    KitBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake,
+               std::function<void()> onPatterns);
 
     void editorShown() override;
     void drawView(Graphics& g) override;
@@ -43,7 +45,7 @@ private:
     void deleteSelected();
 
     PluginProcessor& processor_;
-    std::function<void()> onDone_, onMake_;
+    std::function<void()> onDone_, onMake_, onPatterns_;
     std::vector<Entry> entries_;
     int selected_ = 0;
     int offset_ = 0;

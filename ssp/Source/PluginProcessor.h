@@ -8,6 +8,7 @@
 
 #include "kette/Engine.h"
 #include "kette/Kit.h"
+#include "kette/Performer.h"
 #include "StateLink.h"
 #include "ssp/BaseProcessor.h"
 
@@ -22,8 +23,35 @@ PARAMETER_ID(seed)
 PARAMETER_ID(clocksrc)
 PARAMETER_ID(bpm)
 PARAMETER_ID(level)
-PARAMETER_ID(note)  // note1..note8
-PARAMETER_ID(hit)   // hit1..hit8
+PARAMETER_ID(swing)
+PARAMETER_ID(damage)
+PARAMETER_ID(flood)
+PARAMETER_ID(restart)
+PARAMETER_ID(startbox)
+PARAMETER_ID(pauses)
+PARAMETER_ID(pgap)
+PARAMETER_ID(pmax)
+PARAMETER_ID(ret)
+PARAMETER_ID(pcut)
+PARAMETER_ID(phold)
+PARAMETER_ID(pthrow)
+PARAMETER_ID(pstop)
+PARAMETER_ID(prush)
+PARAMETER_ID(phalf)
+PARAMETER_ID(pausenow)
+PARAMETER_ID(notesout)
+PARAMETER_ID(takelen)
+PARAMETER_ID(savetake)
+// per box, 1..8 appended
+PARAMETER_ID(note)
+PARAMETER_ID(hit)
+PARAMETER_ID(tune)
+PARAMETER_ID(decay)
+PARAMETER_ID(blevel)
+PARAMETER_ID(roll)
+PARAMETER_ID(rtype)
+PARAMETER_ID(mode)
+PARAMETER_ID(start)
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -50,6 +78,7 @@ public:
         I_FIRE_8 = I_FIRE_1 + 7,
         I_DENSITY,
         I_CHAOS,
+        I_PAUSE,
         I_MAX
     };
     enum {
@@ -57,6 +86,8 @@ public:
         O_MIX_R,
         O_TRIG_1,
         O_TRIG_8 = O_TRIG_1 + 7,
+        O_BOX_1,
+        O_BOX_8 = O_BOX_1 + 7,
         O_MAX
     };
 
@@ -72,9 +103,33 @@ public:
         Parameter& clockSrc;
         Parameter& bpm;
         Parameter& level;
+        Parameter& swing;
+        Parameter& damage;
+        Parameter& flood;
+        Parameter& restart;
+        Parameter& startBox;
+        Parameter& pauses;
+        Parameter& pauseGap;
+        Parameter& pauseMax;
+        Parameter& ret;
+        std::array<Parameter*, kette::PAUSE_KINDS> pauseMix{};  // cut hold throw stop rush half
+        Parameter& pauseNow;
+        Parameter& notesOut;
+        Parameter& takeLen;
+        Parameter& saveTake;
         std::array<Parameter*, kette::kBoxes> note{};
         std::array<Parameter*, kette::kBoxes> hit{};
+        std::array<Parameter*, kette::kBoxes> tune{};
+        std::array<Parameter*, kette::kBoxes> decay{};
+        std::array<Parameter*, kette::kBoxes> level_{};
+        std::array<Parameter*, kette::kBoxes> roll{};
+        std::array<Parameter*, kette::kBoxes> rollType{};
+        std::array<Parameter*, kette::kBoxes> mode{};
+        std::array<Parameter*, kette::kBoxes> start{};
     } params_;
+
+    static float value(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
+    static void setValue(RangedAudioParameter& p, float v) { p.setValueNotifyingHost(p.convertTo0to1(v)); }
 
     static BusesProperties getBusesProperties() {
         BusesProperties props;
@@ -96,6 +151,23 @@ public:
 
     // Fire a box by hand (soft buttons). Lands on the next step, like every other fire.
     void hitBox(int box);
+
+    // Everything a pattern holds besides the wiring, read from / written to the parameters.
+    kette::Globals globalsFromParams() const;
+    void applyGlobals(const kette::Globals& gl);  // message thread
+
+    // Patterns: .kette text files (wiring + all the settings above) under patternsRoot().
+    static String patternsRoot();
+    String loadPattern(const String& path);  // "" = fine, else what went wrong
+    String savePattern();                    // the new file's name, "" = failed
+    String patternName() const;
+
+    // "Forgot to record?": the mix of the last 5 minutes is kept; this writes the last
+    // takelen of it to takesRoot() as a WAV (on a worker thread).
+    static String takesRoot();
+    void saveTakeAsync();
+    String takeStatus();
+    int uiPause() const { return uiPause_.load(std::memory_order_relaxed); }  // kette::PauseKind
 
     // Kits: folders of WAVs under kitsRoot(). Loading runs on a worker thread.
     static String kitsRoot();
@@ -138,6 +210,7 @@ private:
     static float normValue(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
 
     void doStep(float densityCv, float chaosCv);
+    void saveTakeJob(int seconds);
     void applyPendingGraph();
     void applyPendingKit();
     void loadKitJob(String folder);
@@ -153,9 +226,26 @@ private:
     static String midiInIdFor(const String& name);
     String midiInName_;
 
-    kette::Engine engine_;
-    kette::KitPlayer player_;
+    kette::Performer perf_;
+    kette::Engine& engine_ = perf_.engine;
+    kette::KitPlayer& player_ = perf_.player;
     float sampleRate_ = 48000.0f;
+    bool pauseHigh_ = false;
+    std::atomic<bool> pauseAsked_{ false };
+    std::atomic<uint8_t> returnBoxes_{ 0b101 };  // which boxes hit when the beat comes back
+
+    // MIDI notes out: note offs pending per box (samples left), notes sent
+    int noteOffIn_[kette::kBoxes] = {};
+    int noteOn_[kette::kBoxes] = {};  // the note that is on, -1 = none
+    int noteChannel_[kette::kBoxes] = {};
+
+    // the last 5 minutes of the mix, 16-bit; takeWritten_ counts every sample ever written
+    std::vector<int16_t> take_;
+    std::atomic<uint64_t> takeWritten_{ 0 };
+    std::thread taker_;
+    std::atomic<bool> taking_{ false };
+    String takeStatus_;  // guarded by infoMutex_
+    String patternName_;  // guarded by infoMutex_
 
     // edge detection on the trigger-type inputs
     bool clockHigh_ = false;
@@ -201,6 +291,7 @@ private:
     std::atomic<uint32_t> uiBar_{ 0 };
     std::atomic<uint32_t> hitCount_[kette::kBoxes] = {};
     std::atomic<int> activeClock_{ CLK_INTERNAL };
+    std::atomic<int> uiPause_{ -1 };
 
     // tells the grid macros which kit is loaded and loads one by name (StateLink.h); made last,
     // stopped first

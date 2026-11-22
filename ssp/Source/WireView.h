@@ -12,6 +12,8 @@
 class WireView : public ssp::BaseEditor {
 public:
     explicit WireView(PluginProcessor& p);
+    int fromBox() const { return src_; }
+    void setFromBox(int b) { src_ = std::clamp(b, 0, kette::kBoxes - 1); }
 
     void drawView(Graphics& g) override;
 

@@ -18,6 +18,21 @@ constexpr int kMidiTicksPerStep = 6;     // 24 PPQN clock, 16th-note steps
 // kick, side stick, snare, clap, electric snare (perc), low tom, closed hat, open hat
 constexpr int kDefaultNotes[8] = { 36, 37, 38, 39, 40, 41, 42, 46 };
 const int kLockChoices[] = { 0, 1, 2, 4, 8 };
+const int kRestartChoices[] = { 0, 1, 2, 3, 4, 8, -1 };   // -1 = rnd
+const int kPauseMaxChoices[] = { 2, 3, 4, 6, 8, 12, 16 };
+const int kTakeSeconds[] = { 30, 60, 120, 300 };
+constexpr int kTakeMaxSeconds = 300;
+const float kPauseMixDefault[kette::PAUSE_KINDS] = { 1.0f, 1.0f, 0.6f, 0.4f, 0.3f, 0.3f };
+const char* kPauseMixNames[kette::PAUSE_KINDS] = { "Cut", "Hold", "Throw", "Tape stop", "Rush", "Half time" };
+const char* kPauseMixIds[kette::PAUSE_KINDS] = { "pcut", "phold", "pthrow", "pstop", "prush", "phalf" };
+const char* kReturnTag = "SURGE_RETURN_BOXES";
+
+int nearestIndex(const int* choices, int n, int v) {
+    int best = 0;
+    for (int i = 1; i < n; ++i)
+        if (std::abs(choices[i] - v) < std::abs(choices[best] - v)) best = i;
+    return best;
+}
 
 // The example graph from the design spec, until there is an editor for graphs.
 const char* kDefaultGraph = R"(
@@ -58,6 +73,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     Globals unused;
     parsePreset(kDefaultGraph, engine_.graph, unused);
     uiGraph_ = engine_.graph;
+    for (auto& n : noteOn_) n = -1;
     info_.name = "test sounds";
     init();
     house_ = std::thread([this] {
@@ -81,7 +97,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
         sendMidiMessagesNow(b);
     };
     hooks.processor = this;
-    hooks.skip = { "hit" };  // the box buttons are momentary: not part of a snapshot
+    hooks.skip = { "hit", "pausenow", "savetake" };  // momentary buttons: not part of a snapshot
     stateLink_ = std::make_unique<StateLink>("surge", std::move(hooks));
 }
 
@@ -113,6 +129,7 @@ PluginProcessor::~PluginProcessor() {
     if (house_.joinable()) house_.join();
     if (maker_.joinable()) maker_.join();
     if (loader_.joinable()) loader_.join();
+    if (taker_.joinable()) taker_.join();
     // audio has stopped by now: free whatever is still in the hand-over chain
     delete pendingKit_.exchange(nullptr);
     for (auto& slot : retired_) delete slot.exchange(nullptr);
@@ -126,10 +143,31 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       seed(*apvt.getParameter(ID::seed)),
       clockSrc(*apvt.getParameter(ID::clocksrc)),
       bpm(*apvt.getParameter(ID::bpm)),
-      level(*apvt.getParameter(ID::level)) {
+      level(*apvt.getParameter(ID::level)),
+      swing(*apvt.getParameter(ID::swing)),
+      damage(*apvt.getParameter(ID::damage)),
+      flood(*apvt.getParameter(ID::flood)),
+      restart(*apvt.getParameter(ID::restart)),
+      startBox(*apvt.getParameter(ID::startbox)),
+      pauses(*apvt.getParameter(ID::pauses)),
+      pauseGap(*apvt.getParameter(ID::pgap)),
+      pauseMax(*apvt.getParameter(ID::pmax)),
+      ret(*apvt.getParameter(ID::ret)),
+      pauseNow(*apvt.getParameter(ID::pausenow)),
+      notesOut(*apvt.getParameter(ID::notesout)),
+      takeLen(*apvt.getParameter(ID::takelen)),
+      saveTake(*apvt.getParameter(ID::savetake)) {
+    for (int k = 0; k < kette::PAUSE_KINDS; ++k) pauseMix[size_t(k)] = apvt.getParameter(kPauseMixIds[k]);
     for (int b = 0; b < kBoxes; ++b) {
         note[b] = apvt.getParameter(boxParamId(ID::note, b));
         hit[b] = apvt.getParameter(boxParamId(ID::hit, b));
+        tune[b] = apvt.getParameter(boxParamId(ID::tune, b));
+        decay[b] = apvt.getParameter(boxParamId(ID::decay, b));
+        level_[b] = apvt.getParameter(boxParamId(ID::blevel, b));
+        roll[b] = apvt.getParameter(boxParamId(ID::roll, b));
+        rollType[b] = apvt.getParameter(boxParamId(ID::rtype, b));
+        mode[b] = apvt.getParameter(boxParamId(ID::mode, b));
+        start[b] = apvt.getParameter(boxParamId(ID::start, b));
     }
 }
 
@@ -145,9 +183,46 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
                                                           StringArray{ "auto", "internal", "clock in", "midi" }, 0));
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::bpm, "Int BPM", 60.0f, 240.0f, 170.0f, 1.0f));
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::level, "Level", 0.0f, 2.0f, 1.0f));
-    for (int b = 0; b < kBoxes; ++b)
-        params.add(std::make_unique<ssp::BaseIntParameter>(boxParamId(ID::note, b), "Note " + String(b + 1), 0, 127,
-                                                           kDefaultNotes[b]));
+    params.add(std::make_unique<ssp::BaseFloatParameter>(ID::swing, "Swing", 0.0f, 0.5f, 0.0f));
+    params.add(std::make_unique<ssp::BaseFloatParameter>(ID::damage, "Damage", 0.0f, 1.0f, 0.0f));
+    params.add(std::make_unique<ssp::BaseIntParameter>(ID::flood, "Flood", 0, 32, 0));
+    params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::restart, "Restart",
+                                                          StringArray{ "off", "1", "2", "3", "4", "8", "rnd" }, 0));
+    params.add(std::make_unique<ssp::BaseIntParameter>(ID::startbox, "Start box", 1, 8, 1));
+    params.add(std::make_unique<ssp::BaseFloatParameter>(ID::pauses, "Pauses", 0.0f, 1.0f, 0.0f));
+    params.add(std::make_unique<ssp::BaseIntParameter>(ID::pgap, "Pause gap", 1, 32, 8));
+    params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::pmax, "Pause max",
+                                                          StringArray{ "2", "3", "4", "6", "8", "12", "16" }, 4));
+    params.add(std::make_unique<ssp::BaseFloatParameter>(ID::ret, "Return hit", 0.0f, 1.0f, 0.0f));
+    for (int k = 0; k < kette::PAUSE_KINDS; ++k)
+        params.add(std::make_unique<ssp::BaseFloatParameter>(kPauseMixIds[k], kPauseMixNames[k], 0.0f, 1.0f,
+                                                             kPauseMixDefault[k]));
+    params.add(std::make_unique<ssp::BaseBoolParameter>(ID::pausenow, "Pause now", false, [this](const String&, bool on) {
+        if (on) pauseAsked_.store(true);
+    }));
+    StringArray channels{ "off" };
+    for (int c = 1; c <= 16; ++c) channels.add("ch " + String(c));
+    params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::notesout, "Notes out", channels, 0));
+    params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::takelen, "Take",
+                                                          StringArray{ "30 s", "1 min", "2 min", "5 min" }, 2));
+    params.add(std::make_unique<ssp::BaseBoolParameter>(ID::savetake, "Save take", false, [this](const String&, bool on) {
+        if (on) saveTakeAsync();
+    }));
+    StringArray starts, rolls;
+    for (int i = 0; i < kette::START_COUNT; ++i) starts.add(kette::startName(i));
+    for (int i = kette::ROLL_ROLL; i < kette::ROLL_COUNT; ++i) rolls.add(kette::rollName(i));
+    for (int b = 0; b < kBoxes; ++b) {
+        const String n(b + 1);
+        params.add(std::make_unique<ssp::BaseIntParameter>(boxParamId(ID::note, b), "Note " + n, 0, 127, kDefaultNotes[b]));
+        params.add(std::make_unique<ssp::BaseIntParameter>(boxParamId(ID::tune, b), "Tune " + n, -24, 24, 0));
+        params.add(std::make_unique<ssp::BaseFloatParameter>(boxParamId(ID::decay, b), "Decay " + n, 0.05f, 1.0f, 1.0f));
+        params.add(std::make_unique<ssp::BaseFloatParameter>(boxParamId(ID::blevel, b), "Level " + n, 0.0f, 1.0f, 1.0f));
+        params.add(std::make_unique<ssp::BaseFloatParameter>(boxParamId(ID::roll, b), "Rolls " + n, 0.0f, 1.0f, 0.0f));
+        params.add(std::make_unique<ssp::BaseChoiceParameter>(boxParamId(ID::rtype, b), "Rolls as " + n, rolls, 0));
+        params.add(std::make_unique<ssp::BaseChoiceParameter>(boxParamId(ID::mode, b), "Mode " + n,
+                                                              StringArray{ "split", "pick" }, 0));
+        params.add(std::make_unique<ssp::BaseChoiceParameter>(boxParamId(ID::start, b), "Start " + n, starts, 0));
+    }
     // momentary soft buttons; the callback catches presses shorter than an audio block
     for (int b = 0; b < kBoxes; ++b)
         params.add(std::make_unique<ssp::BaseBoolParameter>(boxParamId(ID::hit, b), "Hit " + String(b + 1), false,
@@ -163,6 +238,7 @@ const String PluginProcessor::getInputBusName(int i) {
     if (i >= I_FIRE_1 && i <= I_FIRE_8) return "Fire " + String(i - I_FIRE_1 + 1);
     if (i == I_DENSITY) return "Density";
     if (i == I_CHAOS) return "Chaos";
+    if (i == I_PAUSE) return "Pause";
     return "ZZIn-" + String(i);
 }
 
@@ -170,13 +246,19 @@ const String PluginProcessor::getOutputBusName(int i) {
     if (i == O_MIX_L) return "Mix L";
     if (i == O_MIX_R) return "Mix R";
     if (i >= O_TRIG_1 && i <= O_TRIG_8) return "Trig " + String(i - O_TRIG_1 + 1);
+    if (i >= O_BOX_1 && i <= O_BOX_8) return "Box " + String(i - O_BOX_1 + 1);
     return "ZZOut-" + String(i);
 }
 
 void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPerBlock) {
     BaseProcessor::prepareToPlay(newSampleRate, estimatedSamplesPerBlock);
     sampleRate_ = float(newSampleRate);
-    player_.setSampleRate(sampleRate_);
+    perf_.setSampleRate(sampleRate_);
+    const size_t takeSize = size_t(sampleRate_) * kTakeMaxSeconds;
+    if (take_.size() != takeSize) {
+        take_.assign(takeSize, 0);
+        takeWritten_.store(0);
+    }
     trigLength_ = std::max(1, int(sampleRate_ * 0.005f));
 }
 
@@ -358,6 +440,7 @@ void PluginProcessor::setGraph(const Graph& g) {
 void PluginProcessor::customToXml(XmlElement* xml) {
     xml->setAttribute(kGraphTag, String(writePreset(graph(), Globals{})));
     xml->setAttribute(kKitTag, kitInfo().path);
+    xml->setAttribute(kReturnTag, int(returnBoxes_.load()));
 }
 
 void PluginProcessor::customFromXml(XmlElement* xml) {
@@ -366,6 +449,7 @@ void PluginProcessor::customFromXml(XmlElement* xml) {
         Globals unused;
         if (parsePreset(xml->getStringAttribute(kGraphTag).toStdString(), g, unused).line == 0) setGraph(g);
     }
+    if (xml->hasAttribute(kReturnTag)) returnBoxes_.store(uint8_t(xml->getIntAttribute(kReturnTag, 0b101)));
     loadKitAsync(xml->getStringAttribute(kKitTag));
 }
 
@@ -425,26 +509,187 @@ void PluginProcessor::applyPendingGraph() {
 
 // ---- audio ----
 
+kette::Globals PluginProcessor::globalsFromParams() const {
+    auto& pr = const_cast<PluginParams&>(params_);
+    kette::Globals gl;
+    gl.density = normValue(pr.density);
+    gl.chaos = normValue(pr.chaos);
+    gl.lockBars = kLockChoices[std::clamp(int(normValue(pr.lock) + 0.5f), 0, 4)];
+    gl.masterSeed = uint32_t(normValue(pr.seed) + 0.5f);
+    gl.flood = int(normValue(pr.flood) + 0.5f);
+    gl.restart = kRestartChoices[std::clamp(int(normValue(pr.restart) + 0.5f), 0, 6)];
+    gl.startBox = std::clamp(int(normValue(pr.startBox) + 0.5f) - 1, 0, kBoxes - 1);
+    gl.pauses = normValue(pr.pauses);
+    gl.pauseGap = int(normValue(pr.pauseGap) + 0.5f);
+    gl.pauseMax = kPauseMaxChoices[std::clamp(int(normValue(pr.pauseMax) + 0.5f), 0, 6)];
+    for (int k = 0; k < kette::PAUSE_KINDS; ++k) gl.pauseMix[size_t(k)] = normValue(*pr.pauseMix[size_t(k)]);
+    gl.returnChance = normValue(pr.ret);
+    gl.returnBoxes = returnBoxes_.load(std::memory_order_relaxed);
+    gl.swing = normValue(pr.swing);
+    gl.damage = normValue(pr.damage);
+    gl.bpm = normValue(pr.bpm);
+    for (int b = 0; b < kBoxes; ++b) {
+        auto& bx = gl.boxes[size_t(b)];
+        bx.tune = normValue(*pr.tune[b]);
+        bx.decay = normValue(*pr.decay[b]);
+        bx.level = normValue(*pr.level_[b]);
+        bx.rollChance = normValue(*pr.roll[b]);
+        bx.rollType = uint8_t(kette::ROLL_ROLL + std::clamp(int(normValue(*pr.rollType[b]) + 0.5f), 0, kette::ROLL_COUNT - 2));
+        bx.mode = uint8_t(std::clamp(int(normValue(*pr.mode[b]) + 0.5f), 0, 1));
+        bx.start = uint8_t(std::clamp(int(normValue(*pr.start[b]) + 0.5f), 0, kette::START_COUNT - 1));
+    }
+    return gl;
+}
+
+void PluginProcessor::applyGlobals(const kette::Globals& gl) {
+    auto& pr = params_;
+    setValue(pr.density, gl.density);
+    setValue(pr.chaos, gl.chaos);
+    setValue(pr.lock, float(nearestIndex(kLockChoices, 5, gl.lockBars)));
+    setValue(pr.seed, float(std::clamp<uint32_t>(gl.masterSeed, 1, 9999)));
+    setValue(pr.flood, float(gl.flood));
+    setValue(pr.restart, float(gl.restart < 0 ? 6 : nearestIndex(kRestartChoices, 6, gl.restart)));
+    setValue(pr.startBox, float(gl.startBox + 1));
+    setValue(pr.pauses, gl.pauses);
+    setValue(pr.pauseGap, float(gl.pauseGap));
+    setValue(pr.pauseMax, float(nearestIndex(kPauseMaxChoices, 7, gl.pauseMax)));
+    for (int k = 0; k < kette::PAUSE_KINDS; ++k) setValue(*pr.pauseMix[size_t(k)], gl.pauseMix[size_t(k)]);
+    setValue(pr.ret, gl.returnChance);
+    returnBoxes_.store(gl.returnBoxes);
+    setValue(pr.swing, gl.swing);
+    setValue(pr.damage, gl.damage);
+    if (gl.bpm > 0.0f) setValue(pr.bpm, gl.bpm);
+    for (int b = 0; b < kBoxes; ++b) {
+        const auto& bx = gl.boxes[size_t(b)];
+        setValue(*pr.tune[b], bx.tune);
+        setValue(*pr.decay[b], bx.decay);
+        setValue(*pr.level_[b], bx.level);
+        setValue(*pr.roll[b], bx.rollChance);
+        setValue(*pr.rollType[b], float(std::max(0, int(bx.rollType) - kette::ROLL_ROLL)));
+        setValue(*pr.mode[b], float(bx.mode));
+        setValue(*pr.start[b], float(bx.start));
+    }
+}
+
+// ---- patterns ----
+
+String PluginProcessor::patternsRoot() {
+    return "/media/BOOT/surge/patterns";
+}
+
+String PluginProcessor::patternName() const {
+    std::lock_guard<std::mutex> l(const_cast<std::mutex&>(infoMutex_));
+    return patternName_;
+}
+
+String PluginProcessor::loadPattern(const String& path) {
+    const File f(path);
+    if (!f.existsAsFile()) return "not found: " + f.getFileName();
+    Graph g;
+    Globals gl;
+    const auto err = parsePreset(f.loadFileAsString().toStdString(), g, gl);
+    if (err.line) return f.getFileName() + " line " + String(err.line) + ": " + String(err.message);
+    setGraph(g);
+    applyGlobals(gl);
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        patternName_ = f.getFileNameWithoutExtension();
+    }
+    fprintf(stderr, "surge: loaded pattern %s\n", path.toRawUTF8());
+    return {};
+}
+
+String PluginProcessor::savePattern() {
+    const File root(patternsRoot());
+    root.createDirectory();
+    String name;
+    for (int k = 1; k < 1000; ++k) {
+        name = "pattern " + String(k).paddedLeft('0', 2);
+        if (!root.getChildFile(name + ".kette").exists()) break;
+    }
+    const File f = root.getChildFile(name + ".kette");
+    const String text = "# saved on the SSP\n" + String(writePreset(graph(), globalsFromParams()));
+    if (!f.replaceWithText(text)) return {};
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        patternName_ = name;
+    }
+    return name;
+}
+
+// ---- takes ----
+
+String PluginProcessor::takesRoot() {
+    return "/media/BOOT/surge/takes";
+}
+
+String PluginProcessor::takeStatus() {
+    std::lock_guard<std::mutex> l(infoMutex_);
+    return takeStatus_;
+}
+
+void PluginProcessor::saveTakeAsync() {
+    if (taking_.exchange(true)) return;
+    if (taker_.joinable()) taker_.join();
+    const int seconds = kTakeSeconds[std::clamp(int(normValue(params_.takeLen) + 0.5f), 0, 3)];
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        takeStatus_ = "saving the last " + String(seconds) + " s ...";
+    }
+    taker_ = std::thread([this, seconds] { saveTakeJob(seconds); });
+}
+
+void PluginProcessor::saveTakeJob(int seconds) {
+    String status;
+    const uint64_t written = takeWritten_.load();
+    const size_t size = take_.size();
+    const uint64_t want = std::min<uint64_t>(uint64_t(seconds) * uint64_t(sampleRate_), std::min<uint64_t>(written, size));
+    if (want == 0 || size == 0) {
+        status = "nothing played yet";
+    } else {
+        std::vector<int16_t> copy(static_cast<size_t>(want));
+        const uint64_t first = written - want;
+        for (uint64_t i = 0; i < want; ++i) copy[size_t(i)] = take_[size_t((first + i) % size)];
+        const File root(takesRoot());
+        root.createDirectory();
+        const File f = root.getChildFile("surge " + Time::getCurrentTime().formatted("%Y-%m-%d %H%M%S") + ".wav");
+        FileOutputStream out(f);
+        if (out.openedOk()) {
+            auto u32 = [&](uint32_t v) { out.writeInt(int(v)); };  // little endian on the SSP
+            auto u16 = [&](uint16_t v) { out.writeShort(short(v)); };
+            const uint32_t bytes = uint32_t(want * 2), rate = uint32_t(sampleRate_);
+            out.write("RIFF", 4); u32(36 + bytes); out.write("WAVE", 4);
+            out.write("fmt ", 4); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+            out.write("data", 4); u32(bytes);
+            out.write(copy.data(), copy.size() * 2);
+            out.flush();
+            status = "saved " + f.getFileName() + " (" + String(int(want / uint64_t(sampleRate_))) + " s)";
+        } else {
+            status = "could not write to " + root.getFullPathName();
+        }
+    }
+    fprintf(stderr, "surge: %s\n", status.toRawUTF8());
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        takeStatus_ = status;
+    }
+    taking_.store(false);
+}
+
+// ---- audio ----
+
 void PluginProcessor::doStep(float densityCv, float chaosCv) {
-    engine_.globals.density = std::clamp(normValue(params_.density) + densityCv, 0.0f, 2.0f);
-    engine_.globals.chaos = std::clamp(normValue(params_.chaos) + chaosCv, 0.0f, 1.0f);
-    const int lockIdx = std::clamp(int(normValue(params_.lock) + 0.5f), 0, 4);
-    engine_.globals.lockBars = kLockChoices[lockIdx];
-    engine_.globals.masterSeed = uint32_t(normValue(params_.seed) + 0.5f);
+    kette::Globals gl = globalsFromParams();
+    gl.density = std::clamp(gl.density + densityCv, 0.0f, 2.0f);
+    gl.chaos = std::clamp(gl.chaos + chaosCv, 0.0f, 1.0f);
+    engine_.globals = gl;
 
     if (resetArmed_) {
-        engine_.reset();
+        perf_.reset();
         resetArmed_ = false;
     }
-
-    Hit hits[kBoxes];
-    const int n = engine_.step(hits);
-    for (int i = 0; i < n; ++i) {
-        const int b = hits[i].box;
-        player_.trigger(b, hits[i].velocity);
-        trigLeft_[b] = trigLength_;
-        hitCount_[b].fetch_add(1, std::memory_order_relaxed);
-    }
+    if (pauseAsked_.exchange(false)) engine_.pauseNow(kette::PAUSE_NONE, 0);
+    perf_.clockTick();
     uiStep_.store(engine_.stepInBar(), std::memory_order_relaxed);
     uiBar_.store(engine_.bar(), std::memory_order_relaxed);
 }
@@ -480,6 +725,12 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
 
     const double stepsPerSample = normValue(params_.bpm) * 4.0 / 60.0 / sampleRate_;
     const float level = normValue(params_.level);
+    const int notesCh = std::clamp(int(normValue(params_.notesOut) + 0.5f), 0, 16);  // 0 = off
+    const int noteLength = std::max(1, int(sampleRate_ * 0.03f));
+    MidiBuffer midiOut;
+    kette::Performer::Frame frame;
+    if (notesCh == 0)
+        for (int b = 0; b < kBoxes; ++b) noteOn_[b] = -1;  // switched off: nothing more to send
 
     for (int s = 0; s < sz; ++s) {
         // read every input for this sample before any output is written
@@ -489,6 +740,8 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         for (int b = 0; b < kBoxes; ++b) fireIn[b] = buffer.getSample(I_FIRE_1 + b, s);
         const float densityCv = isInputEnabled(I_DENSITY) ? buffer.getSample(I_DENSITY, s) : 0.0f;
         const float chaosCv = isInputEnabled(I_CHAOS) ? buffer.getSample(I_CHAOS, s) : 0.0f;
+        const float pauseIn = buffer.getSample(I_PAUSE, s);
+        if (isInputEnabled(I_PAUSE) && edge(pauseIn, pauseHigh_)) pauseAsked_.store(true);
 
         if (isInputEnabled(I_RESET) && edge(resetIn, resetHigh_)) {
             resetArmed_ = true;
@@ -510,14 +763,39 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         }
         if (tick) doStep(densityCv, chaosCv);
 
-        const float mix = player_.tick() * level;
+        perf_.tick(frame);
+        const float mix = frame.mix * level;
         buffer.setSample(O_MIX_L, s, mix);
         buffer.setSample(O_MIX_R, s, mix);
+        if (!take_.empty()) {
+            const uint64_t w = takeWritten_.load(std::memory_order_relaxed);
+            take_[size_t(w % take_.size())] = int16_t(std::clamp(mix, -1.0f, 1.0f) * 32767.0f);
+            takeWritten_.store(w + 1, std::memory_order_release);
+        }
         for (int b = 0; b < kBoxes; ++b) {
+            if (frame.fired & (1u << b)) {
+                trigLeft_[b] = trigLength_;
+                hitCount_[b].fetch_add(1, std::memory_order_relaxed);
+                if (notesCh > 0) {
+                    if (noteOn_[b] >= 0) midiOut.addEvent(MidiMessage::noteOff(noteChannel_[b], noteOn_[b]), s);
+                    const int note = std::clamp(int(normValue(*params_.note[b]) + 0.5f), 0, 127);
+                    const uint8 vel = uint8(std::clamp(int(frame.vel[b] * 127.0f + 0.5f), 1, 127));
+                    midiOut.addEvent(MidiMessage::noteOn(notesCh, note, vel), s);
+                    noteOn_[b] = note;
+                    noteChannel_[b] = notesCh;
+                    noteOffIn_[b] = noteLength;
+                }
+            } else if (noteOn_[b] >= 0 && --noteOffIn_[b] <= 0) {
+                midiOut.addEvent(MidiMessage::noteOff(noteChannel_[b], noteOn_[b]), s);
+                noteOn_[b] = -1;
+            }
             buffer.setSample(O_TRIG_1 + b, s, trigLeft_[b] > 0 ? 1.0f : 0.0f);
             if (trigLeft_[b] > 0) --trigLeft_[b];
+            buffer.setSample(O_BOX_1 + b, s, frame.box[size_t(b)]);
         }
     }
+    uiPause_.store(perf_.pauseShown(), std::memory_order_relaxed);
+    if (!midiOut.isEmpty() && isConnectedMidiOut(getMidiOutId())) sendMidiMessagesNow(midiOut);
 }
 
 AudioProcessorEditor* PluginProcessor::createEditor() {

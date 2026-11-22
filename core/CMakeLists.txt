@@ -3,6 +3,7 @@ add_library(kette_core STATIC
         src/Engine.cpp
         src/Preset.cpp
         src/Kit.cpp
+        src/Performer.cpp
         src/KitMaker.cpp)
 target_include_directories(kette_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(kette_core PUBLIC cxx_std_17)

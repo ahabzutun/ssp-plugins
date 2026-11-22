@@ -16,6 +16,7 @@
 #include "kette/Engine.h"
 #include "kette/Kit.h"
 #include "kette/Preset.h"
+#include "kette/Performer.h"
 #include "kette/TestVoices.h"
 
 using namespace kette;
@@ -50,19 +51,20 @@ int main(int argc, char** argv) {
     std::stringstream text;
     text << pf.rdbuf();
 
-    Engine engine;
+    Performer perf;
+    perf.setSampleRate(float(kRate));
+    Engine& engine = perf.engine;
     if (auto err = parsePreset(text.str(), engine.graph, engine.globals); err.line) {
         std::cerr << argv[1] << ":" << err.line << ": " << err.message << "\n";
         return 1;
     }
     const int bars = argc > 2 ? std::atoi(argv[2]) : 8;
-    const float bpm = argc > 3 ? std::atof(argv[3]) : 170.0f;
+    const float bpm = argc > 3 ? std::atof(argv[3]) : (engine.globals.bpm > 0.0f ? engine.globals.bpm : 170.0f);
     const std::string wavPath = argc > 4 ? argv[4] : "";
 
     const int samplesPerStep = int(kRate * 60.0f / bpm / 4.0f);
     std::vector<float> mix;
-    KitPlayer kit;
-    kit.setSampleRate(float(kRate));
+    KitPlayer& kit = perf.player;
     std::unique_ptr<Kit> samples;
     if (argc > 5) {
         std::vector<std::string> names;
@@ -76,25 +78,30 @@ int main(int argc, char** argv) {
         kit.setKit(samples.get());
     }
 
-    // Hit log: one block per bar, one lane per box ('X' loud, 'x' medium, '.' quiet hit, '-' none)
-    std::array<std::string, kBoxes> lanes;
-    Hit hits[kBoxes];
+    // Hit log: one block per bar (clock steps), one lane per box ('X' loud, 'x' medium, '.' quiet,
+    // '-' none, a digit = that many sounds in the step: rolls); pauses are named under the lanes
+    Performer::Frame f;
     for (int bar = 0; bar < bars; ++bar) {
+        std::array<std::string, kBoxes> lanes;
+        std::array<std::array<int, kSteps>, kBoxes> counts{};
+        std::string pauseLane(kSteps, ' ');
         for (auto& l : lanes) l.assign(kSteps, '-');
         for (int s = 0; s < kSteps; ++s) {
-            const int n = engine.step(hits);
-            for (int i = 0; i < n; ++i) {
-                const Hit& h = hits[i];
-                lanes[h.box][s] = h.velocity > 0.75f ? 'X' : h.velocity > 0.4f ? 'x' : '.';
-                kit.trigger(h.box, h.velocity);
-            }
-            if (!wavPath.empty())
-                for (int i = 0; i < samplesPerStep; ++i) {
-                    mix.push_back(kit.tick() * 0.6f);
+            perf.clockTick();
+            for (int i = 0; i < samplesPerStep; ++i) {
+                perf.tick(f);
+                for (int b = 0; b < kBoxes; ++b) {
+                    if (!(f.fired & (1u << b))) continue;
+                    const int c = ++counts[size_t(b)][size_t(s)];
+                    lanes[size_t(b)][size_t(s)] = c > 1 ? char('0' + std::min(c, 9)) : f.vel[size_t(b)] > 0.75f ? 'X' : f.vel[size_t(b)] > 0.4f ? 'x' : '.';
                 }
+                if (perf.pauseShown() != PAUSE_NONE) pauseLane[size_t(s)] = pauseName(perf.pauseShown())[0];
+                if (!wavPath.empty()) mix.push_back(f.mix * 0.6f);
+            }
         }
         std::cout << "bar " << bar + 1 << "\n";
-        for (int b = 0; b < kBoxes; ++b) std::cout << "  " << b + 1 << " |" << lanes[b] << "|\n";
+        for (int b = 0; b < kBoxes; ++b) std::cout << "  " << b + 1 << " |" << lanes[size_t(b)] << "|\n";
+        if (pauseLane.find_first_not_of(' ') != std::string::npos) std::cout << "  p |" << pauseLane << "|\n";
     }
     if (!wavPath.empty()) {
         writeWav(wavPath, mix);

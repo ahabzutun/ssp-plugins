@@ -3,8 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 
-KitBrowser::KitBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake)
-    : base_type(&p), processor_(p), onDone_(std::move(onDone)), onMake_(std::move(onMake)) {
+KitBrowser::KitBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake,
+                       std::function<void()> onPatterns)
+    : base_type(&p), processor_(p), onDone_(std::move(onDone)), onMake_(std::move(onMake)), onPatterns_(std::move(onPatterns)) {
     setSize(1600, 480);
     upBtn_.label("^");
     downBtn_.label("v");
@@ -93,6 +94,10 @@ void KitBrowser::deleteSelected() {
 void KitBrowser::onButton(unsigned btn, bool v) {
     base_type::onButton(btn, v);
     if (v) return;  // act on release
+    if (btn == 0) {
+        if (onPatterns_) onPatterns_();
+        return;
+    }
     if (btn != 7) {
         armed_ = -1;
         return;
@@ -183,7 +188,10 @@ void KitBrowser::drawView(Graphics& g) {
         }
     }
 
-    // soft button 8 (bottom right of the SSP's button grid): DELETE, then SURE? once armed
+    // soft button 1: PATTERNS; soft button 8 (bottom right of the SSP's button grid): DELETE, then SURE?
+    g.setColour(Colours::white);
+    g.setFont(Font(FontOptions(20, Font::bold)));
+    g.drawText("PATTERNS", 900, 379, 100, 50, Justification::centred);
     if (deletable(selected_)) {
         const bool armed = armed_ == selected_;
         g.setColour(armed ? Colours::red : Colours::grey);

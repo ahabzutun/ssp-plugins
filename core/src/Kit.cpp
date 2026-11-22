@@ -176,4 +176,38 @@ std::unique_ptr<Kit> loadKit(const std::string& dir, const std::vector<std::stri
     return kit;
 }
 
+int gesture(int roll, GestureHit* out) {
+    int n = 0;
+    auto add = [&](float off, float vel, float gate = 0.0f) { out[n++] = GestureHit{ off, vel, gate }; };
+    switch (roll) {
+        case ROLL_ROLL:  // four even hits in the step, swelling
+            add(0.0f, 0.8f); add(0.25f, 0.6f); add(0.5f, 0.75f); add(0.75f, 0.9f);
+            break;
+        case ROLL_FLAM:  // a soft grace note, then the hit
+            add(0.0f, 0.45f); add(0.12f, 1.0f);
+            break;
+        case ROLL_BURST:  // a fast spray that dies away
+            for (int i = 0; i < 6; ++i) add(0.09f * float(i), 1.0f - 0.13f * float(i));
+            break;
+        case ROLL_ACCEL: {  // gaps shrink over two steps
+            const float at[] = { 0.0f, 0.6f, 1.05f, 1.4f, 1.65f, 1.85f };
+            for (int i = 0; i < 6; ++i) add(at[i], 0.55f + 0.09f * float(i));
+            break;
+        }
+        case ROLL_RIT: {  // gaps grow over two steps
+            const float at[] = { 0.0f, 0.2f, 0.45f, 0.8f, 1.25f, 1.85f };
+            for (int i = 0; i < 6; ++i) add(at[i], 1.0f - 0.09f * float(i));
+            break;
+        }
+        case ROLL_STUT:  // the start of the sound, cut short, four times
+            for (int i = 0; i < 4; ++i) add(0.33f * float(i), 1.0f, 0.2f);
+            break;
+        case ROLL_TRI:  // 8th-note triplets over two steps
+            add(0.0f, 1.0f); add(2.0f / 3.0f, 0.8f); add(4.0f / 3.0f, 0.85f);
+            break;
+        default: add(0.0f, 1.0f);
+    }
+    return n;
+}
+
 }  // namespace kette

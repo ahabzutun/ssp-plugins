@@ -21,6 +21,8 @@ public:
         age_ = 0;
     }
 
+    bool active() const { return age_ >= 0; }
+
     float tick() {
         if (age_ < 0) return 0.0f;
         const float t = float(age_++) / sr_;
@@ -73,6 +75,8 @@ public:
         for (auto& v : voices_) sum += v.tick();
         return sum;
     }
+    float tickBox(int box) { return voices_[size_t(box)].tick(); }
+    bool active(int box) const { return voices_[size_t(box)].active(); }
 
 private:
     std::array<TestVoice, kBoxes> voices_;

@@ -7,7 +7,19 @@
 //   density 1.0        0..2
 //   chaos 0.2          0..1
 //   seeds 1 x.......x.......   box number (1-8), 16 steps, x = seed hit
-//   wire 1 2 80 2 100  from, to, probability %, delay steps, velocity %
+//   wire 1 2 80 2 100  from, to, probability %, delay steps (0-16), velocity %
+// Optional (left out when at their defaults):
+//   bpm 170            internal tempo the pattern asks for
+//   swing 0.1          0..0.5 of a step on every second 16th
+//   damage 0.3         0..1, saturation then bit-crush
+//   flood 12           most pulses in flight (0 = no limit)
+//   restart rnd 1      when the chain dies: off / n steps / rnd (1, 2, 3 or 5), then the box to light
+//   pauses 0.5         how often the beat falls away
+//   pause-gap 8        least steps between pauses
+//   pause-max 8        longest pause, steps
+//   pause-mix 1 1 .6 .4 .3 .3   weights: cut hold throw stop rush half
+//   return 0.6 1 3     chance of a hard hit when the beat comes back, and the boxes that hit
+//   box 3 mode pick start beats roll 0.2 flam tune -2 decay 0.6 level 0.8
 #pragma once
 
 #include <string>

@@ -25,14 +25,18 @@ MainView::MainView(PluginProcessor& p) : ssp::BarParamEditor(&p), processor_(p) 
                  std::make_shared<pcontrol_type>(pr.chaos, 0.05f, 0.01f),
                  std::make_shared<pcontrol_type>(pr.lock, 1.0f, 1.0f),
                  std::make_shared<pcontrol_type>(pr.seed, 1.0f, 1.0f));
-    addParamPage(std::make_shared<pcontrol_type>(pr.clockSrc, 1.0f, 1.0f),
-                 std::make_shared<pcontrol_type>(pr.bpm, 1.0f, 0.1f),
-                 std::make_shared<pcontrol_type>(pr.level, 0.05f, 0.01f), nullptr);
+    auto c = [](RangedAudioParameter& p, float coarse = 1.0f, float fine = 1.0f) {
+        return std::make_shared<pcontrol_type>(p, coarse, fine);
+    };
+    addParamPage(c(pr.clockSrc), c(pr.bpm, 1.0f, 0.1f), c(pr.swing, 0.02f, 0.005f), c(pr.level, 0.05f, 0.01f));
+    addParamPage(c(pr.damage, 0.05f, 0.01f), c(pr.flood), c(pr.restart), c(pr.startBox));
+    addParamPage(c(pr.pauses, 0.05f, 0.01f), c(pr.pauseGap), c(pr.pauseMax), c(pr.ret, 0.05f, 0.01f));
+    addParamPage(c(*pr.pauseMix[0], 0.05f, 0.01f), c(*pr.pauseMix[1], 0.05f, 0.01f), c(*pr.pauseMix[2], 0.05f, 0.01f),
+                 c(*pr.pauseMix[3], 0.05f, 0.01f));
+    addParamPage(c(*pr.pauseMix[4], 0.05f, 0.01f), c(*pr.pauseMix[5], 0.05f, 0.01f), c(pr.pauseNow), c(pr.notesOut));
     for (int first = 0; first < kette::kBoxes; first += 4)
-        addParamPage(std::make_shared<pcontrol_type>(*pr.note[first], 1.0f, 1.0f),
-                     std::make_shared<pcontrol_type>(*pr.note[first + 1], 1.0f, 1.0f),
-                     std::make_shared<pcontrol_type>(*pr.note[first + 2], 1.0f, 1.0f),
-                     std::make_shared<pcontrol_type>(*pr.note[first + 3], 1.0f, 1.0f));
+        addParamPage(c(*pr.note[first]), c(*pr.note[first + 1]), c(*pr.note[first + 2]), c(*pr.note[first + 3]));
+    addParamPage(c(pr.takeLen), c(pr.saveTake), nullptr, nullptr);
 
     std::shared_ptr<bcontrol_type> hit[kette::kBoxes];
     for (int b = 0; b < kette::kBoxes; ++b)
@@ -63,6 +67,11 @@ void MainView::drawView(Graphics& g) {
                   << " bpm";
     g.setColour(Colours::grey);
     g.setFont(Font(FontOptions(22, Font::plain)));
+    const int pause = processor_.uiPause();
+    if (pause >= 0) {
+        g.setColour(Colour(0xff4fb3bf));
+        clockText = String("PAUSE: ") + kette::pauseName(pause) + "   " + clockText;
+    }
     g.drawText(clockText, x0, 48, 420, 30, Justification::left);
     g.drawText("bar " + String(processor_.uiBar() + 1), x0 + 520, 48, 160, 30, Justification::right);
 
@@ -76,7 +85,7 @@ void MainView::drawView(Graphics& g) {
 
     // one cell per box: flashes on every hit, shows its sample and MIDI note
     // (4 x 150 px end at 1506, left of the SSP's menu buttons at 1529)
-    const int cw = 146, ch = 118, cy0 = 128;
+    const int cw = 146, ch = 104, cy0 = 128;
     for (int b = 0; b < kette::kBoxes; ++b) {
         const uint32_t n = processor_.hitCount(b);
         if (n != lastHits_[b]) {
@@ -100,19 +109,33 @@ void MainView::drawView(Graphics& g) {
         g.drawFittedText(sample.upToLastOccurrenceOf(".", false, true), x + 8, y + 40, cw - 16, ch - 46,
                          Justification::topLeft, 3);
     }
+
+    // pattern and take, under the cells (the soft buttons start at y 379)
+    String line;
+    const String pat = processor_.patternName();
+    if (pat.isNotEmpty()) line << "pattern: " << pat << "    ";
+    line << processor_.takeStatus();
+    g.setColour(Colours::grey);
+    g.setFont(Font(FontOptions(18, Font::plain)));
+    g.drawText(line, x0, 350, 596, 26, Justification::left, true);
 }
 
 // ---- editor ----
 
 PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
     main_ = std::make_shared<MainView>(p);
-    kits_ = std::make_shared<KitBrowser>(p, [this] { setView(V_MAIN); }, [this] { setView(V_MAKE); });
+    kits_ = std::make_shared<KitBrowser>(p, [this] { setView(V_MAIN); }, [this] { setView(V_MAKE); },
+                                         [this] { setView(V_PATTERNS); });
     wires_ = std::make_shared<WireView>(p);
     make_ = std::make_shared<MakeView>(p, [this] { setView(V_MAIN); });
+    box_ = std::make_shared<BoxView>(p);
+    patterns_ = std::make_shared<PatternBrowser>(p, [this] { setView(V_MAIN); }, [this] { setView(V_KITS); });
     addView(main_);
     addView(kits_);
     addView(wires_);
     addView(make_);
+    addView(box_);
+    addView(patterns_);
 
     leftBtn_.setVisible(false);
     rightBtn_.setVisible(false);
@@ -125,8 +148,12 @@ PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
 
 void PluginEditor::setView(unsigned newView) {
     base_type::setView(newView);
-    rightShiftBtn_.label(newView == V_KITS ? "LOAD" : newView == V_MAKE ? "MAKE" : "KITS");
-    rightShiftBtn_.setVisible(newView != V_WIRES);
+    rightShiftBtn_.label(newView == V_KITS || newView == V_PATTERNS ? "LOAD"
+                         : newView == V_MAKE                        ? "MAKE"
+                         : newView == V_WIRES                       ? "BOX"
+                         : newView == V_BOX                         ? "WIRES"
+                                                                    : "KITS");
+    rightShiftBtn_.setVisible(true);
     leftShiftBtn_.label(newView == V_MAIN ? "WIRES" : "BACK");
     rightShiftBtn_.toFront(false);
     leftShiftBtn_.toFront(false);
@@ -154,12 +181,20 @@ void PluginEditor::onRightShiftButton(bool v) {
     if (!shiftAct(rsAt_, lsAt_, v)) return;          // act on a lone release
     if (view_ == V_KITS) kits_->loadSelected();          // back to main, or on to the maker
     else if (view_ == V_MAKE) make_->make();             // back to main when made
-    else if (view_ == V_MAIN) setView(V_KITS);           // nothing on the wire page
+    else if (view_ == V_PATTERNS) patterns_->loadSelected();
+    else if (view_ == V_MAIN) setView(V_KITS);
+    else if (view_ == V_WIRES) {                          // the box the wires go from
+        box_->setBox(wires_->fromBox());
+        setView(V_BOX);
+    } else if (view_ == V_BOX) {
+        wires_->setFromBox(box_->box());
+        setView(V_WIRES);
+    }
 }
 
 void PluginEditor::onLeftShiftButton(bool v) {
     ssp::BaseEditor::onLeftShiftButton(v);
     if (!shiftAct(lsAt_, rsAt_, v)) return;
-    if (view_ == V_MAKE) setView(V_KITS);
+    if (view_ == V_MAKE || view_ == V_PATTERNS) setView(V_KITS);
     else setView(view_ == V_MAIN ? V_WIRES : V_MAIN);
 }

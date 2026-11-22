@@ -11,6 +11,7 @@
 #include "kette/Engine.h"
 #include "kette/Kit.h"
 #include "kette/KitMaker.h"
+#include "kette/Performer.h"
 #include "kette/Preset.h"
 
 using namespace kette;
@@ -476,6 +477,283 @@ void fewHitsLeaveBoxesFree() {
     CHECK(std::fabs(peak - 0.89f) < 0.01f);
 }
 
+// ---- CRD-style features ----
+
+int hitsOn(Engine& e, int box, int steps, int* total = nullptr) {
+    Hit hits[kBoxes];
+    int n = 0, all = 0;
+    for (int s = 0; s < steps; ++s) {
+        const int k = e.step(hits);
+        all += k;
+        for (int i = 0; i < k; ++i) n += hits[i].box == box;
+    }
+    if (total) *total = all;
+    return n;
+}
+
+void pickModeFiresOneWire() {
+    const char* text = "seeds 1 x...............\nwire 1 2 100 1 100\nwire 1 3 100 1 100\nwire 1 4 100 1 100\n";
+    Engine split = fromText(text), pick = fromText(text);
+    pick.globals.boxes[0].mode = MODE_PICK;
+    Hit hits[kBoxes];
+    split.step(hits);
+    pick.step(hits);
+    CHECK(split.step(hits) == 3);
+    CHECK(pick.step(hits) == 1);
+}
+
+void pickModeLeftoverEndsTheChain() {
+    Engine e = fromText("seeds 1 x...............\nwire 1 2 30 1 100\n");
+    e.globals.boxes[0].mode = MODE_PICK;
+    const int n = hitsOn(e, 1, 16 * 400);
+    CHECK(n > 400 * 0.2 && n < 400 * 0.4);  // about 30 % of the kicks carry on
+}
+
+void startPatternsFire() {
+    Engine e;
+    e.globals.boxes[2].start = START_BEATS;
+    Hit hits[kBoxes];
+    for (int s = 0; s < kSteps; ++s) {
+        const int n = e.step(hits);
+        CHECK(n == (s % 4 == 0 ? 1 : 0));
+        if (n) CHECK(hits[0].box == 2);
+    }
+    e.globals.boxes[2].start = START_THIRDS;
+    CHECK(hitsOn(e, 2, kSteps) == 5);
+}
+
+void floodCapsPulsesInFlight() {
+    Engine e = fromText("seeds 1 xxxxxxxxxxxxxxxx\nwire 1 2 100 8 100\nwire 1 3 100 9 100\nwire 1 4 100 10 100\n");
+    e.globals.flood = 3;
+    Hit hits[kBoxes];
+    for (int s = 0; s < 64; ++s) {
+        e.step(hits);
+        CHECK(e.inFlight() <= 3);
+    }
+    e.globals.flood = 0;
+    for (int s = 0; s < 32; ++s) e.step(hits);
+    CHECK(e.inFlight() > 3);
+}
+
+void restartRelightsADeadChain() {
+    Engine e;  // no start pattern at all: silent ...
+    int total = 0;
+    hitsOn(e, 0, 32, &total);
+    CHECK(total == 0);
+    e.globals.restart = 2;  // ... until restart lights box 4 after two quiet steps
+    e.globals.startBox = 3;
+    std::vector<int> at;
+    Hit hits[kBoxes];
+    for (int s = 0; s < 30; ++s) {
+        const int n = e.step(hits);
+        if (n) {
+            CHECK(n == 1 && hits[0].box == 3);
+            at.push_back(s);
+        }
+    }
+    CHECK(at.size() >= 9);
+    for (size_t i = 1; i < at.size(); ++i) CHECK(at[i] - at[i - 1] == 3);
+}
+
+void rollsMarkTheirHits() {
+    Engine e = fromText("seeds 1 x...x...x...x...\n");
+    e.globals.boxes[0].rollChance = 1.0f;
+    e.globals.boxes[0].rollType = ROLL_FLAM;
+    Hit hits[kBoxes];
+    for (int s = 0; s < kSteps; ++s)
+        if (e.step(hits)) CHECK(hits[0].roll == ROLL_FLAM);
+    e.globals.boxes[0].rollChance = 0.0f;
+    for (int s = 0; s < kSteps; ++s)
+        if (e.step(hits)) CHECK(hits[0].roll == ROLL_NONE);
+}
+
+void pausesComeAndGo() {
+    Engine e = fromText("seeds 2 xxxxxxxxxxxxxxxx\n");
+    e.globals.pauses = 1.0f;
+    e.globals.pauseGap = 4;
+    e.globals.pauseMix = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };  // cuts only
+    e.globals.returnChance = 1.0f;                                 // kick + snare on every return
+    Hit hits[kBoxes];
+    int paused = 0, starts = 0, returns = 0;
+    for (int s = 0; s < 16 * 32; ++s) {
+        const int n = e.step(hits);
+        if (e.paused() != PAUSE_NONE) {
+            CHECK(e.paused() == PAUSE_CUT);
+            ++paused;
+        }
+        starts += e.events().pauseStarted != PAUSE_NONE;
+        if (e.events().returned) {
+            ++returns;
+            int kick = 0, snare = 0;
+            for (int i = 0; i < n; ++i) kick += hits[i].box == 0, snare += hits[i].box == 2;
+            CHECK(kick == 1 && snare == 1);
+        }
+    }
+    CHECK(starts > 10);
+    CHECK(paused > starts);
+    CHECK(returns >= starts - 1);
+}
+
+void holdFreezesTheBar() {
+    Engine e = fromText("seeds 1 x.x.x.x.x.x.x.x.\n");
+    Hit hits[kBoxes];
+    e.step(hits);
+    e.step(hits);
+    const int at = e.stepInBar();
+    e.pauseNow(PAUSE_HOLD, 3);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(e.step(hits) == 0);
+        CHECK(e.stepInBar() == at);
+    }
+    CHECK(e.step(hits) == 1);  // resumes where it stopped: step 3 has a hit
+    CHECK(e.events().returned);
+    CHECK(e.stepInBar() == at + 1);
+}
+
+void presetRoundTripWithEverything() {
+    const char* text = R"(
+seed 7
+lock 2
+bpm 132
+swing 0.18
+damage 0.35
+flood 12
+restart rnd 2
+pauses 0.5
+pause-gap 10
+pause-max 12
+pause-mix 0.3 0.3 0.2 0.1 0.1 0.1
+return 0.7 1 3
+box 1 mode pick start beats
+box 3 roll 0.25 burst tune -3 decay 0.5 level 0.8
+wire 1 3 90 16 100
+)";
+    Graph g;
+    Globals gl;
+    CHECK(parsePreset(text, g, gl).line == 0);
+    CHECK(gl.bpm == 132.0f && gl.flood == 12 && gl.restart == -1 && gl.startBox == 1);
+    CHECK(gl.pauseMax == 12 && gl.returnBoxes == 0b101 && gl.boxes[0].mode == MODE_PICK);
+    CHECK(gl.boxes[0].start == START_BEATS && gl.boxes[2].rollType == ROLL_BURST && gl.boxes[2].tune == -3.0f);
+    CHECK(g.wires[0][2].delay == 16);
+    const std::string once = writePreset(g, gl);
+    Graph g2;
+    Globals gl2;
+    CHECK(parsePreset(once, g2, gl2).line == 0);
+    CHECK(writePreset(g2, gl2) == once);
+    CHECK(gl2.swing == gl.swing && gl2.pauseMix == gl.pauseMix && gl2.boxes[2].decay == 0.5f);
+}
+
+// Performer: count the sounds each box starts over some clock steps.
+std::array<int, kBoxes> perform(Performer& p, int steps, int samplesPerStep, int* pausedSounds = nullptr) {
+    std::array<int, kBoxes> n{};
+    Performer::Frame f;
+    for (int s = 0; s < steps; ++s) {
+        p.clockTick();
+        for (int i = 0; i < samplesPerStep; ++i) {
+            p.tick(f);
+            for (int b = 0; b < kBoxes; ++b) {
+                if (!(f.fired & (1u << b))) continue;
+                ++n[size_t(b)];
+                if (pausedSounds && p.pauseShown() != PAUSE_NONE) ++*pausedSounds;
+            }
+        }
+    }
+    return n;
+}
+
+void performerPlaysGestures() {
+    Performer p;
+    p.setSampleRate(48000.0f);
+    parsePreset("seeds 1 x...............\n", p.engine.graph, p.engine.globals);
+    p.engine.globals.boxes[0].rollChance = 1.0f;
+    p.engine.globals.boxes[0].rollType = ROLL_ROLL;
+    CHECK(perform(p, 16, 6000)[0] == 4);
+    p.engine.globals.boxes[0].rollType = ROLL_FLAM;
+    CHECK(perform(p, 16, 6000)[0] == 2);
+    p.engine.globals.boxes[0].rollChance = 0.0f;
+    CHECK(perform(p, 16, 6000)[0] == 1);
+}
+
+void performerSwingsEverySecondStep() {
+    Performer p;
+    p.setSampleRate(48000.0f);
+    p.engine.globals.boxes[0].start = START_EIGHTHS;  // steps 1, 3, 5: straight
+    p.engine.globals.boxes[1].start = START_OFFBEATS;  // steps 3, 7: straight too
+    p.engine.globals.swing = 0.25f;
+    perform(p, 4, 4000);  // the clock length is learnt from the ticks
+    // a box on the odd steps: none in this pattern; put one there and look where it lands
+    p.reset();
+    parsePreset("seeds 1 .x..............\n", p.engine.graph, p.engine.globals);
+    p.engine.globals.swing = 0.25f;
+    Performer::Frame f;
+    int firedAt = -1, sample = 0;
+    for (int s = 0; s < 3; ++s) {
+        p.clockTick();
+        for (int i = 0; i < 4000; ++i, ++sample) {
+            p.tick(f);
+            if (f.fired & 1u) firedAt = sample;
+        }
+    }
+    CHECK(firedAt >= 4000 + 990 && firedAt <= 4000 + 1010);  // a quarter step late
+}
+
+void performerCutMutesThePause() {
+    Performer p;
+    p.setSampleRate(48000.0f);
+    parsePreset("seeds 1 xxxxxxxxxxxxxxxx\n", p.engine.graph, p.engine.globals);
+    perform(p, 2, 3000);
+    p.engine.pauseNow(PAUSE_CUT, 4);
+    CHECK(perform(p, 4, 3000)[0] == 0);
+    CHECK(perform(p, 4, 3000)[0] == 4);
+}
+
+void performerHalfAndRush() {
+    Performer p;
+    p.setSampleRate(48000.0f);
+    parsePreset("seeds 1 xxxxxxxxxxxxxxxx\n", p.engine.graph, p.engine.globals);
+    perform(p, 2, 3000);
+    p.engine.pauseNow(PAUSE_HALF, 4);  // 4 paused engine steps over 7 clocks, then normal again
+    CHECK(perform(p, 8, 3000)[0] == 5);
+    perform(p, 2, 3000);
+    p.engine.pauseNow(PAUSE_RUSH, 8);  // 8 engine steps over 4 clocks
+    CHECK(perform(p, 4, 3000)[0] == 8);
+}
+
+void damageStaysBounded() {
+    Damage d;
+    float peak = 0.0f, diff = 0.0f;
+    for (int i = 0; i < 4800; ++i) {
+        const float x = 1.5f * std::sin(float(i) * 0.05f);
+        const float y = d.process(x, 0.9f);
+        peak = std::max(peak, std::fabs(y));
+        diff += std::fabs(y - x);
+    }
+    CHECK(peak <= 1.0f && diff > 100.0f);
+    CHECK(d.process(0.3f, 0.0f) == 0.3f);
+}
+
+void tunedBoxPlaysFaster() {
+    Sample s;
+    s.data.assign(4800, 0.5f);
+    Kit k;
+    k.samples[0] = s;
+    KitPlayer p;
+    p.setSampleRate(48000.0f);
+    p.setKit(&k);
+    p.setBox(0, 12.0f, 1.0f, 1.0f);  // an octave up: half as long
+    p.trigger(0, 1.0f);
+    int n = 0;
+    while (p.tick() != 0.0f && n < 10000) ++n;
+    CHECK(n > 2350 && n < 2450);
+    p.setBox(0, 0.0f, 0.2f, 0.5f);  // short decay, half level
+    p.trigger(0, 1.0f);
+    const float first = p.tick();
+    CHECK(std::fabs(first - 0.25f) < 0.01f);
+    float last = 0.0f;
+    for (int i = 0; i < 2000; ++i) last = p.tick();
+    CHECK(last < 0.25f * 0.1f);
+}
+
 }  // namespace
 
 int main() {
@@ -502,6 +780,21 @@ int main() {
         { "kit maker: each role goes to its box", rolesGoToTheirBoxes },
         { "kit maker: one loop fills all 8 boxes", kitFromOneLoop },
         { "kit maker: few hits leave boxes free", fewHitsLeaveBoxesFree },
+        { "pick mode fires one wire", pickModeFiresOneWire },
+        { "pick mode: the leftover ends the chain", pickModeLeftoverEndsTheChain },
+        { "start patterns fire", startPatternsFire },
+        { "flood caps pulses in flight", floodCapsPulsesInFlight },
+        { "restart relights a dead chain", restartRelightsADeadChain },
+        { "rolls mark their hits", rollsMarkTheirHits },
+        { "pauses come and go, hard hit on return", pausesComeAndGo },
+        { "hold freezes the bar", holdFreezesTheBar },
+        { "preset round trip with every setting", presetRoundTripWithEverything },
+        { "performer plays gestures", performerPlaysGestures },
+        { "performer swings every second step", performerSwingsEverySecondStep },
+        { "performer: cut mutes the pause", performerCutMutesThePause },
+        { "performer: half time and rush", performerHalfAndRush },
+        { "damage stays bounded", damageStaysBounded },
+        { "tuned box plays faster, decay fades", tunedBoxPlaysFaster },
     };
     for (auto& t : tests) {
         int before = failures;

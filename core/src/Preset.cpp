@@ -1,6 +1,7 @@
 #include "kette/Preset.h"
 
 #include <algorithm>
+#include <cstring>
 #include <sstream>
 
 namespace kette {
@@ -9,6 +10,16 @@ static bool boxIndex(int oneBased, int& out) {
     if (oneBased < 1 || oneBased > kBoxes) return false;
     out = oneBased - 1;
     return true;
+}
+
+static int lookup(const std::string& word, const char* (*name)(int), int count) {
+    for (int i = 0; i < count; ++i)
+        if (word == name(i)) return i;
+    return -1;
+}
+
+static const char* modeName(int m) {
+    return m == MODE_PICK ? "pick" : "split";
 }
 
 PresetError parsePreset(const std::string& text, Graph& graph, Globals& globals) {
@@ -28,6 +39,19 @@ PresetError parsePreset(const std::string& text, Graph& graph, Globals& globals)
         std::string key;
         if (!(ls >> key)) continue;
 
+        auto number = [&](float lo, float hi, float& out) {
+            float v;
+            if (!(ls >> v)) return false;
+            out = std::clamp(v, lo, hi);
+            return true;
+        };
+        auto integer = [&](int lo, int hi, int& out) {
+            int v;
+            if (!(ls >> v)) return false;
+            out = std::clamp(v, lo, hi);
+            return true;
+        };
+
         if (key == "seed") {
             unsigned long v;
             if (!(ls >> v)) return fail("seed needs a number");
@@ -37,13 +61,80 @@ PresetError parsePreset(const std::string& text, Graph& graph, Globals& globals)
             if (!(ls >> v) || !(v == 0 || v == 1 || v == 2 || v == 4 || v == 8)) return fail("lock must be 0, 1, 2, 4 or 8");
             gl.lockBars = v;
         } else if (key == "density") {
-            float v;
-            if (!(ls >> v)) return fail("density needs a number");
-            gl.density = std::clamp(v, 0.0f, 2.0f);
+            if (!number(0.0f, 2.0f, gl.density)) return fail("density needs a number");
         } else if (key == "chaos") {
-            float v;
-            if (!(ls >> v)) return fail("chaos needs a number");
-            gl.chaos = std::clamp(v, 0.0f, 1.0f);
+            if (!number(0.0f, 1.0f, gl.chaos)) return fail("chaos needs a number");
+        } else if (key == "flood") {
+            if (!integer(0, 64, gl.flood)) return fail("flood needs a number (0 = no limit)");
+        } else if (key == "restart") {
+            std::string v;
+            if (!(ls >> v)) return fail("restart needs off, rnd or a number of steps");
+            if (v == "off") gl.restart = 0;
+            else if (v == "rnd") gl.restart = -1;
+            else {
+                try {
+                    gl.restart = std::clamp(std::stoi(v), 0, 16);
+                } catch (...) {
+                    return fail("restart needs off, rnd or a number of steps");
+                }
+            }
+            int b;
+            if (ls >> b) {
+                if (!boxIndex(b, gl.startBox)) return fail("restart box must be 1-8");
+            }
+        } else if (key == "pauses") {
+            if (!number(0.0f, 1.0f, gl.pauses)) return fail("pauses needs a number 0-1");
+        } else if (key == "pause-gap") {
+            if (!integer(1, 64, gl.pauseGap)) return fail("pause-gap needs a number of steps");
+        } else if (key == "pause-max") {
+            if (!integer(1, 16, gl.pauseMax)) return fail("pause-max needs a number of steps");
+        } else if (key == "pause-mix") {
+            for (auto& w : gl.pauseMix)
+                if (!number(0.0f, 1.0f, w)) return fail("pause-mix needs 6 weights: cut hold throw stop rush half");
+        } else if (key == "return") {
+            if (!number(0.0f, 1.0f, gl.returnChance)) return fail("return needs a chance 0-1, then boxes");
+            int b, idx;
+            uint8_t mask = 0;
+            while (ls >> b) {
+                if (!boxIndex(b, idx)) return fail("return boxes must be 1-8");
+                mask |= uint8_t(1u << idx);
+            }
+            if (mask) gl.returnBoxes = mask;
+        } else if (key == "swing") {
+            if (!number(0.0f, 0.5f, gl.swing)) return fail("swing needs a number 0-0.5");
+        } else if (key == "damage") {
+            if (!number(0.0f, 1.0f, gl.damage)) return fail("damage needs a number 0-1");
+        } else if (key == "bpm") {
+            if (!number(0.0f, 300.0f, gl.bpm)) return fail("bpm needs a number");
+        } else if (key == "box") {
+            int box, b;
+            if (!(ls >> box) || !boxIndex(box, b)) return fail("box needs a box 1-8");
+            BoxSettings& s = gl.boxes[size_t(b)];
+            std::string k;
+            while (ls >> k) {
+                std::string w;
+                if (k == "mode") {
+                    if (!(ls >> w) || (w != "split" && w != "pick")) return fail("mode is split or pick");
+                    s.mode = w == "pick" ? MODE_PICK : MODE_SPLIT;
+                } else if (k == "start") {
+                    int v = (ls >> w) ? lookup(w, startName, START_COUNT) : -1;
+                    if (v < 0) return fail("start is pattern, off, bar, half, beats, offbeats, thirds or 8ths");
+                    s.start = uint8_t(v);
+                } else if (k == "roll") {
+                    int v = -1;
+                    if (!number(0.0f, 1.0f, s.rollChance) || !(ls >> w) || (v = lookup(w, rollName, ROLL_COUNT)) <= 0)
+                        return fail("roll needs a chance and a kind (roll flam burst accel rit stutter triplet)");
+                    s.rollType = uint8_t(v);
+                } else if (k == "tune") {
+                    if (!number(-24.0f, 24.0f, s.tune)) return fail("tune needs semitones");
+                } else if (k == "decay") {
+                    if (!number(0.05f, 1.0f, s.decay)) return fail("decay needs a number 0.05-1");
+                } else if (k == "level") {
+                    if (!number(0.0f, 1.0f, s.level)) return fail("level needs a number 0-1");
+                } else {
+                    return fail("unknown box setting '" + k + "'");
+                }
+            }
         } else if (key == "seeds") {
             int box, b;
             std::string pattern;
@@ -75,11 +166,49 @@ PresetError parsePreset(const std::string& text, Graph& graph, Globals& globals)
 }
 
 std::string writePreset(const Graph& graph, const Globals& globals) {
+    const Globals d;  // defaults: only what differs is written for the newer settings
     std::ostringstream out;
     out << "seed " << globals.masterSeed << "\n";
     out << "lock " << globals.lockBars << "\n";
     out << "density " << globals.density << "\n";
     out << "chaos " << globals.chaos << "\n";
+    if (globals.bpm > 0.0f) out << "bpm " << globals.bpm << "\n";
+    if (globals.swing != d.swing) out << "swing " << globals.swing << "\n";
+    if (globals.damage != d.damage) out << "damage " << globals.damage << "\n";
+    if (globals.flood != d.flood) out << "flood " << globals.flood << "\n";
+    if (globals.restart != d.restart || globals.startBox != d.startBox) {
+        out << "restart ";
+        if (globals.restart < 0) out << "rnd";
+        else if (globals.restart == 0) out << "off";
+        else out << globals.restart;
+        out << " " << globals.startBox + 1 << "\n";
+    }
+    if (globals.pauses != d.pauses) out << "pauses " << globals.pauses << "\n";
+    if (globals.pauseGap != d.pauseGap) out << "pause-gap " << globals.pauseGap << "\n";
+    if (globals.pauseMax != d.pauseMax) out << "pause-max " << globals.pauseMax << "\n";
+    if (globals.pauseMix != d.pauseMix) {
+        out << "pause-mix";
+        for (float w : globals.pauseMix) out << " " << w;
+        out << "\n";
+    }
+    if (globals.returnChance != d.returnChance || globals.returnBoxes != d.returnBoxes) {
+        out << "return " << globals.returnChance;
+        for (int b = 0; b < kBoxes; ++b)
+            if (globals.returnBoxes & (1u << b)) out << " " << b + 1;
+        out << "\n";
+    }
+    const BoxSettings db;
+    for (int b = 0; b < kBoxes; ++b) {
+        const BoxSettings& s = globals.boxes[size_t(b)];
+        std::ostringstream o;
+        if (s.mode != db.mode) o << " mode " << modeName(s.mode);
+        if (s.start != db.start) o << " start " << startName(s.start);
+        if (s.rollChance != db.rollChance) o << " roll " << s.rollChance << " " << rollName(s.rollType);
+        if (s.tune != db.tune) o << " tune " << s.tune;
+        if (s.decay != db.decay) o << " decay " << s.decay;
+        if (s.level != db.level) o << " level " << s.level;
+        if (!o.str().empty()) out << "box " << b + 1 << o.str() << "\n";
+    }
     for (int b = 0; b < kBoxes; ++b) {
         if (!graph.seeds[b]) continue;
         out << "seeds " << (b + 1) << " ";

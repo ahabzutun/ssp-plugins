@@ -33,16 +33,43 @@ scripts/deploy.sh <ssp-ip>      # scp to /media/BOOT/plugins on the SSP (or SD c
 
 ## Plugin
 
-Inputs: Clock (1 pulse per 16th), Reset, Fire 1-8, Density CV, Chaos CV.
-Outputs: Mix L/R, Trig 1-8.
+Inputs: Clock (1 pulse per 16th), Reset, Fire 1-8, Density CV, Chaos CV, Pause (a trigger starts a pause).
+Outputs: Mix L/R, Trig 1-8 (rolls ratchet them too), Box 1-8 (each box's sound on its own, for stems).
 
-Main screen:
-- up/down: parameter pages (density/chaos/lock/seed, clock/BPM/level, MIDI notes 1-4, 5-8)
-- soft buttons 1-8: hit boxes 1-8 (lands on the next step)
-- right shift: KITS (kit chooser: encoder or up/down to pick, push or LOAD to load, BACK to leave;
-  its second line, *+ new kit from samples*, opens the kit maker; soft button 8 DELETEs the
-  selected kit folder: push it twice, the first push only asks)
-- left shift: WIRES (the wire editor)
+Main screen (up/down: parameter pages; soft buttons 1-8 hit boxes 1-8, on the next step):
+
+| page | encoders |
+| --- | --- |
+| 1 | density, chaos, lock, seed |
+| 2 | clock, BPM, swing, level |
+| 3 | damage (saturation, then bit-crush), flood (most pulses in flight, 0 = no limit), restart (when the chain dies, light the start box after 1-8 steps or a random rest), start box |
+| 4 | pauses (how often the beat falls away; above 70 % they get longer too), pause gap (least steps between pauses), pause max (longest pause), return hit (chance of a hard hit when the beat comes back) |
+| 5-6 | how often each kind of pause comes up: cut, hold, throw, tape stop, rush, half time; pause now; notes out |
+| 7-8 | MIDI note per box |
+| 9 | take length, save take |
+
+- right shift: KITS (kit chooser; soft button 1 there: PATTERNS; its second line, *+ new kit from samples*,
+  opens the kit maker; soft button 8 DELETEs the selected kit folder: push it twice, the first push only asks)
+- left shift: WIRES (the wire editor); right shift there: BOX (the box settings of the from box)
+
+**Pauses.** Now and then the beat falls away for a few steps: *cut* (the sound drops, the chain runs on unheard),
+*hold* (the chain freezes, then comes back knocked off the bar), *throw* (the last hit rings out in reverb),
+*tape stop* (slows and sinks), *rush* (double speed), *half time*. The return hit plays the boxes a pattern
+names (`return`), kick and snare by default. The Pause input and *pause now* start one by hand.
+
+**BOX** (soft buttons pick the box; up: sound, down: behaviour; push an encoder for the default):
+tune, decay, level, MIDI note / start (pattern, off, bar, half, beats, offbeats, thirds, 8ths), split or pick
+(fire every wire, or pick one of them and let the leftover chance end the chain), roll chance, rolls as
+(roll, flam, burst, accel, rit, stutter, triplet).
+
+**PATTERNS** (from KITS, soft button 1): `.kette` files in `/media/BOOT/surge/patterns/`: the wiring plus every
+setting above. LOAD loads one, the first line saves what is playing as a new file, soft button 8 deletes.
+
+**Takes.** The mix of the last 5 minutes is always kept. *Save take* writes the last 30 s / 1 / 2 / 5 min
+of it to `/media/BOOT/surge/takes/` as a 16-bit WAV. It is lost when the module is unloaded.
+
+**Notes out**: every sound also goes out as a MIDI note (the box's note) on the chosen channel, to the
+plugin's MIDI out.
 
 Clock: auto (clock input if patched, else MIDI clock if running, else internal), or forced internal / clock in / MIDI.
 MIDI notes fire boxes; each box has its own note (default General MIDI drums: 36-42 and 46). Turn on note input in the plugin's MIDI settings.
@@ -97,5 +124,17 @@ lock 4             0 = off, else 1, 2, 4, 8 bars
 density 1.0        0..2
 chaos 0.2          0..1
 seeds 1 x.......x.......   box (1-8), 16 steps
-wire 1 2 80 2 100  from, to, probability %, delay steps, velocity %
+wire 1 2 80 2 100  from, to, probability %, delay steps (0-16), velocity %
 ```
+
+Optional lines (left out at their defaults): `bpm 170`, `swing 0.1`, `damage 0.3`, `flood 12`,
+`restart rnd 1` (off / steps / rnd, then the start box), `pauses 0.5`, `pause-gap 8`, `pause-max 8`,
+`pause-mix 1 1 .6 .4 .3 .3` (cut hold throw stop rush half), `return 0.6 1 3` (chance, boxes),
+`box 3 mode pick start beats roll 0.2 flam tune -2 decay 0.6 level 0.8`.
+
+### CRD Machine presets
+
+`scripts/crd-presets.py "<path>/CRD Machine.vst3"` turns the factory presets of your copy of CRD Machine
+(or an exported presets `.json`) into patterns in `presets/crd/` (git-ignored: they are CRD's, not ours).
+Its boxes go to Surge's boxes by sound, as the kit maker lays out a kit; a preset with more than 8 boxes
+loses its quietest. Copy them to `/media/BOOT/surge/patterns/`.

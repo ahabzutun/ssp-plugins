@@ -1,7 +1,9 @@
 #pragma once
 
+#include "BoxView.h"
 #include "KitBrowser.h"
 #include "MakeView.h"
+#include "PatternBrowser.h"
 #include "PluginProcessor.h"
 #include "WireView.h"
 #include "ssp/editors/BarParamEditor.h"
@@ -22,9 +24,10 @@ private:
     double flashUntil_[kette::kBoxes] = {};
 };
 
-// Four views: main, kit chooser, kit maker, wire editor.
-//   left shift : WIRES (main) / BACK (kits, maker, wires)
-//   right shift: KITS (main) / LOAD (kits) / MAKE (maker)
+// Views: main, kit chooser, kit maker, wire editor, box settings, pattern chooser.
+//   left shift : WIRES (main) / BACK (everything else)
+//   right shift: KITS (main) / LOAD (kits, patterns) / MAKE (maker) / BOX (wires) / WIRES (box)
+//   kits <-> patterns: soft button 1
 class PluginEditor : public ssp::BaseViewEditor {
 public:
     explicit PluginEditor(PluginProcessor&);
@@ -39,7 +42,7 @@ protected:
     void onRightButton(bool v) override {}
 
 private:
-    enum { V_MAIN, V_KITS, V_WIRES, V_MAKE };
+    enum { V_MAIN, V_KITS, V_WIRES, V_MAKE, V_BOX, V_PATTERNS };
     // Both shift buttons together open/close the host's system (MIDI learn) screen; their
     // releases must not also act as KITS/LOAD/WIRES/BACK here.
     // A shift button counts as held only within kShiftHoldS of its press: the SSP forgets button
@@ -53,5 +56,7 @@ private:
     std::shared_ptr<KitBrowser> kits_;
     std::shared_ptr<WireView> wires_;
     std::shared_ptr<MakeView> make_;
+    std::shared_ptr<BoxView> box_;
+    std::shared_ptr<PatternBrowser> patterns_;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };
