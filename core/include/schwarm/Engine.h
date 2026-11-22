@@ -99,6 +99,7 @@ struct HitInfo {
     uint64_t time;  // engine sample time
     int frag;
     float x, y, velocity;
+    int hops;  // 0 = touched / phrase step, >0 = passed on by a chain
 };
 
 // Audio-input follower for FOLLOW: level, brightness and onsets of a stereo signal.
@@ -147,6 +148,11 @@ public:
     void snapshot(Snapshot& s) const;
     uint64_t now() const { return now_; }
     float energy() const { return energy_; }
+    // tempo of the clock steps in bpm (16ths), 0 when no clock arrived lately
+    float clockBpm() const {
+        return haveStep_ && stepPeriod_ > 0 && now_ - lastStep_ < 4 * stepPeriod_ ? 15.0f * sr_ / float(stepPeriod_) : 0.0f;
+    }
+    int phraseStep() const { return stepInPhrase_; }
     State state() const { return state_; }
     int activeVoices() const;
     // Hits since the last clearHits(); at most kHitLog are kept.

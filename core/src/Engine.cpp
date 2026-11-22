@@ -625,7 +625,7 @@ void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool
     P.act = std::max(P.act, std::min(1.0f, s));
     P.restUntil = now_ + uint64_t(clampf(params.rest, 0.02f, 2.0f) * sr_);
     P.charge = 0.0f;
-    if (nHits_ < kHitLog) hits_[nHits_++] = HitInfo{ now_, i, P.x, P.y, s };
+    if (nHits_ < kHitLog) hits_[nHits_++] = HitInfo{ now_, i, P.x, P.y, s, hops };
     ++totalHits_;
 
     // pass the hit on: one link, sometimes two, chosen by dice weighted towards the closest
@@ -929,8 +929,8 @@ void Engine::updateAuto(float dt) {
                     stateTime_ = 0.0f;
                 }
                 break;
-            case State::Returning:
-                if (energy_ > 0.65f && stateTime_ > 3.0f) {
+            case State::Returning:  // 20 s cap: a steady stream of outside touches keeps energy down for good
+                if ((energy_ > 0.65f && stateTime_ > 3.0f) || stateTime_ > 20.0f) {
                     state_ = State::Apart;
                     stateTime_ = 0.0f;
                 }

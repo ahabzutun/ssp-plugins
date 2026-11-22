@@ -56,7 +56,7 @@ PARAMETER_ID(next)
 #undef PARAMETER_ID
 }  // namespace ID
 
-class PluginProcessor : public ssp::BaseProcessor, private juce::Timer {
+class PluginProcessor : public ssp::BaseProcessor {
 public:
     explicit PluginProcessor();
     explicit PluginProcessor(const AudioProcessor::BusesProperties& ioLayouts,
@@ -162,7 +162,11 @@ private:
     void applyParams(float motionCv, float stretchCv, float borrowCv, float ax, float ay, bool holdGate, bool muted);
     void applyPendingPack();
     void loadPackJob(String folder);
-    void timerCallback() override;
+    // every 2 s on its own thread (the SSP host runs no JUCE message loop, so juce::Timer never fires)
+    void housekeeping();
+    void releaseTriggers();
+    std::thread house_;
+    std::atomic<bool> quit_{ false };
     static String midiInNameFor(const String& id);
     static String midiInIdFor(const String& name);
 
@@ -213,6 +217,21 @@ private:
     std::atomic<bool> making_{ false };
     std::atomic<bool> stopRequest_{ false };
     MakeInfo make_;  // guarded by infoMutex_
+
+    // diagnostics, from the SSP's shell: touch /tmp/schwarm-debug -> state every 2 s in /tmp/schwarm-state.txt;
+    // touch /tmp/schwarm-rec -> the next 10 s of Mix L/R in /tmp/schwarm-rec.wav
+    void writeDebugState();
+    void writeRecording();
+    std::vector<float> rec_;           // interleaved L/R, preallocated
+    std::atomic<int> recState_{ 0 };   // 0 idle, 1 recording (audio thread), 2 done (timer writes it)
+    int recPos_ = 0;                   // audio thread
+    std::array<std::atomic<uint32_t>, schwarm::kMaxFragments> fragHits_{};
+    std::atomic<uint32_t> directHits_{ 0 }, chainHits_{ 0 };
+    std::array<std::atomic<uint32_t>, 6> eventCount_{};  // by BlockEvent::Kind
+    std::atomic<uint32_t> padEvents_{ 0 }, noteEvents_{ 0 }, touchInEvents_{ 0 };
+    std::atomic<bool> holdGateUi_{ false }, followUi_{ false };
+    std::atomic<float> clockBpmUi_{ 0.0f };
+    std::atomic<int> stepUi_{ 0 };
     void makePackJob(StringArray files, int fragments);
     std::mutex infoMutex_;
     PackInfo info_;

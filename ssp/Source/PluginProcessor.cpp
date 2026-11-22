@@ -42,14 +42,23 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
                                  AudioProcessorValueTreeState::ParameterLayout layout)
     : BaseProcessor(ioLayouts, std::move(layout)), params_(vts()) {
     outL_.assign(kMaxBlock, 0.0f);
+    rec_.assign(size_t(2 * 10 * 48000), 0.0f);
     outR_.assign(kMaxBlock, 0.0f);
     events_.reserve(kMaxEvents);
     init();
-    startTimer(2000);
+    house_ = std::thread([this] {
+        int tick = 0;
+        while (!quit_.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            releaseTriggers();
+            if (++tick % 20 == 0 && !quit_.load()) housekeeping();
+        }
+    });
 }
 
 PluginProcessor::~PluginProcessor() {
-    stopTimer();
+    quit_.store(true);
+    if (house_.joinable()) house_.join();
     if (maker_.joinable()) maker_.join();
     if (loader_.joinable()) loader_.join();
     // audio has stopped by now: free whatever is left in the hand-over chain
@@ -134,7 +143,6 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseFloatParameter>(ID::bpm, "Int BPM", 60.0f, 240.0f, 120.0f, 1.0f));
     params.add(std::make_unique<BaseBoolParameter>(ID::pan, "Pan", true));
     params.add(std::make_unique<BaseBoolParameter>(ID::follow, "Follow", false));
-    params.add(std::make_unique<BaseBoolParameter>(ID::msync, "Motion sync", false));
 
     // momentary soft buttons; the callbacks catch presses shorter than an audio block
     for (int i = 0; i < kTouchPads; ++i)
@@ -145,6 +153,9 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseBoolParameter>(ID::next, "Next", false, [this](const String&, bool on) {
         if (on) nextPhrase();
     }));
+    // Parameters added after 0.1 go here, at the end: the SSP stores MIDI mappings by parameter
+    // position, so inserting one earlier moves every mapping after it onto the wrong parameter.
+    params.add(std::make_unique<BaseBoolParameter>(ID::msync, "Motion sync", false));
     return params;
 }
 
@@ -364,7 +375,92 @@ void PluginProcessor::midiFromXml(XmlElement* xml) {
 }
 
 // every 2 s: if the MIDI input's id has gone (USB re-enumerated), reconnect by name
-void PluginProcessor::timerCallback() {
+void PluginProcessor::writeDebugState() {
+    String t;
+    t << "time " << Time::getCurrentTime().toString(true, true) << "\n";
+    const auto info = packInfo();
+    t << "pack " << info.path << "  fragments " << info.fragments << "  status '" << info.status << "'\n";
+    t << "audio blocks " << int(audioBlocks()) << "\n";
+    t << "clock source " << int(activeClock()) << " (0 auto 1 internal 2 clock in 3 midi)  clock bpm " << clockBpmUi_.load()
+      << "  phrase step " << stepUi_.load() << "\n";
+    t << "hold gate " << int(holdGateUi_.load()) << "  follow active " << int(followUi_.load()) << "\n";
+    t << "inputs patched:";
+    for (int i = 0; i < I_MAX; ++i)
+        if (isInputEnabled(i)) t << " " << getInputBusName(i);
+    t << "\noutputs patched:";
+    for (int i = 0; i < O_MAX; ++i)
+        if (isOutputEnabled(i)) t << " " << getOutputBusName(i);
+    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")\n";
+    t << "\nsince last dump:\n";
+    static const char* kinds[] = { "clock", "reset", "touch", "next", "follow", "stop" };
+    for (int k = 0; k < 6; ++k) t << "  " << kinds[k] << " events " << int(eventCount_[size_t(k)].exchange(0)) << "\n";
+    t << "  touches from pads " << int(padEvents_.exchange(0)) << ", midi notes " << int(noteEvents_.exchange(0))
+      << ", touch input " << int(touchInEvents_.exchange(0)) << "\n";
+    t << "  hits direct " << int(directHits_.exchange(0)) << ", by chains " << int(chainHits_.exchange(0)) << "\n  hits per fragment:";
+    for (int i = 0; i < schwarm::kMaxFragments; ++i) {
+        const uint32_t c = fragHits_[size_t(i)].exchange(0);
+        if (c) t << " " << i << ":" << int(c);
+    }
+    schwarm::Snapshot s;
+    uiSnapshot(s);
+    t << "\n\nengine: n " << s.n << "  state " << schwarm::stateName(schwarm::State(s.state)) << "  energy " << s.energy
+      << "  voices " << s.activeVoices << "  auto " << int(s.autoOn) << "  hold " << int(s.hold) << "  phrase #"
+      << int(s.phraseIndex) << " step " << s.phraseStep << "  pattern " << schwarm::patternName(s.pattern) << "\n";
+    t << "\nparameters:\n";
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<RangedAudioParameter*>(p))
+            t << "  " << rp->getParameterID() << " = " << rp->getCurrentValueAsText() << "\n";
+    File("/tmp/schwarm-state.txt").replaceWithText(t);
+}
+
+void PluginProcessor::writeRecording() {
+    File f("/tmp/schwarm-rec.wav");
+    f.deleteFile();
+    std::unique_ptr<FileOutputStream> out(f.createOutputStream());
+    if (!out) return;
+    const int frames = int(rec_.size() / 2), sr = int(sampleRate_ + 0.5f);
+    auto u32 = [&](uint32_t v) { out->writeInt(int(v)); };
+    auto u16 = [&](uint16_t v) { out->writeShort(short(v)); };
+    out->write("RIFF", 4);
+    u32(uint32_t(36 + frames * 8));
+    out->write("WAVEfmt ", 8);
+    u32(16);
+    u16(3);
+    u16(2);
+    u32(uint32_t(sr));
+    u32(uint32_t(sr * 8));
+    u16(8);
+    u16(32);
+    out->write("data", 4);
+    u32(uint32_t(frames * 8));
+    out->write(rec_.data(), rec_.size() * sizeof(float));
+}
+
+// Touch 1-6 and Next are triggers: they act when switched on. Switch them back off shortly after,
+// so a press whose release never arrives (or a MIDI mapping that only sends "on") cannot leave
+// them stuck, and the next "on" always counts.
+void PluginProcessor::releaseTriggers() {
+    auto release = [](RangedAudioParameter* p) {
+        if (p && p->getValue() > 0.5f) {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(0.0f);
+            p->endChangeGesture();
+        }
+    };
+    for (auto* p : params_.touch) release(p);
+    release(&params_.next);
+}
+
+void PluginProcessor::housekeeping() {
+    if (File("/tmp/schwarm-debug").exists()) writeDebugState();
+    if (recState_.load() == 0 && File("/tmp/schwarm-rec").exists()) {
+        File("/tmp/schwarm-rec").deleteFile();
+        recPos_ = 0;
+        recState_.store(1);
+    } else if (recState_.load() == 2) {
+        writeRecording();
+        recState_.store(0);
+    }
     const String id(getMidiInId());
     if (id.isEmpty()) return;
     const String name = midiInNameFor(id);
@@ -469,10 +565,14 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         const uint32_t v = noteFifo_[noteRead_ % kNoteFifo].load(std::memory_order_relaxed);
         const float x = jlimit(0.0f, 1.0f, (float(v >> 8) - 36.0f) / 48.0f);  // C2..C6 across the field
         addEvent(0, BlockEvent::TOUCH, x, ay, float(v & 0x7f) / 127.0f);
+        noteEvents_.fetch_add(1, std::memory_order_relaxed);
     }
     const uint32_t pads = padMask_.exchange(0, std::memory_order_acquire);
     for (int i = 0; i < kTouchPads; ++i)
-        if (pads & (1u << i)) addEvent(0, BlockEvent::TOUCH, kPadX[i], kPadY[i], vel);
+        if (pads & (1u << i)) {
+            addEvent(0, BlockEvent::TOUCH, kPadX[i], kPadY[i], vel);
+            padEvents_.fetch_add(1, std::memory_order_relaxed);
+        }
 
     int clock = jlimit(0, 3, int(val(params_.clockSrc) + 0.5f));
     if (clock == CLK_AUTO) clock = isInputEnabled(I_CLOCK) ? CLK_INPUT : midiClockRunning ? CLK_MIDI : CLK_INTERNAL;
@@ -498,7 +598,10 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         }
         if (isInputEnabled(I_TOUCH)) {
             const float v = buffer.getSample(I_TOUCH, s);
-            if (edge(v, touchHigh_)) addEvent(s, BlockEvent::TOUCH, ax, ay, jlimit(0.3f, 1.0f, v));
+            if (edge(v, touchHigh_)) {
+                addEvent(s, BlockEvent::TOUCH, ax, ay, jlimit(0.3f, 1.0f, v));
+                touchInEvents_.fetch_add(1, std::memory_order_relaxed);
+            }
         }
         if (isInputEnabled(I_NEXT) && edge(buffer.getSample(I_NEXT, s), nextHigh_)) addEvent(s, BlockEvent::NEXT);
         if (isInputEnabled(I_STOP) && edge(buffer.getSample(I_STOP, s), stopHigh_)) addEvent(s, BlockEvent::STOP);
@@ -527,6 +630,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             engine_.process(outL_.data() + pos, outR_.data() + pos, e.offset - pos);
             pos = e.offset;
         }
+        eventCount_[size_t(e.kind)].fetch_add(1, std::memory_order_relaxed);
         switch (e.kind) {
             case BlockEvent::CLOCK: engine_.clockStep(); break;
             case BlockEvent::RESET: engine_.reset(); break;
@@ -545,6 +649,8 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     for (int s = 0; s < sz; ++s) {
         while (h < nh && int(engine_.hit(h).time - blockStart) <= s) {
             const auto& hit = engine_.hit(h++);
+            if (hit.frag >= 0 && hit.frag < schwarm::kMaxFragments) fragHits_[size_t(hit.frag)].fetch_add(1, std::memory_order_relaxed);
+            (hit.hops > 0 ? chainHits_ : directHits_).fetch_add(1, std::memory_order_relaxed);
             hitTrig_ = trigLength_;
             hitX_ = hit.x;
             hitY_ = hit.y;
@@ -566,6 +672,20 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     for (int s = sz; s < buffer.getNumSamples(); ++s)  // only if the host sent more than kMaxBlock
         for (int o = 0; o < O_MAX; ++o) buffer.setSample(o, s, 0.0f);
     engine_.clearHits();
+
+    if (recState_.load(std::memory_order_acquire) == 1) {
+        const int n = std::min(sz, int(rec_.size() / 2) - recPos_);
+        for (int s = 0; s < n; ++s) {
+            rec_[size_t(2 * (recPos_ + s))] = outL_[size_t(s)];
+            rec_[size_t(2 * (recPos_ + s) + 1)] = outR_[size_t(s)];
+        }
+        recPos_ += n;
+        if (recPos_ >= int(rec_.size() / 2)) recState_.store(2, std::memory_order_release);
+    }
+    holdGateUi_.store(holdGate, std::memory_order_relaxed);
+    followUi_.store(follow, std::memory_order_relaxed);
+    clockBpmUi_.store(engine_.clockBpm(), std::memory_order_relaxed);
+    stepUi_.store(engine_.phraseStep(), std::memory_order_relaxed);
 
     phraseIndexUi_.store(engine_.phraseIndex(), std::memory_order_relaxed);
     const SpinLock::ScopedTryLockType tl(snapLock_);  // skip a frame rather than wait for the UI
