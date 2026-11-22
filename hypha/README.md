@@ -8,7 +8,6 @@ hit travels down one or two of its links and sets off a neighbour a little later
 off its own neighbours, and so on. Motion patterns move the swarm around, so the links, and with
 them the music, keep changing.
 
-Design spec: https://claude.ai/artifact/AxUzzjUgm6eCfDuq3m569w
 
 ## About
 
@@ -329,7 +328,7 @@ minutes of each.
 **On a computer**:
 ```
 python3 tools/hypha-pack.py packs/mine a.wav b.wav --fragments 128 --name "mine"
-scripts/deploy-packs.sh ssp-wifi packs
+scripts/deploy-packs.sh <ssp-host> packs
 ```
 
 Material with clear attacks chops cleanly; long smooth sounds are cut evenly. Mixing a few
@@ -368,12 +367,13 @@ scripts/   build-ssp.sh, deploy.sh, deploy-packs.sh, test.sh
 toolchain/ xcSSP-appleclang.cmake (cross-compile from macOS)
 ```
 
-Next to this folder it expects `../kette` (its core provides the dice and the WAV reader) and
-`../SSP-technobear`; `KETTE_ROOT` and `TB_SSP_ROOT` override both.
+It uses `../surge` from this repository (Surge's core provides the dice and the WAV reader), and a
+checkout of [TheTechnobear/SSP](https://github.com/TheTechnobear/SSP) next to the repository
+(`../SSP-technobear`); `KETTE_ROOT` and `TB_SSP_ROOT` override both.
 
 ```
 scripts/test.sh                  # engine tests
 scripts/test.sh packs/mine       # + 30 s renders of auto and touch mode
 scripts/build-ssp.sh             # -> build-ssp/hypha.so
-scripts/deploy.sh ssp-wifi       # -> /media/BOOT/plugins/hypha.so, then restart the SSP
+scripts/deploy.sh <ssp-host>       # -> /media/BOOT/plugins/hypha.so, then restart the SSP
 ```

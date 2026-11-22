@@ -4,7 +4,7 @@
 #   cmake --build build-ssp
 #
 # TB_SSP_ROOT points at a checkout of github.com/TheTechnobear/SSP (with submodules),
-# KETTE_ROOT at the Kette checkout (default ../../kette, next to this repo),
+# KETTE_ROOT at Surge (formerly Kette; default ../../surge in this repository),
 # which provides JUCE (his fork), the SSP SDK headers and the ssp:: base classes.
 cmake_minimum_required(VERSION 3.15)
 project(schwarm_ssp VERSION 0.1.0)
@@ -16,7 +16,12 @@ if (NOT TB_SSP_ROOT)
     if (DEFINED ENV{TB_SSP_ROOT})
         set(TB_SSP_ROOT $ENV{TB_SSP_ROOT})
     else ()
-        set(TB_SSP_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../SSP-technobear)
+        # next to this repository (ssp-plugins/<module>/ssp -> ../../../SSP-technobear), or next to the module
+        if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../../../SSP-technobear)
+            set(TB_SSP_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../SSP-technobear)
+        else ()
+            set(TB_SSP_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../SSP-technobear)
+        endif ()
     endif ()
 endif ()
 get_filename_component(TB_SSP_ROOT ${TB_SSP_ROOT} ABSOLUTE)
@@ -36,7 +41,7 @@ if (NOT KETTE_ROOT)
     if (DEFINED ENV{KETTE_ROOT})
         set(KETTE_ROOT $ENV{KETTE_ROOT})
     else ()
-        set(KETTE_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../kette)
+        set(KETTE_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../surge)   # Surge, in this repository
     endif ()
 endif ()
 get_filename_component(KETTE_ROOT ${KETTE_ROOT} ABSOLUTE)

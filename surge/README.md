@@ -4,7 +4,6 @@ A chain-reaction drum machine for the Percussa SSP (formerly called *Kette*). Ei
 each wire has a probability, a delay and a velocity, so patterns build themselves and keep changing.
 All randomness is seeded, so a pattern can be locked and recalled exactly.
 
-Design spec: https://claude.ai/artifact/BYCNCE2fDdHqBALb7xVtnF
 
 ## Layout
 
@@ -20,8 +19,8 @@ Design spec: https://claude.ai/artifact/BYCNCE2fDdHqBALb7xVtnF
 
 - SSP buildroot in `~/SDKs/buildroot/arm-rockchip-linux-gnueabihf_sdk-buildroot`
 - `brew install cmake ninja arm-linux-gnueabihf-binutils`
-- A checkout of [TheTechnobear/SSP](https://github.com/TheTechnobear/SSP) with submodules, by default at
-  `../SSP-technobear` (override with `TB_SSP_ROOT`)
+- A checkout of [TheTechnobear/SSP](https://github.com/TheTechnobear/SSP) with submodules, by default
+  next to this repository (`../SSP-technobear`; override with `TB_SSP_ROOT`)
 
 ## Build
 
