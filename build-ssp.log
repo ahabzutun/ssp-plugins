@@ -1,0 +1,28 @@
+[0/2] Re-checking globbed directories...
+[1/2] Re-running CMake...
+using TB_SSP_ROOT : /Users/maxe/projects/eurorack/SSP-technobear
+-- Checking for module 'libcurl'
+--   Package 'libcurl' not found
+-- Checking for modules 'webkit2gtk-4.0;gtk+-x11-3.0'
+--   Package 'webkit2gtk-4.0' not found
+--   Package 'gtk+-x11-3.0' not found
+-- Configuring juceaide
+-- Building juceaide
+-- Exporting juceaide
+-- Testing juceaide
+-- Finished setting up juceaide
+-- Configuring done (0.6s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/maxe/projects/eurorack/kette/build-ssp
+[0/4] Re-checking globbed directories...
+[1/12] Building CXX object CMakeFiles/KETTE.dir/Source/SSPApi.cpp.o
+[2/12] Building CXX object CMakeFiles/KETTE.dir/Source/PluginMiniEditor.cpp.o
+[3/12] Building CXX object CMakeFiles/KETTE.dir/Source/WireView.cpp.o
+[4/12] Building CXX object CMakeFiles/KETTE_VST3.dir/Source/SSPApi.cpp.o
+[5/12] Building CXX object CMakeFiles/KETTE.dir/Source/KitBrowser.cpp.o
+[6/12] Building CXX object CMakeFiles/KETTE.dir/Source/PluginEditor.cpp.o
+[7/12] Building CXX object CMakeFiles/KETTE.dir/Source/PluginProcessor.cpp.o
+[8/12] Linking CXX static library KETTE_artefacts/Release/libkette_SharedCode.a
+[9/12] Linking CXX shared module KETTE_artefacts/Release/VST3/kette.vst3/Contents/armv7l-linux/kette.so
+removing moduleinfo.json
+built build-ssp/kette.so (9.9M)

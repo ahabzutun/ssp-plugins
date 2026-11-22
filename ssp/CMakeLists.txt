@@ -1,0 +1,76 @@
+# Surge SSP plugin (formerly Kette), cross-compiled against TheTechnobear's SSP framework.
+#
+#   cmake -S ssp -B build-ssp -G Ninja -DCMAKE_TOOLCHAIN_FILE=toolchain/xcSSP-appleclang.cmake
+#   cmake --build build-ssp
+#
+# TB_SSP_ROOT points at a checkout of github.com/TheTechnobear/SSP (with submodules),
+# which provides JUCE (his fork), the SSP SDK headers and the ssp:: base classes.
+cmake_minimum_required(VERSION 3.15)
+project(surge_ssp VERSION 0.1.0)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if (NOT TB_SSP_ROOT)
+    if (DEFINED ENV{TB_SSP_ROOT})
+        set(TB_SSP_ROOT $ENV{TB_SSP_ROOT})
+    else ()
+        set(TB_SSP_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../SSP-technobear)
+    endif ()
+endif ()
+get_filename_component(TB_SSP_ROOT ${TB_SSP_ROOT} ABSOLUTE)
+if (NOT EXISTS ${TB_SSP_ROOT}/technobear/common/ssp/BaseProcessor.h)
+    message(FATAL_ERROR "TheTechnobear SSP checkout not found at ${TB_SSP_ROOT} (set TB_SSP_ROOT)")
+endif ()
+message("using TB_SSP_ROOT : ${TB_SSP_ROOT}")
+
+# same definitions as TheTechnobear's top-level CMakeLists for an SSP build
+add_subdirectory(${TB_SSP_ROOT}/juce juce)
+string(TIMESTAMP TB_BUILD_DATE "%y%m%d")
+add_definitions(-DTB_BUILD_DATE="${TB_BUILD_DATE}")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DJUCE_DISABLE_JUCE_VERSION_PRINTING=1 -DTARGET_SSP=1 -DCOMPACT_UI_SCALE=2")
+
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../core core)
+
+juce_add_plugin(SURGE
+        COMPANY_NAME "ahabzutun"
+        DESCRIPTION "chain-reaction drum machine"
+        COPY_PLUGIN_AFTER_BUILD FALSE
+        PLUGIN_MANUFACTURER_CODE AhZt
+        PLUGIN_CODE Srge
+        FORMATS VST3
+        VST3_AUTO_MANIFEST FALSE
+        PRODUCT_NAME "surge")
+
+# TheTechnobear's common sources, listed relative to his plugin folders: rebase them on TB_SSP_ROOT
+set(TB_COMMON ${TB_SSP_ROOT}/technobear/common)
+include(${TB_COMMON}/CMakeLists.txt)
+list(TRANSFORM COMMON_SRC REPLACE "^\\.\\./common" "${TB_COMMON}")
+
+target_include_directories(SURGE PRIVATE
+        ${TB_COMMON}
+        ${TB_SSP_ROOT}/external/readerwriterqueue)
+
+target_sources(SURGE
+        PUBLIC
+        Source/SSPApi.cpp
+        PRIVATE
+        Source/PluginEditor.cpp
+        Source/KitBrowser.cpp
+        Source/MakeView.cpp
+        Source/WireView.cpp
+        Source/PluginMiniEditor.cpp
+        Source/PluginProcessor.cpp
+        ${COMMON_SRC})
+
+target_compile_definitions(SURGE
+        PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0)
+
+target_link_libraries(SURGE PRIVATE
+        kette_core
+        juce::juce_audio_utils)
+
+set_target_properties(SURGE_VST3 PROPERTIES PREFIX "")

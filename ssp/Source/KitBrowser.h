@@ -1,0 +1,49 @@
+#pragma once
+
+#include <functional>
+#include <vector>
+
+#include "PluginProcessor.h"
+#include "ssp/editors/BaseEditor.h"
+
+// Kit chooser: lists the folders under PluginProcessor::kitsRoot(), shows which WAV
+// would go to which box, and loads the chosen one. The second line opens the kit maker.
+//   any encoder / up-down buttons : move through the list
+//   encoder push                  : load
+// The outer editor maps the shift buttons to Load and Back.
+class KitBrowser : public ssp::BaseEditor {
+public:
+    KitBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake);
+
+    void editorShown() override;
+    void drawView(Graphics& g) override;
+
+    void onEncoder(unsigned enc, float v) override;
+    void onEncoderSwitch(unsigned enc, bool v) override;
+    void onUpButton(bool v) override;
+    void onDownButton(bool v) override;
+
+    void loadSelected();
+
+private:
+    using base_type = ssp::BaseEditor;
+
+    struct Entry {
+        String name;
+        String path;  // "" = test sounds
+        std::array<std::string, kette::kBoxes> boxes;  // file per box, for the preview
+        bool make = false;  // "+ new kit": opens the maker instead of loading
+    };
+
+    void scan();
+    void move(int delta);
+
+    PluginProcessor& processor_;
+    std::function<void()> onDone_, onMake_;
+    std::vector<Entry> entries_;
+    int selected_ = 0;
+    int offset_ = 0;
+    static constexpr int kRows = 9;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(KitBrowser)
+};
