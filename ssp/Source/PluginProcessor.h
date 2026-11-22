@@ -52,6 +52,9 @@ PARAMETER_ID(follow)
 PARAMETER_ID(msync)
 PARAMETER_ID(tcircle)
 PARAMETER_ID(notes)
+PARAMETER_ID(depth)
+PARAMETER_ID(attrz)
+PARAMETER_ID(view)
 // buttons
 PARAMETER_ID(touch)  // touch1..touch6
 PARAMETER_ID(next)
@@ -88,6 +91,8 @@ public:
         I_FOLLOW_L,
         I_FOLLOW_R,
         I_STOP,  // trigger: silence now; while high: nothing new sounds
+        I_DEPTH,
+        I_ATTR_Z,
         I_MAX
     };
     enum { O_MIX_L, O_MIX_R, O_HIT, O_HIT_X, O_HIT_Y, O_ENERGY, O_LEFT, O_RIGHT, O_MAX };
@@ -103,7 +108,7 @@ public:
         Parameter &stretch, &grain, &gspread, &borrow;
         Parameter &pitch, &delay, &sync, &level;
         Parameter &autoOn, &bars, &hold, &seed;
-        Parameter &clockSrc, &bpm, &pan, &follow, &msync, &tcircle, &notes;
+        Parameter &clockSrc, &bpm, &pan, &follow, &msync, &tcircle, &notes, &depth, &attrZ, &view;
         std::array<Parameter*, kTouchPads> touch{};
         Parameter& next;
     } params_;
@@ -192,6 +197,7 @@ private:
 
     // outputs
     int hitTrig_ = 0, leftTrig_ = 0, rightTrig_ = 0, trigLength_ = 240;
+    float depthCv_ = 0.0f, attrZCv_ = 0.0f;  // read once per block
     float hitX_ = 0.0f, hitY_ = 0.0f;
 
     // from other threads

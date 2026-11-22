@@ -209,6 +209,38 @@ void patternPos(int pat, int i, int n, float hx, float hy, float t, float ox, fl
     y = clampf(y, 0.03f, 0.97f);
 }
 
+// Depth (0 = front, 1 = back) pattern `pat` wants for particle i at screen position (x, y).
+float patternZ(int pat, int i, int n, float hz, float t, float x, float y, float ox, float oy) {
+    const float u = (float(i) + 0.5f) / float(std::max(1, n));
+    switch (pat) {
+        case P_ORBIT:
+        case P_RING:
+        case P_SPIRAL:
+        case P_VORTEX:
+        case P_PLANETS:  // the round patterns tilt back and forth, like a turning plate
+            return 0.5f + 1.1f * (y - oy) * std::sin(0.15f * t) + 0.6f * (x - ox) * std::sin(0.09f * t + 1.0f);
+        case P_BREATHE:
+        case P_PULSE:
+        case P_SCATTER:  // breathe in depth too
+            return 0.5f + (hz - 0.5f) * (0.55f + 0.45f * std::sin(0.4f * t)) * 1.6f;
+        case P_TIDE:
+        case P_PENDULUM:
+        case P_WEAVE:
+        case P_SHEAR:
+        case P_LANES:  // a wave rolling through, front to back
+            return hz + 0.3f * std::sin(kTwoPi * (0.1f * t + x));
+        case P_LATTICE:  // two layers once there are more than 64 particles
+            return n > 64 ? 0.25f + 0.5f * float((i / 64) % 2) : hz;
+        case P_RAIN:
+        case P_COLUMNS:
+            return hz + 0.25f * std::sin(0.3f * t + 6.0f * x);
+        case P_REST:
+            return hz;
+        default:  // the rest drift slowly in depth, each at its own phase
+            return hz + 0.3f * std::sin(0.2f * t + 3.0f * u * kTwoPi);
+    }
+}
+
 }  // namespace
 
 const char* patternName(int p) {
@@ -281,6 +313,8 @@ void Engine::setPack(const Pack* pack) {
         P = Particle{};
         P.x = f.homeX;
         P.y = f.homeY;
+        homeZ_[i] = 0.1f + 0.8f * (1.0f - clampf(f.feat[0], 0.0f, 1.0f));  // quiet = further back
+        P.z = homeZ_[i];
     }
     for (int i = 0; i < n_; ++i)
         for (int j = 0; j < n_; ++j) {
@@ -432,6 +466,8 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
         const double end = len - 1.0;
         for (; s < m; ++s) {
             float x = readFrag(own, len, ilen, p, v.reverse);
+            v.lp += v.lpA * (x - v.lp);
+            x = v.lp;
             p += v.rate;
             if (v.fading) {
                 fade -= v.fadeStep;
@@ -500,6 +536,8 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
             return;
         }
         out *= v.vel;
+        v.lp += v.lpA * (out - v.lp);
+        out = v.lp;
         if (v.fading) {
             v.fade -= v.fadeStep;
             if (v.fade <= 0.0f) {
@@ -576,6 +614,14 @@ void Engine::startVoice(int frag, float vel, float pitchOffset, bool reverse) {
         v.gL = std::cos(a);
         v.gR = std::sin(a);
     }
+    // depth: up to 55 % quieter and a low-pass from 16 kHz down to ~1.1 kHz at the back
+    const float far = clampf(params.depth, 0.0f, 1.0f) * clampf(p_[frag].z, 0.0f, 1.0f);
+    const float g = 1.0f - 0.55f * far;
+    v.gL *= g;
+    v.gR *= g;
+    const float fc = std::min(16000.0f * std::pow(1.0f / 14.0f, far), 0.45f * sr_);
+    v.lpA = far < 0.02f ? 1.0f : 1.0f - std::exp(-kTwoPi * fc / sr_);
+    v.lp = 0.0f;
 }
 
 // ---------------------------------------------------------------- network
@@ -733,6 +779,7 @@ void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool
 void Engine::updateLinks() {
     const int k = std::min(std::clamp(params.reach, 2, kMaxLinks), n_ - 1);
     const float like = clampf(params.likeness, 0.0f, 1.0f);
+    const float depth = clampf(params.depth, 0.0f, 1.0f);
     for (int i = 0; i < n_; ++i) {
         Particle& P = p_[i];
         P.nLinks = 0;
@@ -741,8 +788,8 @@ void Engine::updateLinks() {
         int bestI[kMaxLinks], cnt = 0;
         for (int j = 0; j < n_; ++j) {
             if (j == i) continue;
-            const float dx = p_[j].x - P.x, dy = p_[j].y - P.y;
-            const float fd = std::sqrt(dx * dx + dy * dy);
+            const float dx = p_[j].x - P.x, dy = p_[j].y - P.y, dz = (p_[j].z - P.z) * depth;
+            const float fd = std::sqrt(dx * dx + dy * dy + dz * dz);
             const float d = fd + like * featDist_[i][j];
             if (cnt == k && d >= bestD[k - 1]) continue;
             int pos = cnt < k ? cnt++ : k - 1;
@@ -812,6 +859,7 @@ void Engine::stepMotion(float dt) {
     const float motion = clampf(params.motion * mScale_, 0.0f, 1.0f);
     const float ax = clampf(params.attrX, 0.0f, 1.0f), ay = clampf(params.attrY, 0.0f, 1.0f);
     const float radius = clampf(params.radius, 0.02f, 0.6f);
+    const float az = clampf(params.attrZ, 0.0f, 1.0f);
     const float damp = std::pow(0.88f, dt * 120.0f), maxSpeed = 0.8f;
 
     for (int i = 0; i < n_; ++i) {
@@ -822,15 +870,22 @@ void Engine::stepMotion(float dt) {
         patternPos(patTo_, i, n_, f.homeX, f.homeY, t, ax, ay, tx, ty);
         float gx = f.homeX + ((fx + (tx - fx) * b) - f.homeX) * motion;
         float gy = f.homeY + ((fy + (ty - fy) * b) - f.homeY) * motion;
+        const float hz = homeZ_[i];
+        const float fz = patternZ(patFrom_, i, n_, hz, t, fx, fy, ax, ay), tz = patternZ(patTo_, i, n_, hz, t, tx, ty, ax, ay);
+        float gz = hz + ((fz + (tz - fz) * b) - hz) * motion;
         gx += (ax - gx) * pull_;  // merging: the swarm gathers at the attractor
         gy += (ay - gy) * pull_;
+        gz += (az - gz) * pull_;
         // gravity: full pull inside the circle, fading out to twice its radius
         const float dx = P.x - ax, dy = P.y - ay, d = std::sqrt(dx * dx + dy * dy);
         if (d < 2.0f * radius) {
             const float k = 0.75f * smoothstep(2.0f - d / radius);
             gx += (ax - gx) * k;
             gy += (ay - gy) * k;
+            gz += (az - gz) * k;
         }
+        P.vz = (P.vz + (gz - P.z) * 16.0f * dt) * damp;
+        P.z = clampf(P.z + P.vz * dt, 0.0f, 1.0f);
         P.vx = (P.vx + (gx - P.x) * 16.0f * dt) * damp;
         P.vy = (P.vy + (gy - P.y) * 16.0f * dt) * damp;
         const float sp = std::sqrt(P.vx * P.vx + P.vy * P.vy);
@@ -1041,6 +1096,7 @@ void Engine::snapshot(Snapshot& s) const {
     for (int i = 0; i < n_; ++i) {
         const Particle& P = p_[i];
         s.x[i] = P.x;
+        s.z[i] = P.z;
         s.y[i] = P.y;
         s.size[i] = P.size;
         s.act[i] = P.act;
@@ -1060,6 +1116,8 @@ void Engine::snapshot(Snapshot& s) const {
     s.hold = params.hold;
     s.pattern = patTo_;
     s.tempo = tempoScale_;
+    s.depth = params.depth;
+    s.attrZ = params.attrZ;
 }
 
 }  // namespace schwarm

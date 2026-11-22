@@ -81,6 +81,7 @@ Push an encoder while turning for fine steps.
 | AUTO    | Auto      | Phrase bars | Hold         | Seed        |
 | CLOCK   | Clock     | Int BPM     | Sync         | Motion sync |
 | INPUT   | Follow    | Touch circle | Notes       |             |
+| DEPTH   | Depth     | Attract Z   | View         |             |
 
 **PLAY**
 - *Attract X / Y*: where the attractor sits (0–1 across / down the field).
@@ -148,6 +149,20 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
   across the field, left to right. *pitch*: every note plays inside the circle, transposed by the
   note (C4 = as recorded, C5 = an octave up); the chain it starts keeps that transposition.
 
+**DEPTH**: the swarm is three-dimensional, and depth is heard.
+- *Depth*: how deep the swarm is. 0 = flat. Higher: particles spread front to back, links use the
+  real 3D distance (so two particles on top of each other on screen can be far apart), and a
+  particle further back sounds quieter and darker (at full Depth up to about half as loud, with
+  the highs rolled off to ~1 kHz). Each fragment's home depth comes from its loudness: quiet
+  fragments live at the back. Patterns move in depth too: the round ones tilt like a turning
+  plate, breathe breathes front to back, the waves roll through, lattice gets a second layer
+  with more than 64 fragments.
+- *Attract Z*: the attractor's depth (0 = front, 1 = back). Gravity and the merging state pull the
+  swarm to that depth too, so moving it brings sounds forward or sends them back.
+- *View*: turn the picture around the vertical axis (−180° to 180°). Only the picture turns; the
+  sound and where pads and touches land stay the same. At View 0 (from the front) depth shows as
+  size and shade: smaller and dimmer = further back.
+
 **Buttons**
 - 1–6: touch pads (fixed spots). 7: **Hold** (on/off). 8: **Next** phrase.
 - *Touch circle* has no button; it is on the INPUT page (encoder 2) for MIDI learn.
@@ -194,6 +209,8 @@ how often the same particle can sound, and the pattern which particles are neigh
 | Next | trigger: next phrase |
 | Follow L, Follow R | audio for Follow |
 | Stop | trigger: silence now. While high, nothing new sounds |
+| Depth | CV added to Depth (+5 V = full) |
+| Attract Z | CV added to Attract Z (±5 V = ±half the depth) |
 
 | output | |
 |---|---|

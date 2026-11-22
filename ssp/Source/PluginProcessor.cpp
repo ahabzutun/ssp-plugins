@@ -99,6 +99,9 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       msync(*apvt.getParameter(ID::msync)),
       tcircle(*apvt.getParameter(ID::tcircle)),
       notes(*apvt.getParameter(ID::notes)),
+      depth(*apvt.getParameter(ID::depth)),
+      attrZ(*apvt.getParameter(ID::attrz)),
+      view(*apvt.getParameter(ID::view)),
       next(*apvt.getParameter(ID::next)) {
     for (int i = 0; i < kTouchPads; ++i) touch[i] = apvt.getParameter(String(ID::touch) + String(i + 1));
 }
@@ -164,12 +167,18 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     // MIDI notes (note input on in the MIDI settings): "place" = C2..C6 across the field,
     // "pitch" = play inside the circle, transposed by the note (C4 = as recorded)
     params.add(std::make_unique<BaseChoiceParameter>(ID::notes, "Notes", StringArray{ "place", "pitch" }, 0));
+    // depth (0.4): how deep the swarm is (0 = flat), the attractor's depth, and the view angle
+    // (the view only turns the picture, it does not change the sound)
+    params.add(std::make_unique<BaseFloatParameter>(ID::depth, "Depth", 0.0f, 1.0f, 0.5f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::attrz, "Attract Z", 0.0f, 1.0f, 0.5f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::view, "View", -180.0f, 180.0f, 0.0f, 1.0f));
     return params;
 }
 
 const String PluginProcessor::getInputBusName(int i) {
     static const char* names[I_MAX] = { "Clock",    "Reset",   "Touch",  "Attract X", "Attract Y", "Motion",
-                                        "Stretch", "Borrow",  "Hold",   "Next",      "Follow L",  "Follow R", "Stop" };
+                                        "Stretch", "Borrow",  "Hold",   "Next",      "Follow L",  "Follow R", "Stop",
+                                        "Depth",    "Attract Z" };
     return i >= 0 && i < I_MAX ? String(names[i]) : "ZZIn-" + String(i);
 }
 
@@ -519,6 +528,8 @@ void PluginProcessor::applyParams(float motionCv, float stretchCv, float borrowC
     p.hold = val(params_.hold) > 0.5f || holdGate;
     p.pan = val(params_.pan) > 0.5f;
     p.motionSync = val(params_.msync) > 0.5f;
+    p.depth = jlimit(0.0f, 1.0f, val(params_.depth) + depthCv_);
+    p.attrZ = jlimit(0.0f, 1.0f, val(params_.attrZ) + attrZCv_ * 0.5f);
     p.mute = muted;
 }
 
@@ -636,6 +647,8 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         fy = jlimit(0.0f, 1.0f, follower_.level() + cvY * 0.5f);
     }
     if (!isInputEnabled(I_STOP)) stopHigh_ = false;
+    depthCv_ = cv(I_DEPTH);
+    attrZCv_ = cv(I_ATTR_Z);
     applyParams(cv(I_MOTION), cv(I_STRETCH), cv(I_BORROW), fx, fy, holdGate, stopHigh_);
 
     // render in segments between events (events_ is in time order)

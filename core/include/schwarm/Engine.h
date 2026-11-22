@@ -67,6 +67,10 @@ struct Params {
     float radius = 0.2f;               // 0.02..0.6
     float velocity = 0.8f;             // touch velocity 0..1
     bool mute = false;  // nothing new sounds (STOP gate held)
+    // depth (0.4): how deep the swarm is. 0 = flat; 1 = full depth, and a particle at the back
+    // sounds quieter and darker. attrZ: the attractor's depth (0 = front, 1 = back)
+    float depth = 0.5f;
+    float attrZ = 0.5f;
     // autonomous
     bool autoOn = false;
     bool hold = false;
@@ -75,7 +79,7 @@ struct Params {
 
 struct Snapshot {
     int n = 0;
-    std::array<float, kMaxFragments> x{}, y{}, size{}, act{};
+    std::array<float, kMaxFragments> x{}, y{}, z{}, size{}, act{};
     std::array<std::array<uint8_t, kMaxLinks>, kMaxFragments> links{};
     int nLinks = 0;
     struct Borrow {
@@ -93,6 +97,7 @@ struct Snapshot {
     bool autoOn = false, hold = false;
     int pattern = 0;
     float tempo = 1.0f;  // motion speed factor from the clock (1 without Motion sync)
+    float depth = 0.5f, attrZ = 0.5f;
 };
 
 struct HitInfo {
@@ -166,7 +171,7 @@ public:
 
 private:
     struct Particle {
-        float x = 0.5f, y = 0.5f, vx = 0, vy = 0;
+        float x = 0.5f, y = 0.5f, z = 0.5f, vx = 0, vy = 0, vz = 0;
         float size = 1.0f, act = 0.0f, charge = 0.0f;
         uint8_t chargeHops = 0;
         float chargePitch = 0;
@@ -199,6 +204,7 @@ private:
         bool on = false, fading = false, granular = false, reverse = false, plainOn = true;
         int frag = 0;
         float vel = 0, gL = 0.7071f, gR = 0.7071f, rate = 1;
+        float lp = 0, lpA = 1;  // depth: one-pole low-pass (lpA 1 = open)
         double plainPos = 0, cursor = 0;
         float plainFade = 1, stretchSm = 1, stretchFactor = 1, share = 0;
         int age = 0, grainTimer = 0, borrowFrag = -1;
@@ -246,6 +252,7 @@ private:
     int n_ = 0;
     std::array<Particle, kMaxFragments> p_{};
     std::array<std::array<float, kMaxFragments>, kMaxFragments> featDist_{};
+    std::array<float, kMaxFragments> homeZ_{};  // quieter fragments sit further back
     std::array<Event, kQueue> queue_{};
     std::array<Voice, kVoiceSlots> voices_{};
     kette::Rng rng_;

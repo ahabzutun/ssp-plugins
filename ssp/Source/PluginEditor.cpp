@@ -8,8 +8,8 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kPageNames[] = { "PLAY", "NETWORK", "MOTION", "SOUND", "TONE", "AUTO", "CLOCK", "INPUT" };
-constexpr int kPages = 8;
+const char* kPageNames[] = { "PLAY", "NETWORK", "MOTION", "SOUND", "TONE", "AUTO", "CLOCK", "INPUT", "DEPTH" };
+constexpr int kPages = 9;
 const char* kClockNames[] = { "auto", "internal", "clock in", "midi" };
 
 // field area (the parameter row starts at y 380)
@@ -50,6 +50,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     addParamPage(c(pr.autoOn, 1.0f, 1.0f), c(pr.bars, 1.0f, 1.0f), c(pr.hold, 1.0f, 1.0f), c(pr.seed, 1.0f, 1.0f));
     addParamPage(c(pr.clockSrc, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f), c(pr.sync, 1.0f, 1.0f), c(pr.msync, 1.0f, 1.0f));
     addParamPage(c(pr.follow, 1.0f, 1.0f), c(pr.tcircle, 1.0f, 1.0f), c(pr.notes, 1.0f, 1.0f), nullptr);
+    addParamPage(c(pr.depth, 0.05f, 0.01f), c(pr.attrZ, 0.05f, 0.01f), c(pr.view, 5.0f, 1.0f), nullptr);
 
     std::shared_ptr<bcontrol_type> b[8];
     for (int i = 0; i < PluginProcessor::kTouchPads; ++i)
@@ -88,12 +89,30 @@ void MainView::drawField(Graphics& g) {
         if (s.n == 0) return;
     }
 
-    // touch pads: where the soft buttons strike
+    // 3D -> screen: turn around the vertical axis by View (does not change the sound). Seen from
+    // the front (View 0) depth shows as size and shade: smaller and dimmer = further back.
+    const float yaw = val(processor_.params_.view) * 0.01745329f, cy = std::cos(yaw), sy = std::sin(yaw);
+    const float depth = jlimit(0.0f, 1.0f, s.depth);
+    struct P2 {
+        float x, y, back;  // back: 0 front .. 1 back, after turning
+    };
+    auto project = [&](float x, float y, float z) {
+        const float X = x - 0.5f, Z = (z - 0.5f) * depth;
+        const float xr = X * cy + Z * sy, zr = -X * sy + Z * cy;
+        return P2{ fieldX(jlimit(0.0f, 1.0f, 0.5f + xr)), fieldY(y), jlimit(0.0f, 1.0f, 0.5f + zr) };
+    };
+    P2 pp[schwarm::kMaxFragments];
+    for (int i = 0; i < s.n; ++i) pp[i] = project(s.x[i], s.y[i], s.z[i]);
+
+    // touch pads: where the soft buttons strike (they work on the front plane: left/right, up/down)
     static const float padX[] = { 0.17f, 0.5f, 0.83f }, padY[] = { 0.3f, 0.7f };
     {
         Path pads;
         for (float py : padY)
-            for (float px : padX) pads.addEllipse(fieldX(px) - 10, fieldY(py) - 10, 20, 20);
+            for (float px : padX) {
+                const auto q = project(px, py, 0.5f);
+                pads.addEllipse(q.x - 10, q.y - 10, 20, 20);
+            }
         g.setColour(kDim);
         g.strokePath(pads, PathStrokeType(1.0f));
     }
@@ -112,8 +131,8 @@ void MainView::drawField(Graphics& g) {
             }
             const float a = std::max(s.act[i], s.act[j]);
             Path& p = links[a > 0.5f ? 2 : a > 0.12f ? 1 : 0];
-            p.startNewSubPath(fieldX(s.x[i]), fieldY(s.y[i]));
-            p.lineTo(fieldX(s.x[j]), fieldY(s.y[j]));
+            p.startNewSubPath(pp[i].x, pp[i].y);
+            p.lineTo(pp[j].x, pp[j].y);
         }
     }
     g.setColour(kLink.withAlpha(0.45f));
@@ -129,27 +148,32 @@ void MainView::drawField(Graphics& g) {
         for (int b = 0; b < s.nBorrows; ++b) {
             const auto& br = s.borrows[b];
             if (br.from >= s.n || br.to >= s.n) continue;
-            borrows.startNewSubPath(fieldX(s.x[br.from]), fieldY(s.y[br.from]));
-            borrows.lineTo(fieldX(s.x[br.to]), fieldY(s.y[br.to]));
+            borrows.startNewSubPath(pp[br.from].x, pp[br.from].y);
+            borrows.lineTo(pp[br.to].x, pp[br.to].y);
         }
         g.setColour(kAccent.withAlpha(0.8f));
         g.strokePath(borrows, PathStrokeType(3.0f));
     }
 
-    // particles, batched into four paths by activity
-    Path dots[4];
+    // particles, batched by depth (3 bands, drawn back to front) and activity (4 shades)
+    Path dots[3][4];
     for (int i = 0; i < s.n; ++i) {
         const float a = std::min(1.0f, s.act[i]);
-        const float r = 4.0f + 4.0f * std::min(2.0f, s.size[i]) + 7.0f * a;
-        dots[std::min(3, int(a * 4.0f))].addEllipse(fieldX(s.x[i]) - r, fieldY(s.y[i]) - r, 2 * r, 2 * r);
+        const float near = 1.25f - 0.6f * pp[i].back;  // 1.25 at the front .. 0.65 at the back
+        const float r = (4.0f + 4.0f * std::min(2.0f, s.size[i]) + 7.0f * a) * near;
+        const int band = std::min(2, int(pp[i].back * 3.0f));
+        dots[band][std::min(3, int(a * 4.0f))].addEllipse(pp[i].x - r, pp[i].y - r, 2 * r, 2 * r);
     }
-    for (int b = 0; b < 4; ++b) {
-        g.setColour(kParticle.interpolatedWith(kHot, float(b) / 3.0f));
-        g.fillPath(dots[b]);
-    }
+    for (int band = 2; band >= 0; --band)
+        for (int b = 0; b < 4; ++b) {
+            const Colour c = kParticle.interpolatedWith(kHot, float(b) / 3.0f);
+            g.setColour(c.interpolatedWith(kDim, 0.25f * float(band)));
+            g.fillPath(dots[band][b]);
+        }
 
-    // attractor and its radius
-    const float ax = fieldX(s.attrX), ay = fieldY(s.attrY);
+    // attractor and its radius, at its depth
+    const auto at = project(s.attrX, s.attrY, s.attrZ);
+    const float ax = at.x, ay = at.y;
     g.setColour(kAccent);
     g.drawEllipse(ax - s.radius * kFw, ay - s.radius * kFh, 2 * s.radius * kFw, 2 * s.radius * kFh, 1.5f);
     g.drawLine(ax - 12, ay, ax + 12, ay, 2.0f);

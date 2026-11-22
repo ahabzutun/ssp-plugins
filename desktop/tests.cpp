@@ -406,6 +406,7 @@ void allPatternsBoundedAndDistinct() {
             for (int i = 0; i < s.n; ++i) {
                 CHECK(std::isfinite(s.x[i]) && std::isfinite(s.y[i]));
                 CHECK(s.x[i] >= 0.0f && s.x[i] <= 1.0f && s.y[i] >= 0.0f && s.y[i] <= 1.0f);
+                CHECK(s.z[i] >= 0.0f && s.z[i] <= 1.0f && std::isfinite(s.z[i]));
                 xy.push_back(s.x[i]);
                 xy.push_back(s.y[i]);
             }
@@ -491,6 +492,31 @@ void touchesVary() {
     CHECK(distinct(circle) >= 3);
 }
 
+// depth: a fragment at the back sounds quieter (and darker) with Depth up, unchanged with Depth 0
+void depthIsHeard() {
+    Pack p = makePack(12);
+    for (auto& f : p.fragments) f.feat[0] = 0.0f;  // all quiet: all at the back
+    float peaks[2];
+    for (int k = 0; k < 2; ++k) {
+        Engine e;
+        e.prepare(kSr);
+        e.setPack(&p);
+        e.params.pattern = P_REST;
+        e.params.spread = 0.0f;
+        e.params.depth = k ? 1.0f : 0.0f;
+        e.touchFragment(3, 1.0f);
+        std::vector<float> L(64), R(64);
+        float pk = 0.0f;
+        for (int s = 0; s < int(0.3f * kSr); s += 64) {
+            e.process(L.data(), R.data(), 64);
+            for (int i = 0; i < 64; ++i) pk = std::max(pk, std::fabs(L[i]) + std::fabs(R[i]));
+        }
+        peaks[k] = pk;
+    }
+    CHECK(peaks[0] > 0.01f);
+    CHECK(peaks[1] < peaks[0] * 0.6f);
+}
+
 int main() {
     struct {
         const char* name;
@@ -513,6 +539,7 @@ int main() {
         { "all patterns bounded and distinct", allPatternsBoundedAndDistinct },
         { "the attractor gathers, breathe centres on it", attractorGathers },
         { "touches move through the neighbourhood", touchesVary },
+        { "depth is heard", depthIsHeard },
     };
     for (auto& t : tests) {
         const int before = failures;
