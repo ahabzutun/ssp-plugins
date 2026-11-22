@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-schwarm-pack: turn a few audio files into a Schwarm pack folder.
+hypha-pack: turn a few audio files into a Hypha pack folder.
 
-    python3 tools/schwarm-pack.py <pack-folder> <file.wav> [<file.wav> ...] [--fragments 128] (up to 128) [--name NAME]
+    python3 tools/hypha-pack.py <pack-folder> <file.wav> [<file.wav> ...] [--fragments 128] (up to 128) [--name NAME]
 
 Writes <pack-folder>/audio.wav (all fragments back to back, mono, 48 kHz, 32-bit float),
 fragments.txt (start length source loud bright noisy len pitch homeX homeY per line) and pack.txt.

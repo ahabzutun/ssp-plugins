@@ -8,8 +8,8 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kPageNames[] = { "PLAY", "MODE", "FIELD", "SOUND", "TONE", "AUTO", "CLOCK", "INPUT", "SPACE", "MORE", "LEARN" };
-constexpr int kPages = 11;
+const char* kPageNames[] = { "POINT", "MODE", "FIELD", "SOUND", "TONE", "AUTO", "CLOCK", "INPUT", "SPACE", "MORE" };
+constexpr int kPages = 10;
 const char* kClockNames[] = { "auto", "internal", "clock in", "midi" };
 const char* kStateNames[] = { "APART", "MERGING", "RETURNING" };
 
@@ -62,7 +62,6 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     addParamPage(c(pr.depth, 0.05f, 0.01f), c(pr.view, 5.0f, 1.0f), c(*pr.tilt, 2.0f, 1.0f), c(*pr.pull, 0.05f, 0.01f));
     addParamPage(c(pr.reach, 1.0f, 1.0f), c(pr.likeness, 0.05f, 0.01f), c(pr.grain, 5.0f, 1.0f),
                  c(pr.gspread, 0.05f, 0.01f));
-    addParamPage(c(pr.tcircle, 1.0f, 1.0f), nullptr, nullptr, nullptr);
 
     auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
         return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);

@@ -7,7 +7,7 @@
 #include "ssp/editors/BaseEditor.h"
 
 // Pack chooser: lists the folders under PluginProcessor::packsRoot() (made by
-// tools/schwarm-pack.py), shows each pack's sources, and loads the chosen one.
+// tools/hypha-pack.py), shows each pack's sources, and loads the chosen one.
 //   any encoder / up-down buttons : move through the list
 //   encoder push                  : load
 // The outer editor maps the shift buttons to Load and Back.

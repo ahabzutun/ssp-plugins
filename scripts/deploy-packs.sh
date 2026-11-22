@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copy pack folders (made by tools/schwarm-pack.py) to the SSP: every subfolder of <folder> is a pack.
+# Copy pack folders (made by tools/hypha-pack.py) to the SSP: every subfolder of <folder> is a pack.
 #   scripts/deploy-packs.sh <ssp-host-or-ip> <folder>   over the network
 #   scripts/deploy-packs.sh "" <folder>                 to a mounted SD card (/Volumes/BOOT)
 set -e

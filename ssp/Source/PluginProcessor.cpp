@@ -156,7 +156,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
 
     // momentary soft buttons; the callbacks catch presses shorter than an audio block
     for (int i = 0; i < kTouchPads; ++i)
-        params.add(std::make_unique<BaseBoolParameter>(String(ID::touch) + String(i + 1), i == 0 ? String("Play") : "Play " + String(i + 1), false,
+        params.add(std::make_unique<BaseBoolParameter>(String(ID::touch) + String(i + 1), i == 0 ? String("Touch") : "Touch " + String(i + 1), false,
                                                        [this, i](const String&, bool on) {
                                                            if (on) touchPad(i);
                                                        }));
@@ -166,7 +166,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     // Parameters added after 0.1 go here, at the end: the SSP stores MIDI mappings by parameter
     // position, so inserting one earlier moves every mapping after it onto the wrong parameter.
     params.add(std::make_unique<BaseBoolParameter>(ID::msync, "Host sync", false));
-    params.add(std::make_unique<BaseBoolParameter>(ID::tcircle, "Play (learn)", false, [this](const String&, bool on) {
+    params.add(std::make_unique<BaseBoolParameter>(ID::tcircle, "Touch (alt)", false, [this](const String&, bool on) {
         if (on) circleRequest_.store(true);
     }));
     // MIDI notes (note input on in the MIDI settings): "play" = every note plays at the point
@@ -233,8 +233,11 @@ void PluginProcessor::onMidiStart(double) {
 
 // ---- packs ----
 
+// Hypha's packs; packs made while it was called Schwarm are still found where they are
 String PluginProcessor::packsRoot() {
-    return "/media/BOOT/schwarm/packs";
+    static const String hypha = "/media/BOOT/hypha/packs", schwarm = "/media/BOOT/schwarm/packs";
+    if (File(hypha).isDirectory() || !File(schwarm).isDirectory()) return hypha;
+    return schwarm;
 }
 
 PluginProcessor::PackInfo PluginProcessor::packInfo() {
@@ -304,7 +307,7 @@ void PluginProcessor::makePackJob(StringArray files, int fragments) {
     } else {
         status << "failed: " << String(r.error).trim().replaceCharacters("\n", ";");
     }
-    fprintf(stderr, "schwarm: %s\n", status.toRawUTF8());
+    fprintf(stderr, "hypha: %s\n", status.toRawUTF8());
     if (r.ok) loadPackJob(dir);  // load it straight away (this thread, like the loader would)
     {
         std::lock_guard<std::mutex> l(infoMutex_);
@@ -345,7 +348,7 @@ void PluginProcessor::loadPackJob(String folder) {
     Pack* publish = pack ? pack.release() : new Pack();  // an empty pack = silence
     delete pendingPack_.exchange(publish, std::memory_order_acq_rel);
 
-    fprintf(stderr, "schwarm: loaded '%s': %d fragments, %.1f s%s%s\n", folder.toRawUTF8(), done.fragments,
+    fprintf(stderr, "hypha: loaded '%s': %d fragments, %.1f s%s%s\n", folder.toRawUTF8(), done.fragments,
             done.seconds, done.status.isEmpty() ? "" : ", error: ", done.status.toRawUTF8());
     std::lock_guard<std::mutex> l(infoMutex_);
     info_ = done;
@@ -447,11 +450,11 @@ void PluginProcessor::writeDebugState() {
     for (auto* p : getParameters())
         if (auto* rp = dynamic_cast<RangedAudioParameter*>(p))
             t << "  " << rp->getParameterID() << " = " << rp->getCurrentValueAsText() << "\n";
-    File("/tmp/schwarm-state.txt").replaceWithText(t);
+    File("/tmp/hypha-state.txt").replaceWithText(t);
 }
 
 void PluginProcessor::writeRecording() {
-    File f("/tmp/schwarm-rec.wav");
+    File f("/tmp/hypha-rec.wav");
     f.deleteFile();
     std::unique_ptr<FileOutputStream> out(f.createOutputStream());
     if (!out) return;
@@ -490,10 +493,10 @@ void PluginProcessor::releaseTriggers() {
 }
 
 void PluginProcessor::housekeeping() {
-    noGl_.store(File("/tmp/schwarm-nogl").exists(), std::memory_order_relaxed);
-    if (File("/tmp/schwarm-debug").exists()) writeDebugState();
-    if (recState_.load() == 0 && File("/tmp/schwarm-rec").exists()) {
-        File("/tmp/schwarm-rec").deleteFile();
+    noGl_.store(File("/tmp/hypha-nogl").exists(), std::memory_order_relaxed);
+    if (File("/tmp/hypha-debug").exists()) writeDebugState();
+    if (recState_.load() == 0 && File("/tmp/hypha-rec").exists()) {
+        File("/tmp/hypha-rec").deleteFile();
         recPos_ = 0;
         recState_.store(1);
     } else if (recState_.load() == 2) {

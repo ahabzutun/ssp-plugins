@@ -28,10 +28,10 @@ private:
     bool rendered_ = false;
 };
 
-class SchwarmPluginInterface : public SSP_PluginInterface {
+class HyphaPluginInterface : public SSP_PluginInterface {
 public:
     using SSP_PluginInterface::SSP_PluginInterface;
-    ~SchwarmPluginInterface() override { delete wrap_; }  // the base deletes the inner one
+    ~HyphaPluginInterface() override { delete wrap_; }  // the base deletes the inner one
     Percussa::SSP::PluginEditorInterface* getEditor() override {
         if (!wrap_) wrap_ = new GLEditorInterface(SSP_PluginInterface::getEditor());
         return wrap_;
@@ -41,11 +41,11 @@ private:
     GLEditorInterface* wrap_ = nullptr;
 };
 
-static const Colour kSchwarmColour(0xff4fb3bf);
+static const Colour kHyphaColour(0xff4fb3bf);
 
 extern "C" __attribute__((visibility("default"))) Percussa::SSP::PluginDescriptor* createDescriptor() {
     auto desc = SSP_createDescriptor();
-    desc->colour = kSchwarmColour.getARGB();
+    desc->colour = kHyphaColour.getARGB();
     return desc;
 }
 
@@ -53,7 +53,7 @@ extern "C" __attribute__((visibility("default"))) Percussa::SSP::PluginInterface
 #ifdef JUCE_DEBUG
     ScopedJuceInitialiser_GUI juceInitialiser_;
 #endif
-    return new SchwarmPluginInterface(new PluginProcessor());
+    return new HyphaPluginInterface(new PluginProcessor());
 }
 
 // TheTechnobear API extensions (compact UI, categories)
@@ -64,7 +64,7 @@ extern "C" __attribute__((visibility("default"))) bool apiExtensions() {
 extern "C" __attribute__((visibility("default"))) Percussa::SSP::PluginDescriptor* createExtendedDescriptor() {
     auto desc = new SSPExtendedApi::PluginDescriptor;
     SSP_defaultDescriptor(desc);
-    desc->colour = kSchwarmColour.getARGB();
+    desc->colour = kHyphaColour.getARGB();
     desc->supportCompactUI_ = false;  // the field needs the full screen
     desc->categories_.push_back(CAT_OSCILLATOR);
     return desc;

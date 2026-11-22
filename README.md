@@ -1,4 +1,4 @@
-# Schwarm
+# Hypha
 
 A particle-network sampler for the Percussa SSP.
 
@@ -10,17 +10,29 @@ them the music, keep changing.
 
 Design spec: https://claude.ai/artifact/AxUzzjUgm6eCfDuq3m569w
 
+## About
+
+Hypha is a homage to **MYCEL** by voboku (https://voboku.gumroad.com/l/mycel), an experimental
+particle-network sampler for the desktop: imported audio chopped into fragments that live as a
+three-dimensional network, where touching one sets off its neighbours, and moving, swelling and
+coming close melt the sounds into each other. A mycelium is the whole network of a fungus; a
+hypha is one of its threads. Hypha is that idea grown on a Eurorack module: its own code and its
+own decisions (CV and gates, the SSP's encoders, MIDI, packs made on the module, a clock-driven
+Auto), with MYCEL's look (the contour cloud), its controls and its way of blending as the model.
+No MYCEL code is used; its published design notes were the guide. Hypha was called *Schwarm*
+while it was being built.
+
 ---
 
 ## Quick start
 
-1. Add Schwarm to a slot and **patch Mix L and Mix R** to outputs (or into a mixer). The SSP only
+1. Add Hypha to a slot and **patch Mix L and Mix R** to outputs (or into a mixer). The SSP only
    runs modules that are patched; until then the field says *not running*.
 2. Right shift **PACKS**, pick a pack, right shift **LOAD**. No packs yet? Pick
    *+ new pack from samples* (see [Packs](#packs)).
-3. Press **PLAY** (soft button 1) to play at the play point. Each press plays a particle near it;
-   chains follow. Move the point with the PLAY page (X, Y, Z, Radius).
-4. For sound without touching: AUTO page, **Auto** on. Schwarm plays phrases on the clock.
+3. Press **TOUCH** (soft button 1) to play at the play point. Each press plays a particle near it;
+   chains follow. Move the point with the POINT page (X, Y, Z, Radius).
+4. For sound without touching: AUTO page, **Auto** on. Hypha plays phrases on the clock.
 5. **STOP** (left arrow) silences everything and switches Auto off.
 
 ---
@@ -28,7 +40,7 @@ Design spec: https://claude.ai/artifact/AxUzzjUgm6eCfDuq3m569w
 ## The screen
 
 ```
- schwarm : particle-network sampler @ ahabzutun                    (SSP title line)
+ hypha : particle-network sampler @ ahabzutun                    (SSP title line)
 +-------------------------------------------------------------------------------+
 | MERGING                                                         STRETCH 2.4x |
 | ORBIT                    ____________                               MIX 38%  |
@@ -36,10 +48,10 @@ Design spec: https://claude.ai/artifact/AxUzzjUgm6eCfDuq3m569w
 |                     /  ___/  o\_/   \___ \        o  sounding point            |
 |                    |  /   (O)--~-->o     |       (O) play point, ( radius     |
 |                     \_\____  ____/  ___/         ~~> exchange                 |
-| PLAY 1/9                  \__/  \__/                                          |
+| POINT 1/10                 \__/  \__/                                          |
 | 128 PARTICLES - MYPACK          o o o o ...  PHRASE 3   6 VOICES - CLOCK INT  |
 +-------------------------------------------------------------------------------+
- [ Point X ] [ Point Y ] [ Point Z ] [ Radius ]          [PLAY][AUTO][HOLD][NEXT]
+ [ Point X ] [ Point Y ] [ Point Z ] [ Radius ]          [TOUCH][AUTO][HOLD][NEXT]
                                                          [FOLLOW]
 ```
 
@@ -71,11 +83,11 @@ the page, particles and pack; bottom middle the phrase in Auto; bottom right voi
 Up / down change the parameter page; the four encoders change the four parameters shown.
 Push an encoder while turning for fine steps.
 
-The first five pages hold MYCEL's controls; the others are Schwarm's extras.
+The first five pages hold MYCEL's controls; the others are Hypha's extras.
 
 | page  | encoder 1 | encoder 2   | encoder 3    | encoder 4    |
 |-------|-----------|-------------|--------------|--------------|
-| PLAY  | Point X   | Point Y     | Point Z      | Radius       |
+| POINT | Point X   | Point Y     | Point Z      | Radius       |
 | MODE  | Mode      | Explore     | Base         | Swell        |
 | FIELD | Coupling  | Motion      | Rate         | Memory       |
 | SOUND | Melt max  | Exch max    | Chop ms      | Rest         |
@@ -85,15 +97,14 @@ The first five pages hold MYCEL's controls; the others are Schwarm's extras.
 | INPUT | Follow    | Gate dB     | Notes        | Velocity     |
 | SPACE | Depth     | View        | Tilt         | Pull         |
 | MORE  | Reach     | Likeness    | Grain ms     | Grain spread |
-| LEARN | Play (learn) |          |              |              |
 
-**PLAY**: where you play.
+**POINT**: where you play.
 - *Point X / Y / Z*: the play point across, down and into the cloud (0 = front, 1 = back).
 - *Radius*: how far around the point a trigger may land, and how far the point pulls. Small =
   precise (always the same few sounds); large = a wide neighbourhood, picked by dice with closer
   particles more likely and resting ones skipped.
 
-**MODE**: how a trigger plays (PLAY, notes, the Touch input).
+**MODE**: how a touch plays (the TOUCH button, the Touch input, MIDI notes).
 - *Mode*:
   - **network**: a particle near the point plays, and the hit runs on through the links (Coupling,
     Delay): the connected field answers.
@@ -115,7 +126,7 @@ The first five pages hold MYCEL's controls; the others are Schwarm's extras.
 
 **FIELD**: how the field moves and connects.
 - *Coupling*: how much of a hit is passed on (network mode). Low: single notes. Around 0.8:
-  short chains. Above 1: long, branching cascades (Schwarm limits them, they always die out).
+  short chains. Above 1: long, branching cascades (Hypha limits them, they always die out).
 - *Motion*: 0 = particles stay at their home (placed by sound: brighter to the right, noisier
   lower down); 1 = they follow the pattern fully.
 - *Rate*: speed of the pattern (0.15–3).
@@ -144,10 +155,10 @@ The first five pages hold MYCEL's controls; the others are Schwarm's extras.
 - *Output*: output level. *Pan*: on = position across the field sets the stereo position.
 - *Delay*: how long hits take to travel along links (scaled by distance; 20 ms – 1 s).
 
-**AUTO**: Schwarm plays by itself.
+**AUTO**: Hypha plays by itself.
 - *Auto*: on = a 16-step phrase plays on the clock. Each step plays the particle nearest one of a
   few points in the field (skipping resting ones), and the chains do the rest.
-- *Phrase bars*: how many bars a phrase repeats before Schwarm picks a new one (1–16).
+- *Phrase bars*: how many bars a phrase repeats before Hypha picks a new one (1–16).
   Each new phrase is chosen to differ from the last eight.
 - *Hold*: keep the current phrase (motion and chains go on). After releasing Hold the next
   phrase comes at the end of the current one's bars (at once if they have already passed while
@@ -172,12 +183,11 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
 - *Notes*: what incoming MIDI notes do (note input on in the MIDI settings). *play*: every note
   plays at the point, velocity = loudness. *pitch*: the same, transposed by the note (C4 = as
   recorded, C5 = an octave up); the chain it starts keeps that transposition.
-- *Velocity*: how hard PLAY plays (notes and gates bring their own).
+- *Velocity*: how hard the TOUCH button plays (notes and gates bring their own).
 
 **MORE**: *Reach* (links per particle, 2–6), *Likeness* (0 = links go to the nearest particles; higher
 = to particles that also sound alike), *Grain ms* / *Grain spread* (grain length 20–120 ms and how
-far each grain wanders). **LEARN**: *Play (learn)*, the same as PLAY as a parameter MIDI learn
-can find (turn the encoder to fire).
+far each grain wanders).
 
 **SPACE**: the swarm is three-dimensional, and depth is heard.
 - *Depth*: how deep the swarm is. 0 = flat. Higher: particles spread front to back, links use the
@@ -192,7 +202,9 @@ can find (turn the encoder to fire).
 - *Pull*: how strongly the play point gathers the particles within its radius (0 = not at all).
 
 **Buttons**
-- **PLAY**: play at the point. **AUTO**, **HOLD**, **FOLLOW**: on/off. **NEXT**: next phrase.
+- **TOUCH**: play at the point (the same as a gate in the Touch input). **AUTO**, **HOLD**,
+  **FOLLOW**: on/off. **NEXT**: next phrase.
+- MIDI learn on TOUCH: start learn, press the TOUCH button, send the CC.
 - Left arrow: **STOP**. Right shift: **PACKS** / **LOAD** / **MAKE**. Left shift: **BACK**.
 
 ---
@@ -201,7 +213,7 @@ can find (turn the encoder to fire).
 
 **What starts a hit.** A *touch* plays one particle, always at full strength, even if it is
 resting:
-- **PLAY, Play (learn), the Touch input, MIDI notes**: depends on *Mode*. In network and point
+- **TOUCH (button), the Touch input, MIDI notes**: depends on *Mode*. In network and point
   mode a particle within *Radius* of the play point (in 3D), by dice: closer ones more likely,
   resting ones skipped (nothing inside: the one nearest the point). Only in network mode does
   the hit run on through the links. Ring and path: see MODE;
@@ -221,6 +233,16 @@ after 12 links, or at the hit-rate limit (24 chain hits a second; touches do not
 
 So: Coupling sets how far chains go, Delay how fast they travel, Reach and Likeness which way, Rest
 how often the same particle can sound, and the pattern which particles are neighbours right now.
+
+**Clock and Touch.** They are independent: a touch plays the moment it arrives, clock or not, and
+the clock never plays anything by itself. The clock comes in at three places:
+- **Auto**: the phrase steps on the clock's 16ths (the Clock input takes one trigger per 16th;
+  MIDI clock is divided down from 24 per quarter). Without Auto, the clock does nothing audible.
+- **Sync** (CLOCK page): the hits a touch sets off along the links land on the next 16th, so a
+  free touch starts a chain that falls into time.
+- **Host sync**: the swarm's movement speed follows the clock's tempo.
+So: touch for playing by hand (or from a sequencer's gates), Auto for letting Hypha play on the
+clock, Sync to put the chains of your touches on the grid.
 
 ---
 
@@ -254,16 +276,16 @@ Hit, Hit X/Y and the zones are good for driving other voices from the swarm.
 
 ## MIDI
 
-Schwarm takes MIDI in three ways. Set them on Schwarm's MIDI page (TheTechnobear's system menu).
+Hypha takes MIDI in three ways. Set them on Hypha's MIDI page (TheTechnobear's system menu).
 
 **A setup that works well**
-1. **MIDI in**: your controller or sequencer. Schwarm remembers it by name and reconnects when
+1. **MIDI in**: your controller or sequencer. Hypha remembers it by name and reconnects when
    USB devices come up in another order.
-2. **Channel**: give Schwarm its **own channel** (not "all"). On "all" every message meant for
-   other modules reaches Schwarm too.
+2. **Channel**: give Hypha its **own channel** (not "all"). On "all" every message meant for
+   other modules reaches Hypha too.
 3. **Note input on** if you want to play it from keys or a sequencer: every note plays at the
    point, velocity = loudness.
-4. **Clock**: send MIDI clock and set Clock to *auto* or *midi* (24 clocks per quarter, Schwarm
+4. **Clock**: send MIDI clock and set Clock to *auto* or *midi* (24 clocks per quarter, Hypha
    steps on 16ths). A MIDI Start resets the phrase when transport input is on in the MIDI settings.
 5. **MIDI learn** (CC → parameter) for continuous controls. The most playable: **Point X / Y /
    Z** (you steer through the cloud while the notes play), *Radius*, *Exch max*, *Melt max*,
@@ -271,7 +293,7 @@ Schwarm takes MIDI in three ways. Set them on Schwarm's MIDI page (TheTechnobear
 6. **Playing in key**: *Notes* = *pitch*. Notes play at the point at the note's pitch, and their
    chains follow in that key.
 
-**Avoid** mapping a moving CC (an LFO) to PLAY: every message becomes a trigger. Map the LFO to
+**Avoid** mapping a moving CC (an LFO) to TOUCH: every message becomes a trigger. Map the LFO to
 Point X / Y instead, and trigger with notes.
 
 The SSP keeps MIDI mappings by parameter position. New parameters are only ever added at the end
@@ -281,7 +303,8 @@ of the list, so mappings stay where they are across updates.
 
 ## Packs
 
-A pack is a folder in `/media/BOOT/schwarm/packs/` with `audio.wav` (all fragments back to back),
+A pack is a folder in `/media/BOOT/hypha/packs/` (packs made while Hypha was called Schwarm, in
+`/media/BOOT/schwarm/packs/`, are used from there as long as no `hypha/packs` folder exists) with `audio.wav` (all fragments back to back),
 `fragments.txt` (one line per fragment) and `pack.txt` (name and sources). Up to 128 fragments and
 3 minutes of audio.
 
@@ -294,7 +317,7 @@ minutes of each.
 
 **On a computer**:
 ```
-python3 tools/schwarm-pack.py packs/mine a.wav b.wav --fragments 128 --name "mine"
+python3 tools/hypha-pack.py packs/mine a.wav b.wav --fragments 128 --name "mine"
 scripts/deploy-packs.sh ssp-wifi packs
 ```
 
@@ -307,19 +330,19 @@ contrasting sources (a loop, a pad, a voice) gives the most interesting swarms.
 
 - **"not running – patch Mix L / Mix R"**: the SSP does not run unpatched modules.
 - **It plays although nothing is touching it**: Auto is on, or something is coming in: the Touch or
-  Follow input, MIDI notes, a MIDI mapping on PLAY.
+  Follow input, MIDI notes, a MIDI mapping on TOUCH.
 - **The same sample over and over**: with a very short Rest every particle is awake again at once,
-  so PLAY keeps finding the same one; lengthen Rest a little. Or the radius holds only one or two
-  particles: make Radius bigger (PLAY page).
+  so TOUCH keeps finding the same one; lengthen Rest a little. Or the radius holds only one or two
+  particles: make Radius bigger (POINT page).
 - **Hold seems to do nothing**: Hold keeps the phrase; the change only shows at the end of the
   phrase. Press Next.
 
 **Diagnostics** (from a shell on the SSP):
 ```
-touch /tmp/schwarm-debug   # every 2 s: /tmp/schwarm-state.txt (settings, inputs, MIDI, hits)
-touch /tmp/schwarm-rec     # the next 10 s of Mix L/R in /tmp/schwarm-rec.wav
+touch /tmp/hypha-debug   # every 2 s: /tmp/hypha-state.txt (settings, inputs, MIDI, hits)
+touch /tmp/hypha-rec     # the next 10 s of Mix L/R in /tmp/hypha-rec.wav
 ```
-`rm /tmp/schwarm-debug` stops the state file.
+`rm /tmp/hypha-debug` stops the state file.
 
 ---
 
@@ -329,7 +352,7 @@ touch /tmp/schwarm-rec     # the next 10 s of Mix L/R in /tmp/schwarm-rec.wav
 core/      engine (plain C++17, no JUCE): Pack, PackMaker, Engine
 desktop/   schwarm-tests, schwarm-render, schwarm-make, schwarm-bench
 ssp/       the SSP plugin (TheTechnobear's framework)
-tools/     schwarm-pack.py
+tools/     hypha-pack.py
 scripts/   build-ssp.sh, deploy.sh, deploy-packs.sh, test.sh
 toolchain/ xcSSP-appleclang.cmake (cross-compile from macOS)
 ```
@@ -340,6 +363,6 @@ Next to this folder it expects `../kette` (its core provides the dice and the WA
 ```
 scripts/test.sh                  # engine tests
 scripts/test.sh packs/mine       # + 30 s renders of auto and touch mode
-scripts/build-ssp.sh             # -> build-ssp/schwarm.so
-scripts/deploy.sh ssp-wifi       # -> /media/BOOT/plugins/schwarm.so, then restart the SSP
+scripts/build-ssp.sh             # -> build-ssp/hypha.so
+scripts/deploy.sh ssp-wifi       # -> /media/BOOT/plugins/hypha.so, then restart the SSP
 ```

@@ -1,4 +1,4 @@
-// Schwarm SSP plugin: particle-network sampler. Engine in core/, this file wires it to the SSP:
+// Hypha SSP plugin: particle-network sampler. Engine in core/, this file wires it to the SSP:
 // parameters, CV/gate inputs, trigger/CV outputs, clock, MIDI, pack loading, saved state.
 #pragma once
 
@@ -132,9 +132,9 @@ public:
     // ---- for the UI (message thread) ----
     void uiSnapshot(schwarm::Snapshot& s);  // latest particle state, copied under a short lock
     ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
-    void touchPad(int pad);                 // PLAY (and the old pads 2-6): play at the point
+    void touchPad(int pad);                 // TOUCH (and the old pads 2-6): play at the point
     void nextPhrase() { nextRequest_.store(true); }
-    // screen: touch /tmp/schwarm-nogl on the SSP to draw the cloud without the GPU
+    // screen: touch /tmp/hypha-nogl on the SSP to draw the cloud without the GPU
     bool forceCpuDrawing() const { return noGl_.load(std::memory_order_relaxed); }
     void reportDrawing(bool gpu, float ms) {
         drawGpu_.store(gpu, std::memory_order_relaxed);
@@ -142,7 +142,7 @@ public:
     }
     void stop();  // STOP button: silence everything now and switch Auto off (message thread)
 
-    // Packs: folders made by tools/schwarm-pack.py under packsRoot(). Loading runs on a worker thread.
+    // Packs: folders made by tools/hypha-pack.py under packsRoot(). Loading runs on a worker thread.
     static String packsRoot();
     void loadPackAsync(const String& folder);  // empty = no pack
     struct PackInfo {
@@ -242,8 +242,8 @@ private:
     std::atomic<bool> stopRequest_{ false };
     MakeInfo make_;  // guarded by infoMutex_
 
-    // diagnostics, from the SSP's shell: touch /tmp/schwarm-debug -> state every 2 s in /tmp/schwarm-state.txt;
-    // touch /tmp/schwarm-rec -> the next 10 s of Mix L/R in /tmp/schwarm-rec.wav
+    // diagnostics, from the SSP's shell: touch /tmp/hypha-debug -> state every 2 s in /tmp/hypha-state.txt;
+    // touch /tmp/hypha-rec -> the next 10 s of Mix L/R in /tmp/hypha-rec.wav
     void writeDebugState();
     void writeRecording();
     std::vector<float> rec_;           // interleaved L/R, preallocated

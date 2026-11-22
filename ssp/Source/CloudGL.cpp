@@ -33,7 +33,7 @@ unsigned compile(GLenum type, const char* src) {
     if (!ok) {
         char log[512];
         glGetShaderInfoLog(s, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "schwarm: shader: %s\n", log);
+        std::fprintf(stderr, "hypha: shader: %s\n", log);
         glDeleteShader(s);
         return 0;
     }
