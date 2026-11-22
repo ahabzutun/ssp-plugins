@@ -16,11 +16,11 @@ constexpr float kIso = 0.28f;
 const float kReach = 1.0f / std::sqrt(1.0f - std::sqrt(kIso));
 
 // colours (0xRRGGBB)
-constexpr uint32_t kBg = 0xc3c6c8;
-constexpr uint32_t kLine = 0xf2f4f5;
-constexpr uint32_t kLineHot = 0xa6e2fb;  // light blue where it sounds
-constexpr uint32_t kInk = 0x707070;      // exchange curves
-constexpr uint32_t kPointRim = 0x5c6063;
+constexpr uint32_t kBg = 0x000000;
+constexpr uint32_t kLine = 0xb9c0c4;     // resting contours: grey
+constexpr uint32_t kLineHot = 0x9fe3ff;  // light blue where it sounds
+constexpr uint32_t kInk = 0x9a9a9a;      // exchange curves
+constexpr uint32_t kPointRim = 0xe8ecee;
 constexpr uint32_t kWhite = 0xfbfbfb;
 
 float sstep(float t) {
@@ -50,6 +50,15 @@ void Cloud::worldOf(float x, float y, float z, float& X, float& Y, float& Z) con
     X = (x - 0.5f) * ax_;
     Y = (y - 0.5f) * ay_;
     Z = (z - 0.5f) * az_;
+    if (!gather_) return;
+    // soft pull towards the middle: within ~1 spread nearly unchanged, far out squeezed to ~1.5
+    const float dx = (X - mx_) / sx_, dy = (Y - my_) / sy_, dz = (Z - mz_) / sz_;
+    const float u = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (u < 1e-4f) return;
+    const float k = 1.2f * std::tanh(u / 1.2f) / u;
+    X = mx_ + (X - mx_) * k;
+    Y = my_ + (Y - my_) * k;
+    Z = mz_ + (Z - mz_) * k;
 }
 
 // camera: turn by yaw around the vertical axis, look down by tilt, mild perspective, then fit
@@ -82,12 +91,30 @@ void Cloud::render(const Snapshot& s, const CloudView& v, uint32_t* px, int w, i
     ax_ = 1000.0f;
     ay_ = 500.0f;
     az_ = std::max(1.0f, 700.0f * std::clamp(v.depth, 0.0f, 1.0f));
-    rIso_ = 40.0f;
+    rIso_ = 46.0f;
     cyaw_ = std::cos(v.yaw);
     syaw_ = std::sin(v.yaw);
     ctilt_ = std::cos(v.tilt);
     stilt_ = std::sin(v.tilt);
     focal_ = 2.5f * float(w);
+
+    // the swarm's middle and spread (before the pull-in)
+    gather_ = false;
+    if (s.n > 0) {
+        double m[3] = { 0, 0, 0 }, q[3] = { 0, 0, 0 };
+        for (int i = 0; i < s.n; ++i) {
+            float X, Y, Z;
+            worldOf(s.x[i], s.y[i], s.z[i], X, Y, Z);
+            m[0] += X, m[1] += Y, m[2] += Z;
+            q[0] += double(X) * X, q[1] += double(Y) * Y, q[2] += double(Z) * Z;
+        }
+        for (int a = 0; a < 3; ++a) m[a] /= s.n, q[a] = std::sqrt(std::max(0.0, q[a] / s.n - m[a] * m[a]));
+        mx_ = float(m[0]), my_ = float(m[1]), mz_ = float(m[2]);
+        sx_ = std::max(float(q[0]), 2.0f * rIso_);
+        sy_ = std::max(float(q[1]), 2.0f * rIso_);
+        sz_ = std::max(float(q[2]), 2.0f * rIso_);
+        gather_ = true;
+    }
 
     // the cloud's box (particles plus their largest radius), framed into the area; the framing
     // eases from frame to frame so the picture does not jump
@@ -174,6 +201,27 @@ void Cloud::splat(const Snapshot& s) {
     const size_t n = size_t(gx_) * size_t(gy_) * size_t(gz_);
     field_.assign(n, 0.0f);
     act_.assign(n, 0.0f);
+
+    // core: an ellipsoid the size of the swarm (surface at about one spread), so the particles
+    // grow out of one body instead of floating as separate balls
+    if (gather_) {
+        const float ex = 1.0f / (1.35f * sx_), ey = 1.0f / (1.35f * sy_), ez = 1.0f / (1.35f * sz_);
+        const float amp = 0.62f;
+        for (int iy = 0; iy < gy_; ++iy) {
+            const float dy = (y0_ + float(iy) * cell_ - my_) * ey;
+            for (int iz = 0; iz < gz_; ++iz) {
+                const float dz = (z0_ + float(iz) * cell_ - mz_) * ez, dyz = dy * dy + dz * dz;
+                if (dyz >= 1.0f) continue;
+                const size_t row = (size_t(iy) * size_t(gz_) + size_t(iz)) * size_t(gx_);
+                for (int ix = 0; ix < gx_; ++ix) {
+                    const float dx = (x0_ + float(ix) * cell_ - mx_) * ex, r2 = dx * dx + dyz;
+                    if (r2 >= 1.0f) continue;
+                    const float q = 1.0f - r2;
+                    field_[row + size_t(ix)] += amp * q * q;
+                }
+            }
+        }
+    }
 
     for (int i = 0; i < s.n; ++i) {
         float X, Y, Z;
@@ -357,7 +405,7 @@ void Cloud::drawSegs() {
         if (x >= 0 && y >= 0 && x < dbW_ && y < dbH_ && md > db_[size_t(y) * size_t(dbW_) + size_t(x)] + eps) continue;
         // resting contours stay quiet, sounding ones light up
         const float a = sg.act;
-        line(sg.x0, sg.y0, sg.x1, sg.y1, mix(kLine, kLineHot, 1.6f * a), 0.55f + 0.45f * std::min(1.0f, 2.0f * a));
+        line(sg.x0, sg.y0, sg.x1, sg.y1, mix(kLine, kLineHot, 1.6f * a), 0.42f + 0.58f * std::min(1.0f, 2.0f * a));
     }
 }
 
@@ -421,8 +469,8 @@ void Cloud::overlay(const Snapshot& s) {
         float sx, sy, d;
         project(s.x[i], s.y[i], s.z[i], sx, sy, d);
         const float r = 4.5f + 2.0f * std::min(1.0f, s.act[i]);
-        if (visible(sx, sy, d)) disc(sx, sy, r, kWhite, 0.95f);
-        circle(sx, sy, r, kPointRim, 0.9f, 1.4f);
+        if (visible(sx, sy, d)) disc(sx, sy, r, 0x000000, 0.9f);
+        circle(sx, sy, r, kPointRim, 0.95f, 1.5f);
     }
 
     // play point: a ring, and an arc of its radius (in the front plane) that brightens on a trigger
@@ -433,7 +481,7 @@ void Cloud::overlay(const Snapshot& s) {
     project(s.attrX, s.attrY + s.radius, s.attrZ, qx0, qy0, qd0);
     const float prx = std::max(10.0f, std::fabs(ex - px)), pry = std::max(8.0f, std::fabs(qy0 - py));
     const float heat = std::clamp(s.pointHeat, 0.0f, 1.0f);
-    const uint32_t arcCol = mix(0x8b8f92, kWhite, heat);
+    const uint32_t arcCol = mix(0x6f7477, kWhite, heat);
     float lx = 0, ly = 0;
     for (int i = 0; i <= 36; ++i) {  // three quarters of the radius, open at the lower right
         const float th = -0.8f + 4.71f * float(i) / 36.0f;
@@ -442,7 +490,7 @@ void Cloud::overlay(const Snapshot& s) {
         lx = qx;
         ly = qy;
     }
-    disc(px, py, 5.5f, kWhite, 0.95f);
+    disc(px, py, 5.5f, 0x000000, 0.95f);
     circle(px, py, 5.5f, kPointRim, 1.0f, 1.6f);
     if (heat > 0.05f) circle(px, py, 6.0f + 14.0f * heat, kWhite, 0.6f * heat, 1.5f);
 }

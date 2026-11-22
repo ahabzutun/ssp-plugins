@@ -64,6 +64,11 @@ private:
     int fitW_ = 0, fitH_ = 0;
     float bx0_ = 0, bx1_ = 0, by0_ = 0, by1_ = 0, bz0_ = 0, bz1_ = 0;  // the cloud's world box
     float rIso_ = 20;  // a resting particle's surface radius (world)
+    // one body: particles are drawn pulled in towards the swarm's middle (softly, by how far out
+    // they are), and a core blob the size of the swarm holds them together
+    float mx_ = 0, my_ = 0, mz_ = 0;   // middle (raw world)
+    float sx_ = 1, sy_ = 1, sz_ = 1;   // spread per axis (raw world)
+    bool gather_ = false;
 
     // field grid
     int gx_ = 0, gy_ = 0, gz_ = 0;
