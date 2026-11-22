@@ -66,7 +66,11 @@ private:
     std::shared_ptr<MakeView> make_;
     // Both shift buttons together open/close the host's system (MIDI learn) screen; their
     // releases must not also act as LOAD/PACKS/BACK here.
-    bool shiftAct(bool& mine, bool other, bool v);
-    bool lsDown_ = false, rsDown_ = false, shiftCombo_ = false;
+    // A shift button counts as held only within kShiftHoldS of its press: the SSP forgets button
+    // states when a plugin's screen is hidden, so a release can get lost (and must not block forever).
+    bool shiftAct(double& mine, double other, bool v);
+    double lsAt_ = 0.0, rsAt_ = 0.0;  // press time in seconds, 0 = up
+    bool shiftCombo_ = false;
+    static constexpr double kShiftHoldS = 5.0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };
