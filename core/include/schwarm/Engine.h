@@ -132,7 +132,8 @@ public:
     void process(float* L, float* R, int n);
 
     // Play
-    void touch(float x, float y, float velocity);  // the particle nearest (x, y); always sounds
+    void touch(float x, float y, float velocity);  // near (x, y): the nearest awake of the 4 nearest; always sounds
+    void touchCircle(float velocity);              // a particle inside the attractor's circle
     void touchFragment(int i, float velocity);
     void clockStep();  // a 16th-note clock step, now
     void reset();      // phrase back to step 1, scheduled events dropped
@@ -235,6 +236,7 @@ private:
     void playStep();
     int nearest(float x, float y) const;
     int nearestAwake(float x, float y) const;  // nearest that is not resting (else nearest)
+    int pickNear(float x, float y) const;
 
     float sr_ = 48000.0f;
     const Pack* pack_ = nullptr;

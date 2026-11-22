@@ -50,6 +50,7 @@ PARAMETER_ID(bpm)
 PARAMETER_ID(pan)
 PARAMETER_ID(follow)
 PARAMETER_ID(msync)
+PARAMETER_ID(tcircle)
 // buttons
 PARAMETER_ID(touch)  // touch1..touch6
 PARAMETER_ID(next)
@@ -101,7 +102,7 @@ public:
         Parameter &stretch, &grain, &gspread, &borrow;
         Parameter &pitch, &delay, &sync, &level;
         Parameter &autoOn, &bars, &hold, &seed;
-        Parameter &clockSrc, &bpm, &pan, &follow, &msync;
+        Parameter &clockSrc, &bpm, &pan, &follow, &msync, &tcircle;
         std::array<Parameter*, kTouchPads> touch{};
         Parameter& next;
     } params_;
@@ -178,7 +179,7 @@ private:
     std::vector<float> outL_, outR_;
     struct BlockEvent {
         int offset;
-        enum Kind { CLOCK, RESET, TOUCH, NEXT, FOLLOW, STOP } kind;
+        enum Kind { CLOCK, RESET, TOUCH, NEXT, FOLLOW, STOP, CIRCLE } kind;
         float a, b, c;
     };
     std::vector<BlockEvent> events_;
@@ -227,7 +228,8 @@ private:
     int recPos_ = 0;                   // audio thread
     std::array<std::atomic<uint32_t>, schwarm::kMaxFragments> fragHits_{};
     std::atomic<uint32_t> directHits_{ 0 }, chainHits_{ 0 };
-    std::array<std::atomic<uint32_t>, 6> eventCount_{};  // by BlockEvent::Kind
+    std::array<std::atomic<uint32_t>, 7> eventCount_{};  // by BlockEvent::Kind
+    std::atomic<bool> circleRequest_{ false };
     std::atomic<uint32_t> padEvents_{ 0 }, noteEvents_{ 0 }, touchInEvents_{ 0 };
     std::atomic<bool> holdGateUi_{ false }, followUi_{ false };
     std::atomic<float> clockBpmUi_{ 0.0f };

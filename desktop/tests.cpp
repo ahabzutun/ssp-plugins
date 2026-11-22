@@ -1,4 +1,5 @@
 // Engine tests on a synthetic pack. No framework: each test prints ok / FAIL.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -420,6 +421,76 @@ void allPatternsBoundedAndDistinct() {
         }
 }
 
+// the attractor gathers particles: more inside its circle after a while, and breathe centres on it
+void attractorGathers() {
+    Pack p = makePack(48);
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    e.params.pattern = P_REST;
+    e.params.attrX = 0.25f;
+    e.params.attrY = 0.6f;
+    e.params.radius = 0.25f;
+    auto inside = [&] {
+        Snapshot s;
+        e.snapshot(s);
+        int c = 0;
+        for (int i = 0; i < s.n; ++i) c += std::hypot(s.x[i] - 0.25f, s.y[i] - 0.6f) < 0.25f;
+        return c;
+    };
+    const int before = inside();
+    render(e, 4.0f, 0.0f);
+    CHECK(inside() > before + 3);
+
+    Engine b;
+    b.prepare(kSr);
+    b.setPack(&p);
+    b.params.pattern = P_BREATHE;
+    b.params.motion = 1.0f;
+    b.params.radius = 0.02f;  // no gravity: only the pattern's centre counts
+    b.params.attrX = 0.3f;
+    b.params.attrY = 0.5f;
+    render(b, 4.0f, 0.0f);
+    Snapshot s;
+    b.snapshot(s);
+    float mx = 0.0f;
+    for (int i = 0; i < s.n; ++i) mx += s.x[i];
+    CHECK(mx / float(s.n) < 0.4f);  // the swarm's middle moved left with the attractor
+}
+
+// repeated touches on one spot, and on the circle, play several different fragments
+void touchesVary() {
+    Pack p = makePack(48);
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    e.params.pattern = P_REST;
+    e.params.spread = 0.0f;
+    e.params.rest = 1.0f;
+    std::vector<int> spot, circle;
+    std::vector<float> L(64), R(64);
+    for (int k = 0; k < 16; ++k) {
+        e.touch(0.2f, 0.3f, 0.9f);
+        spot.push_back(e.hit(e.hitCount() - 1).frag);
+        e.clearHits();
+        e.params.attrX = 0.6f;
+        e.params.attrY = 0.5f;
+        e.params.radius = 0.25f;
+        e.touchCircle(0.9f);
+        const auto& h = e.hit(e.hitCount() - 1);
+        CHECK(std::hypot(h.x - 0.6f, h.y - 0.5f) < 0.25f);
+        circle.push_back(h.frag);
+        e.clearHits();
+        for (int s = 0; s < int(0.25f * kSr); s += 64) e.process(L.data(), R.data(), 64);
+    }
+    auto distinct = [](std::vector<int> v) {
+        std::sort(v.begin(), v.end());
+        return int(std::unique(v.begin(), v.end()) - v.begin());
+    };
+    CHECK(distinct(spot) >= 3);
+    CHECK(distinct(circle) >= 3);
+}
+
 int main() {
     struct {
         const char* name;
@@ -440,6 +511,8 @@ int main() {
         { "stop silences, mute holds", stopSilencesAndMuteHolds },
         { "pack maker round trip", packMakerRoundTrip },
         { "all patterns bounded and distinct", allPatternsBoundedAndDistinct },
+        { "the attractor gathers, breathe centres on it", attractorGathers },
+        { "touches move through the neighbourhood", touchesVary },
     };
     for (auto& t : tests) {
         const int before = failures;

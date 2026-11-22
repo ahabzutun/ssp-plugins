@@ -45,17 +45,20 @@ Design spec: https://claude.ai/artifact/AxUzzjUgm6eCfDuq3m569w
 sound from its neighbour (Borrow).
 
 **The circle with the cross** is the **attractor**. Its centre is *Attract X / Attract Y* and its
-size is *Radius* (PLAY page, or the Attract X/Y inputs). It does three things:
-- particles that wander inside the circle are pulled towards its centre, so sounds gather there;
-- the **Touch input** plays the particle nearest the cross;
-- with **Follow** on, the attractor is moved by the incoming audio (see Follow).
-
-With a tiny Radius (0.02) the circle has almost no pull; turn it up to make the swarm gather.
+size is *Radius* (PLAY page, or the Attract X/Y inputs). It does four things:
+- **gravity**: particles inside the circle are pulled hard towards the cross, and the pull fades
+  out to twice the radius, so the swarm gathers there. A tiny Radius (0.02) means no gravity;
+- **centre of the round patterns**: orbit, breathe, scatter, ring, spiral, pulse, vortex and
+  planets turn around the cross, not the middle of the screen. Move the cross and they follow;
+- **where touches land**: the **Touch input** and the **Touch circle** trigger (MIDI) play a
+  particle inside the circle, picked by dice (closer to the cross = more likely, resting ones
+  skipped). With nothing inside, the one nearest the cross;
+- with **Follow** on, the incoming audio moves it (see Follow).
 
 **The six small faint circles** are where the **touch pads** strike: buttons 1–3 are the top row
-(left, middle, right), 4–6 the bottom row. A pad plays whichever particle is nearest its spot at
-that moment. Because the swarm moves, the same pad plays different fragments over time; in a
-still swarm (pattern *rest*, Motion 0) a pad always plays the same one.
+(left, middle, right), 4–6 the bottom row. The pads do not follow the attractor: each always
+strikes its own fixed spot. It plays the nearest of the 4 particles closest to that spot that is
+not resting, so pressing a pad again and again walks through that corner of the swarm.
 
 **Status rows**: pack and fragment count; the state of the swarm (*apart*, *merging*, *returning*,
 see Auto) with its energy bar; voices sounding; current page and pattern; in Auto, the 16 phrase
@@ -141,7 +144,8 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
   attractor follows the audio: brightness moves it across, loudness up and down.
 
 **Buttons**
-- 1–6: touch pads. 7: **Hold** (on/off). 8: **Next** phrase.
+- 1–6: touch pads (fixed spots). 7: **Hold** (on/off). 8: **Next** phrase.
+- *Touch circle* has no button: it is for MIDI learn (see MIDI).
 - Left arrow: **STOP**. Right shift: **PACKS** / **LOAD** / **MAKE**. Left shift: **BACK**.
 
 ---
@@ -152,7 +156,7 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
 |---|---|
 | Clock | 16th-note clock (trigger) |
 | Reset | phrase back to step 1, travelling hits dropped |
-| Touch | gate: plays the particle nearest the attractor; the voltage sets velocity |
+| Touch | gate: plays a particle inside the attractor's circle; the voltage sets velocity |
 | Attract X, Attract Y | CV added to the knobs (±5 V = ±half the field) |
 | Motion, Stretch, Borrow | CV added to the knobs |
 | Hold | gate: holds the phrase while high |
@@ -189,6 +193,9 @@ Schwarm takes MIDI in three ways. Set them on Schwarm's MIDI page (TheTechnobear
 5. **MIDI learn** (CC → parameter) for continuous controls: Attract X / Y (move the circle around
    with two knobs), Radius, Motion, Spread, Stretch, Borrow, Rate, Pitch. Map a button to **Hold**
    or **Next** if you like.
+6. **A note or pad that plays "here"**: map it to **Touch circle** (last parameter in the MIDI
+   learn list, no knob on screen). Every note then plays a particle inside the circle, so the
+   circle (Attract X/Y on two knobs) is where you play. Touch 1–6 always play their fixed spots.
 
 **Avoid** mapping a stream of notes or a moving CC (a sequencer track, an LFO) to the touch pads:
 every message becomes a touch, so the same spot plays over and over. Use note input for that.
@@ -226,9 +233,9 @@ contrasting sources (a loop, a pad, a voice) gives the most interesting swarms.
 - **"not running – patch Mix L / Mix R"**: the SSP does not run unpatched modules.
 - **It plays although nothing is touching it**: Auto is on, or something is coming in: the Touch
   or Follow input, MIDI notes, MIDI mappings on the pads.
-- **The same sample over and over**: a pad (or a MIDI mapping on a pad) is being hit in a still
-  swarm, or the pattern gathers everything in one place (*blob*) with a large Radius. Raise
-  Motion, change the pattern, or shorten Rest.
+- **The same sample over and over**: with a very short Rest every particle is awake again at once,
+  so a pad keeps finding the same one; lengthen Rest a little. Or the circle holds only one or two
+  particles: make Radius bigger.
 - **Hold seems to do nothing**: Hold keeps the phrase; the change only shows at the end of the
   phrase. Press Next.
 

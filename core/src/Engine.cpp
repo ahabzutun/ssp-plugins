@@ -64,12 +64,18 @@ float tri(float v) {
 }
 
 // Where pattern `pat` wants particle i of n (home hx, hy) at motion time t. All bounded to the field.
-void patternPos(int pat, int i, int n, float hx, float hy, float t, float& x, float& y) {
+// The round patterns (orbit, breathe, scatter, ring, spiral, pulse, vortex, planets) turn around
+// (ox, oy), the attractor, so moving the circle moves their centre.
+void patternPos(int pat, int i, int n, float hx, float hy, float t, float ox, float oy, float& x, float& y) {
     const float u = (float(i) + 0.5f) / float(std::max(1, n));  // 0..1 by fragment order (= time in the pack)
     x = hx;
     y = hy;
     switch (pat) {
-        case P_ORBIT: rotate(0.5f, 0.5f, t * 0.25f, x, y); break;
+        case P_ORBIT:
+            x = ox + (hx - 0.5f);
+            y = oy + (hy - 0.5f);
+            rotate(ox, oy, t * 0.25f, x, y);
+            break;
         case P_CLUSTERS: {
             const int g = i % 4;
             const float a = float(g) * kTwoPi / 4.0f + t * 0.1f;
@@ -84,8 +90,8 @@ void patternPos(int pat, int i, int n, float hx, float hy, float t, float& x, fl
             break;
         case P_BREATHE: {
             const float k = 0.55f + 0.45f * std::sin(0.4f * t);
-            x = 0.5f + (hx - 0.5f) * k;
-            y = 0.5f + (hy - 0.5f) * k;
+            x = ox + (hx - 0.5f) * k;
+            y = oy + (hy - 0.5f) * k;
             break;
         }
         case P_LATTICE:
@@ -106,20 +112,20 @@ void patternPos(int pat, int i, int n, float hx, float hy, float t, float& x, fl
                 dy = std::sin(a);
                 len = 1.0f;
             }
-            x = 0.5f + dx / len * 0.45f;
-            y = 0.5f + dy / len * 0.45f;
+            x = ox + dx / len * 0.45f;
+            y = oy + dy / len * 0.45f;
             break;
         }
         case P_RING: {  // all on one slowly turning circle, in pack order
             const float a = kTwoPi * u + t * 0.15f;
-            x = 0.5f + 0.38f * std::cos(a);
-            y = 0.5f + 0.38f * std::sin(a);
+            x = ox + 0.38f * std::cos(a);
+            y = oy + 0.38f * std::sin(a);
             break;
         }
         case P_SPIRAL: {  // sunflower spiral, early fragments in the middle
             const float a = float(i) * 2.39996f + t * 0.2f, r = 0.44f * std::sqrt(u);
-            x = 0.5f + r * std::cos(a);
-            y = 0.5f + r * std::sin(a);
+            x = ox + r * std::cos(a);
+            y = oy + r * std::sin(a);
             break;
         }
         case P_PENDULUM:  // a slow wave across the field, left to right
@@ -140,8 +146,8 @@ void patternPos(int pat, int i, int n, float hx, float hy, float t, float& x, fl
         case P_PULSE: {  // rings of the swarm breathe one after another, outwards
             const float dx = hx - 0.5f, dy = hy - 0.5f, r = std::sqrt(dx * dx + dy * dy);
             const float k = 1.0f + 0.35f * std::sin(1.2f * t - 8.0f * r);
-            x = 0.5f + dx * k;
-            y = 0.5f + dy * k;
+            x = ox + dx * k;
+            y = oy + dy * k;
             break;
         }
         case P_SNAKE: {  // one line through the pack, winding along a figure eight
@@ -161,7 +167,9 @@ void patternPos(int pat, int i, int n, float hx, float hy, float t, float& x, fl
             break;
         case P_VORTEX: {  // the middle turns fastest
             const float dx = hx - 0.5f, dy = hy - 0.5f, r = std::sqrt(dx * dx + dy * dy);
-            rotate(0.5f, 0.5f, t * 0.5f / (0.15f + 2.0f * r), x, y);
+            x = ox + dx;
+            y = oy + dy;
+            rotate(ox, oy, t * 0.5f / (0.15f + 2.0f * r), x, y);
             break;
         }
         case P_RAIN:  // falling and rising columns, brighter ones faster
@@ -171,8 +179,8 @@ void patternPos(int pat, int i, int n, float hx, float hy, float t, float& x, fl
             const int ring = i % 3;
             const float a = kTwoPi * u * 3.0f + t * (0.35f - 0.1f * float(ring));
             const float r = 0.14f + 0.13f * float(ring);
-            x = 0.5f + r * std::cos(a);
-            y = 0.5f + r * std::sin(a);
+            x = ox + r * std::cos(a);
+            y = oy + r * std::sin(a);
             break;
         }
         case P_WEAVE: {  // the lattice, rippling
@@ -573,7 +581,57 @@ void Engine::startVoice(int frag, float vel, float pitchOffset, bool reverse) {
 // ---------------------------------------------------------------- network
 
 void Engine::touch(float x, float y, float velocity) {
-    touchFragment(nearest(x, y), velocity);
+    touchFragment(pickNear(x, y), velocity);
+}
+
+// Of the 4 particles nearest (x, y), the closest that is not resting; if all rest, the nearest.
+// Repeated touches on one spot move through its neighbourhood instead of replaying one fragment.
+int Engine::pickNear(float x, float y) const {
+    int idx[4] = { -1, -1, -1, -1 };
+    float dist[4] = { 1e9f, 1e9f, 1e9f, 1e9f };
+    for (int i = 0; i < n_; ++i) {
+        const float dx = p_[i].x - x, dy = p_[i].y - y, d = dx * dx + dy * dy;
+        if (d >= dist[3]) continue;
+        int k = 3;
+        while (k > 0 && dist[k - 1] > d) {
+            dist[k] = dist[k - 1];
+            idx[k] = idx[k - 1];
+            --k;
+        }
+        dist[k] = d;
+        idx[k] = i;
+    }
+    for (int k = 0; k < 4; ++k)
+        if (idx[k] >= 0 && now_ >= p_[idx[k]].restUntil) return idx[k];
+    return idx[0];
+}
+
+// A particle inside the circle, chosen by dice weighted towards the cross, preferring ones that
+// are not resting. Nothing inside: as touch() at the cross.
+void Engine::touchCircle(float velocity) {
+    const float ax = params.attrX, ay = params.attrY, r = clampf(params.radius, 0.02f, 0.6f);
+    float w[kMaxFragments], total = 0.0f, totalAwake = 0.0f;
+    for (int i = 0; i < n_; ++i) {
+        const float dx = p_[i].x - ax, dy = p_[i].y - ay, d = std::sqrt(dx * dx + dy * dy);
+        w[i] = d < r ? 1.0f - 0.7f * d / r : 0.0f;
+        total += w[i];
+        if (now_ >= p_[i].restUntil) totalAwake += w[i];
+    }
+    if (total <= 0.0f) {
+        touch(ax, ay, velocity);
+        return;
+    }
+    const bool awakeOnly = totalAwake > 0.0f;
+    float u = rng_.uniform() * (awakeOnly ? totalAwake : total);
+    for (int i = 0; i < n_; ++i) {
+        if (w[i] <= 0.0f || (awakeOnly && now_ < p_[i].restUntil)) continue;
+        u -= w[i];
+        if (u <= 0.0f) {
+            touchFragment(i, velocity);
+            return;
+        }
+    }
+    touch(ax, ay, velocity);
 }
 
 void Engine::touchFragment(int i, float velocity) {
@@ -759,15 +817,16 @@ void Engine::stepMotion(float dt) {
         Particle& P = p_[i];
         const auto& f = pack_->fragments[i];
         float fx, fy, tx, ty;
-        patternPos(patFrom_, i, n_, f.homeX, f.homeY, t, fx, fy);
-        patternPos(patTo_, i, n_, f.homeX, f.homeY, t, tx, ty);
+        patternPos(patFrom_, i, n_, f.homeX, f.homeY, t, ax, ay, fx, fy);
+        patternPos(patTo_, i, n_, f.homeX, f.homeY, t, ax, ay, tx, ty);
         float gx = f.homeX + ((fx + (tx - fx) * b) - f.homeX) * motion;
         float gy = f.homeY + ((fy + (ty - fy) * b) - f.homeY) * motion;
-        gx += (0.5f - gx) * pull_;
-        gy += (0.5f - gy) * pull_;
+        gx += (ax - gx) * pull_;  // merging: the swarm gathers at the attractor
+        gy += (ay - gy) * pull_;
+        // gravity: full pull inside the circle, fading out to twice its radius
         const float dx = P.x - ax, dy = P.y - ay, d = std::sqrt(dx * dx + dy * dy);
-        if (d < radius) {
-            const float k = 0.6f * (1.0f - d / radius);
+        if (d < 2.0f * radius) {
+            const float k = 0.75f * smoothstep(2.0f - d / radius);
             gx += (ax - gx) * k;
             gy += (ay - gy) * k;
         }

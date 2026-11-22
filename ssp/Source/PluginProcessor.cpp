@@ -97,6 +97,7 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       pan(*apvt.getParameter(ID::pan)),
       follow(*apvt.getParameter(ID::follow)),
       msync(*apvt.getParameter(ID::msync)),
+      tcircle(*apvt.getParameter(ID::tcircle)),
       next(*apvt.getParameter(ID::next)) {
     for (int i = 0; i < kTouchPads; ++i) touch[i] = apvt.getParameter(String(ID::touch) + String(i + 1));
 }
@@ -156,6 +157,9 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     // Parameters added after 0.1 go here, at the end: the SSP stores MIDI mappings by parameter
     // position, so inserting one earlier moves every mapping after it onto the wrong parameter.
     params.add(std::make_unique<BaseBoolParameter>(ID::msync, "Motion sync", false));
+    params.add(std::make_unique<BaseBoolParameter>(ID::tcircle, "Touch circle", false, [this](const String&, bool on) {
+        if (on) circleRequest_.store(true);
+    }));
     return params;
 }
 
@@ -392,8 +396,8 @@ void PluginProcessor::writeDebugState() {
         if (isOutputEnabled(i)) t << " " << getOutputBusName(i);
     t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")\n";
     t << "\nsince last dump:\n";
-    static const char* kinds[] = { "clock", "reset", "touch", "next", "follow", "stop" };
-    for (int k = 0; k < 6; ++k) t << "  " << kinds[k] << " events " << int(eventCount_[size_t(k)].exchange(0)) << "\n";
+    static const char* kinds[] = { "clock", "reset", "touch", "next", "follow", "stop", "circle" };
+    for (int k = 0; k < 7; ++k) t << "  " << kinds[k] << " events " << int(eventCount_[size_t(k)].exchange(0)) << "\n";
     t << "  touches from pads " << int(padEvents_.exchange(0)) << ", midi notes " << int(noteEvents_.exchange(0))
       << ", touch input " << int(touchInEvents_.exchange(0)) << "\n";
     t << "  hits direct " << int(directHits_.exchange(0)) << ", by chains " << int(chainHits_.exchange(0)) << "\n  hits per fragment:";
@@ -449,6 +453,7 @@ void PluginProcessor::releaseTriggers() {
     };
     for (auto* p : params_.touch) release(p);
     release(&params_.next);
+    release(&params_.tcircle);
 }
 
 void PluginProcessor::housekeeping() {
@@ -567,6 +572,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         addEvent(0, BlockEvent::TOUCH, x, ay, float(v & 0x7f) / 127.0f);
         noteEvents_.fetch_add(1, std::memory_order_relaxed);
     }
+    if (circleRequest_.exchange(false)) addEvent(0, BlockEvent::CIRCLE, vel);
     const uint32_t pads = padMask_.exchange(0, std::memory_order_acquire);
     for (int i = 0; i < kTouchPads; ++i)
         if (pads & (1u << i)) {
@@ -599,7 +605,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         if (isInputEnabled(I_TOUCH)) {
             const float v = buffer.getSample(I_TOUCH, s);
             if (edge(v, touchHigh_)) {
-                addEvent(s, BlockEvent::TOUCH, ax, ay, jlimit(0.3f, 1.0f, v));
+                addEvent(s, BlockEvent::CIRCLE, jlimit(0.3f, 1.0f, v));
                 touchInEvents_.fetch_add(1, std::memory_order_relaxed);
             }
         }
@@ -638,6 +644,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             case BlockEvent::NEXT: engine_.nextPhrase(); break;
             case BlockEvent::FOLLOW: engine_.touch(e.a, e.b, jlimit(0.3f, 1.0f, e.b + 0.3f)); break;
             case BlockEvent::STOP: engine_.stop(); break;
+            case BlockEvent::CIRCLE: engine_.touchCircle(e.a); break;
         }
     }
     if (pos < sz) engine_.process(outL_.data() + pos, outR_.data() + pos, sz - pos);
