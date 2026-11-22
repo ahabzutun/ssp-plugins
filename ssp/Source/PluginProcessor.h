@@ -217,6 +217,7 @@ private:
 
     // from other threads
     std::atomic<int> midiClockTicks_{ 0 };
+    std::atomic<uint32_t> midiClockSeen_{ 0 };  // diagnostics: all ticks since the last dump
     std::atomic<bool> midiStart_{ false };
     int midiTickCount_ = 0;
     static constexpr int kNoteFifo = 32;

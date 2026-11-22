@@ -307,6 +307,7 @@ private:
     double motionTime_ = 0;
     float tempoScale_ = 1.0f;
     float pointHeat_ = 0.0f;
+    float panMid_ = 0.5f, panSpread_ = 0.25f;
     // modes
     float ringTurn_ = 0.0f;
     int pathCur_ = -1, pathLen_ = 0;

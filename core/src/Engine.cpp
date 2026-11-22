@@ -694,7 +694,10 @@ void Engine::startVoice(int frag, float vel, float pitchOffset, bool reverse) {
     v.reverse = reverse;
     v.rate = std::pow(2.0f, clampf(params.pitch + pitchOffset, -36.0f, 36.0f) / 12.0f) * pack_->sampleRate / sr_;
     if (params.pan) {
-        const float a = clampf(p_[frag].x, 0.0f, 1.0f) * 1.5707963f;
+        // across the swarm, not the field: two spreads left of its middle = hard left, two right =
+        // hard right, so a gathered swarm still fills the stereo field
+        const float u = clampf(0.5f + (p_[frag].x - panMid_) / (4.0f * panSpread_), 0.0f, 1.0f);
+        const float a = u * 1.5707963f;
         v.gL = std::cos(a);
         v.gR = std::sin(a);
     }
@@ -984,6 +987,15 @@ void Engine::updateLinks() {
 
 void Engine::controlTick() {
     const float dt = 1.0f / 120.0f;
+    if (n_ > 0) {  // the swarm's middle and spread across, for panning (eased)
+        float m = 0.0f, q = 0.0f;
+        for (int i = 0; i < n_; ++i) m += p_[i].x;
+        m /= float(n_);
+        for (int i = 0; i < n_; ++i) q += (p_[i].x - m) * (p_[i].x - m);
+        const float sd = std::max(0.04f, std::sqrt(q / float(n_)));
+        panMid_ += (m - panMid_) * 0.05f;
+        panSpread_ += (sd - panSpread_) * 0.05f;
+    }
     tokens_ = std::min(float(kMaxHitsPerSecond), tokens_ + float(kMaxHitsPerSecond) * dt);
     stepMotion(dt);
     if (++ctlCount_ % 4 == 0) updateLinks();

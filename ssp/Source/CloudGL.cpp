@@ -84,9 +84,18 @@ bool CloudGL::init() {
     return true;
 }
 
-void CloudGL::draw(const schwarm::CloudGeometry& g, float ox, float oy, int w, int h) {
+void CloudGL::draw(const schwarm::CloudGeometry& g, float ox, float oy, int w, int h, const int clip[4], int vw, int vh) {
     if (w <= 0 || h <= 0 || !init()) return;
     const GLboolean blend = glIsEnabled(GL_BLEND), depth = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLint box[4];
+    glGetIntegerv(GL_SCISSOR_BOX, box);
+    // keep the lines inside clip (x, y, width, height in editor pixels, y down); GL counts y up
+    // and in viewport pixels
+    const float sx = float(vw) / float(w), sy = float(vh) / float(h);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(GLint(float(clip[0]) * sx), GLint(float(h - clip[1] - clip[3]) * sy), GLsizei(float(clip[2]) * sx),
+              GLsizei(float(clip[3]) * sy));
     GLint prog = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
     glEnable(GL_BLEND);
@@ -108,5 +117,7 @@ void CloudGL::draw(const schwarm::CloudGeometry& g, float ox, float oy, int w, i
     glBindVertexArray(0);
     glUseProgram(GLuint(prog));
     if (!blend) glDisable(GL_BLEND);
+    glScissor(box[0], box[1], box[2], box[3]);
+    if (!scissor) glDisable(GL_SCISSOR_TEST);
     if (depth) glEnable(GL_DEPTH_TEST);
 }

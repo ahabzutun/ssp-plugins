@@ -101,7 +101,7 @@ void MainView::drawField(Graphics& g) {
         processor_.reportDrawing(gpu, buildMs_);
     }
     if (gpu) {
-        g.setColour(Colours::black);
+        g.setColour(Colour(0xff111111));  // the SSP UI's background: no visible frame
         g.fillRect(kFx, kFy, kFw, kFh);
     } else {
         g.drawImageAt(image_, kFx, kFy);
@@ -122,10 +122,12 @@ void MainView::drawField(Graphics& g) {
     }
 }
 
-void MainView::drawGL(int, int) {
+void MainView::drawGL(int width, int height) {
     lastGL_ = Time::getMillisecondCounterHiRes();
-    // the editor is 1600 x 480 and fills the screen, whatever the viewport size
-    if (builtForGpu_) gl_.draw(geo_, float(kFx), float(kFy), 1600, 480);
+    // the editor is 1600 x 480 and fills the screen; lines stay between the title and the
+    // parameter row, left of the menu column
+    static const int clip[4] = { 0, 38, 1528, 376 - 38 };
+    if (builtForGpu_) gl_.draw(geo_, float(kFx), float(kFy), 1600, 480, clip, width, height);
 }
 
 // MYCEL-style status in the panel's corners

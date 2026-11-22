@@ -16,7 +16,7 @@ constexpr float kIso = 0.28f;
 const float kReach = 1.0f / std::sqrt(1.0f - std::sqrt(kIso));
 
 // colours (0xRRGGBB)
-constexpr uint32_t kBg = 0x000000;
+constexpr uint32_t kBg = 0x111111;  // the SSP UI's own background
 constexpr uint32_t kLine = 0xb9c0c4;     // resting contours: grey
 constexpr uint32_t kLineHot = 0x9fe3ff;  // light blue where it sounds
 constexpr uint32_t kInk = 0x9a9a9a;      // exchange curves
@@ -153,7 +153,7 @@ void Cloud::render(const Snapshot& s, const CloudView& v, uint32_t* px, int w, i
     for (int i = 0; i < s.n; ++i) {
         float X, Y, Z;
         worldOf(s.x[i], s.y[i], s.z[i], X, Y, Z);
-        grow(X, Y, Z, rIso_ * 1.3f);
+        grow(X, Y, Z, rIso_ * 2.0f);
     }
     grow(px0, py0, pd0, rIso_);
     // a sensible minimum, so a tight cluster is not blown up
@@ -486,7 +486,7 @@ void Cloud::overlay(const Snapshot& s) {
         float sx, sy, d;
         project(s.x[i], s.y[i], s.z[i], sx, sy, d);
         const float r = 4.5f + 2.0f * std::min(1.0f, s.act[i]);
-        if (visible(sx, sy, d)) disc(sx, sy, r, 0x000000, 0.9f);
+        if (visible(sx, sy, d)) disc(sx, sy, r, kBg, 0.9f);
         circle(sx, sy, r, kPointRim, 0.95f, 1.5f);
     }
 
@@ -507,7 +507,7 @@ void Cloud::overlay(const Snapshot& s) {
         lx = qx;
         ly = qy;
     }
-    disc(px, py, 5.5f, 0x000000, 0.95f);
+    disc(px, py, 5.5f, kBg, 0.95f);
     circle(px, py, 5.5f, kPointRim, 1.0f, 1.6f);
     if (heat > 0.05f) circle(px, py, 6.0f + 14.0f * heat, kWhite, 0.6f * heat, 1.5f);
 }

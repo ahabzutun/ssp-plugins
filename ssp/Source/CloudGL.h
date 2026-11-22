@@ -9,8 +9,9 @@
 class CloudGL {
 public:
     ~CloudGL();
-    // geometry in pixels of the cloud area at (ox, oy) on a screen of w x h
-    void draw(const schwarm::CloudGeometry& g, float ox, float oy, int w, int h);
+    // geometry in pixels of the cloud area at (ox, oy) on an editor of w x h, drawn only inside
+    // clip (x, y, width, height, editor pixels); vw x vh: the GL viewport
+    void draw(const schwarm::CloudGeometry& g, float ox, float oy, int w, int h, const int clip[4], int vw, int vh);
     bool failed() const { return failed_; }
 
 private:

@@ -224,6 +224,7 @@ void PluginProcessor::midiNoteInput(unsigned note, unsigned velocity) {
 
 void PluginProcessor::onMidiClock(double) {
     midiClockTicks_.fetch_add(1, std::memory_order_relaxed);
+    midiClockSeen_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void PluginProcessor::onMidiStart(double) {
@@ -423,7 +424,10 @@ void PluginProcessor::writeDebugState() {
     t << "\noutputs patched:";
     for (int i = 0; i < O_MAX; ++i)
         if (isOutputEnabled(i)) t << " " << getOutputBusName(i);
-    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")\n";
+    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel()
+      << "  clock input " << int(midiClockInput()) << "  transport input " << int(midiTransportInput())
+      << "  clock ticks received " << int(midiClockSeen_.exchange(0)) << "  Clock setting "
+      << int(val(params_.clockSrc) + 0.5f) << "\n";
     t << "\nsince last dump:\n";
     static const char* kinds[] = { "clock", "reset", "touch", "next", "follow", "stop", "play" };
     for (int k = 0; k < 7; ++k) t << "  " << kinds[k] << " events " << int(eventCount_[size_t(k)].exchange(0)) << "\n";
