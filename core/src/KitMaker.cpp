@@ -35,6 +35,9 @@ std::string cleanStem(const std::string& path) {
     std::string s = baseName(path);
     const auto dot = s.find_last_of('.');
     if (dot != std::string::npos && dot > 0) s = s.substr(0, dot);
+    // freesound names: "323623__user__tech-drums" -> "tech-drums"
+    const auto dd = s.rfind("__");
+    if (dd != std::string::npos && dd + 2 < s.size()) s = s.substr(dd + 2);
     std::string out;
     for (char c : s) {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
