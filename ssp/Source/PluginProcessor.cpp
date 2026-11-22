@@ -104,6 +104,11 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
     for (int i = 0; i < kTouchPads; ++i) touch[i] = apvt.getParameter(String(ID::touch) + String(i + 1));
     pull = apvt.getParameter(ID::pull);
     tilt = apvt.getParameter(ID::tilt);
+    mode = apvt.getParameter(ID::mode);
+    memory = apvt.getParameter(ID::memory);
+    explore = apvt.getParameter(ID::explore);
+    chop = apvt.getParameter(ID::chop);
+    gate = apvt.getParameter(ID::gate);
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -123,7 +128,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseFloatParameter>(ID::spread, "Coupling", 0.0f, 1.5f, 0.8f));
     params.add(std::make_unique<BaseFloatParameter>(ID::rest, "Rest s", 0.02f, 2.0f, 0.15f));
 
-    params.add(std::make_unique<BaseChoiceParameter>(ID::pattern, "Pattern", patterns, P_ORBIT));
+    params.add(std::make_unique<BaseChoiceParameter>(ID::pattern, "Base", patterns, P_ORBIT));
     params.add(std::make_unique<BaseFloatParameter>(ID::motion, "Motion", 0.0f, 1.0f, 0.5f));
     params.add(std::make_unique<BaseFloatParameter>(ID::rate, "Rate", 0.15f, 3.0f, 1.0f));
     params.add(std::make_unique<BaseFloatParameter>(ID::swell, "Swell", 0.0f, 1.0f, 0.3f));
@@ -136,7 +141,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseFloatParameter>(ID::pitch, "Pitch", -24.0f, 24.0f, 0.0f, 1.0f));
     params.add(std::make_unique<BaseFloatParameter>(ID::delay, "Delay", 0.0f, 1.0f, 0.4f));
     params.add(std::make_unique<BaseBoolParameter>(ID::sync, "Sync", false));
-    params.add(std::make_unique<BaseFloatParameter>(ID::level, "Level", 0.0f, 2.0f, 1.0f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::level, "Output", 0.0f, 2.0f, 1.0f));
 
     params.add(std::make_unique<BaseBoolParameter>(ID::autoon, "Auto", false));
     params.add(std::make_unique<BaseIntParameter>(ID::bars, "Phrase bars", 1, 16, 4));
@@ -160,7 +165,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     }));
     // Parameters added after 0.1 go here, at the end: the SSP stores MIDI mappings by parameter
     // position, so inserting one earlier moves every mapping after it onto the wrong parameter.
-    params.add(std::make_unique<BaseBoolParameter>(ID::msync, "Motion sync", false));
+    params.add(std::make_unique<BaseBoolParameter>(ID::msync, "Host sync", false));
     params.add(std::make_unique<BaseBoolParameter>(ID::tcircle, "Play (learn)", false, [this](const String&, bool on) {
         if (on) circleRequest_.store(true);
     }));
@@ -175,6 +180,12 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     // 0.6 (the cloud): gravity of the play point, and how far the view looks down on the cloud
     params.add(std::make_unique<BaseFloatParameter>(ID::pull, "Pull", 0.0f, 1.0f, 0.5f));
     params.add(std::make_unique<BaseFloatParameter>(ID::tilt, "Tilt", 0.0f, 60.0f, 22.0f, 1.0f));
+    // 0.7: MYCEL's remaining controls
+    params.add(std::make_unique<BaseChoiceParameter>(ID::mode, "Mode", StringArray{ "network", "point", "ring", "path" }, 0));
+    params.add(std::make_unique<BaseFloatParameter>(ID::memory, "Memory", 0.0f, 1.0f, 0.4f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::explore, "Explore", 0.0f, 1.0f, 0.5f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::chop, "Chop ms", 20.0f, 2000.0f, 2000.0f, 5.0f));
+    params.add(std::make_unique<BaseFloatParameter>(ID::gate, "Gate dB", -60.0f, 0.0f, -33.0f, 1.0f));
     return params;
 }
 
@@ -537,6 +548,11 @@ void PluginProcessor::applyParams(float motionCv, float stretchCv, float borrowC
     p.depth = jlimit(0.0f, 1.0f, val(params_.depth) + depthCv_);
     p.attrZ = jlimit(0.0f, 1.0f, val(params_.attrZ) + attrZCv_ * 0.5f);
     p.pull = val(*params_.pull);
+    p.mode = jlimit(0, 3, int(val(*params_.mode) + 0.5f));
+    p.memory = val(*params_.memory);
+    p.explore = val(*params_.explore);
+    p.chopMs = val(*params_.chop);
+    follower_.setGate(val(*params_.gate));
     p.mute = muted;
 }
 

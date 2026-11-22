@@ -71,17 +71,21 @@ the page, particles and pack; bottom middle the phrase in Auto; bottom right voi
 Up / down change the parameter page; the four encoders change the four parameters shown.
 Push an encoder while turning for fine steps.
 
-| page    | encoder 1 | encoder 2   | encoder 3    | encoder 4   |
-|---------|-----------|-------------|--------------|-------------|
-| PLAY    | Point X   | Point Y     | Point Z      | Radius      |
-| NETWORK | Reach     | Likeness    | Coupling     | Rest        |
-| MOTION  | Pattern   | Motion      | Rate         | Swell       |
-| SOUND   | Melt max  | Grain ms    | Grain spread | Exch max    |
-| TONE    | Pitch     | Delay       | Level        | Pan         |
-| AUTO    | Auto      | Phrase bars | Hold         | Seed        |
-| CLOCK   | Clock     | Int BPM     | Sync         | Motion sync |
-| INPUT   | Follow    | Play (learn) | Notes       | Velocity    |
-| SPACE   | Depth     | View        | Tilt         | Pull        |
+The first five pages hold MYCEL's controls; the others are Schwarm's extras.
+
+| page  | encoder 1 | encoder 2   | encoder 3    | encoder 4    |
+|-------|-----------|-------------|--------------|--------------|
+| PLAY  | Point X   | Point Y     | Point Z      | Radius       |
+| MODE  | Mode      | Explore     | Base         | Swell        |
+| FIELD | Coupling  | Motion      | Rate         | Memory       |
+| SOUND | Melt max  | Exch max    | Chop ms      | Rest         |
+| TONE  | Pitch     | Output      | Pan          | Delay        |
+| AUTO  | Auto      | Phrase bars | Hold         | Seed         |
+| CLOCK | Clock     | Int BPM     | Sync         | Host sync    |
+| INPUT | Follow    | Gate dB     | Notes        | Velocity     |
+| SPACE | Depth     | View        | Tilt         | Pull         |
+| MORE  | Reach     | Likeness    | Grain ms     | Grain spread |
+| LEARN | Play (learn) |          |              |              |
 
 **PLAY**: where you play.
 - *Point X / Y / Z*: the play point across, down and into the cloud (0 = front, 1 = back).
@@ -89,41 +93,56 @@ Push an encoder while turning for fine steps.
   precise (always the same few sounds); large = a wide neighbourhood, picked by dice with closer
   particles more likely and resting ones skipped.
 
-**NETWORK**: how hits travel.
-- *Reach*: links per particle (2–6). More links = more possible paths.
-- *Likeness*: 0 = links go to the nearest particles on screen; higher = to particles that also
-  *sound* alike.
-- *Coupling*: how much of a hit is passed on. Low: single notes. Around 0.8: short chains.
-  Above 1: long, branching cascades (Schwarm limits them, they always die out).
-- *Rest*: how long a particle stays quiet after it played (0.02–2 s). A resting particle stores
-  what reaches it and fires once rested. Long Rest = sparser, more varied; short = busier.
+**MODE**: how a trigger plays (PLAY, notes, the Touch input).
+- *Mode*:
+  - **network**: a particle near the point plays, and the hit runs on through the links (Coupling,
+    Delay): the connected field answers.
+  - **point**: a particle near the point plays, nothing else. For picking sounds by place.
+  - **ring**: each trigger plays the particle at the next spot round the point's Radius, an eighth
+    of a turn on: eight triggers circle the area.
+  - **path**: each trigger moves on to the fragment that sounds most like the last one (nearby
+    ones first, never one of the last eight), so a steady trigger follows a route through
+    similar sounds. Moving the point further than its Radius starts a new route there.
+- *Explore*: how adventurous Auto is: 0 = each new phrase stays close to the one before and the
+  swarm keeps to its Base pattern; 1 = always the phrase least like the recent ones, and the
+  movement changes often.
+- *Base*: the swarm's own movement, one of 24 patterns (rest, orbit, clusters, tide, breathe,
+  lattice, swirl, scatter, ring, spiral, pendulum, lanes, split, pulse, snake, blob, shear,
+  vortex, rain, planets, weave, mirror, tangle, columns). Changing it blends over 2 s. In Auto
+  the swarm leaves it for spread-out patterns while *apart* and gathering ones while *merging*,
+  and comes back to it while *returning*; top left shows the blend, e.g. SCATTER > BLOB.
+- *Swell*: how much particles grow when they play (and so how far they melt, see Melt max).
 
-**MOTION**
-- *Pattern*: 24 ways of moving the swarm (rest, orbit, clusters, tide, breathe, lattice, swirl,
-  scatter, ring, spiral, pendulum, lanes, split, pulse, snake, blob, shear, vortex, rain, planets,
-  weave, mirror, tangle, columns). Changing pattern blends over 2 s.
+**FIELD**: how the field moves and connects.
+- *Coupling*: how much of a hit is passed on (network mode). Low: single notes. Around 0.8:
+  short chains. Above 1: long, branching cascades (Schwarm limits them, they always die out).
 - *Motion*: 0 = particles stay at their home (placed by sound: brighter to the right, noisier
   lower down); 1 = they follow the pattern fully.
 - *Rate*: speed of the pattern (0.15–3).
-- *Swell*: how much particles grow when they play (and so how far they melt, see Melt max).
+- *Memory*: links that carry hits are remembered: a remembered link is chosen more often (up to
+  4×) and kept even when its particles drift a little apart, so the swarm grows favourite
+  routes. 0 = it forgets within a second; 1 = routes fade over about a minute. Path mode
+  remembers its routes too.
 
 **SOUND**
 - *Melt max*: how far a sounding fragment may melt. A particle swells while it sounds (Swell),
   and its swelling sets the melt: after the first 20 ms (the attack stays intact) the fragment
   turns into overlapping grains and lasts up to 8× longer. Melt max is the ceiling; the swarm's
   state moves the actual amount (more while *merging*).
-- *Grain ms / Grain spread*: grain length (20–120 ms) and how much each grain wanders from the
-  play position.
 - *Exch max*: exchange, MYCEL's blending. Every sounding fragment also reads its nearest
   neighbour (in 3D) at the same place and crossfades into it as the two come close: 0.28 apart
   nothing, 0.06 apart 85 % of Exch max. The mix follows the real distance while the sound plays,
   so a pattern that brings particles together melts their sounds into each other. The cloud
   shows it as grey bows; MIX top right shows how much is mixed right now.
+- *Chop ms*: how much of each fragment is read (20 ms – 2 s of the recording; the end fades over
+  5 ms). Short: clicks and grains of the start; 2 s: whole fragments. Melt stretches what is read.
+- *Rest*: how long a particle stays quiet after it played (0.02–2 s). A resting particle stores
+  what reaches it and fires once rested. Long Rest = sparser, more varied; short = busier.
 
 **TONE**
 - *Pitch*: −24 to +24 semitones (speed changes with it, like tape).
+- *Output*: output level. *Pan*: on = position across the field sets the stereo position.
 - *Delay*: how long hits take to travel along links (scaled by distance; 20 ms – 1 s).
-- *Level*, *Pan* (on = position across the field sets the stereo position).
 
 **AUTO**: Schwarm plays by itself.
 - *Auto*: on = a 16-step phrase plays on the clock. Each step plays the particle nearest one of a
@@ -144,16 +163,21 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
   clock in, midi.
 - *Int BPM*: tempo of the internal clock.
 - *Sync*: hits travelling along links arrive on the clock's 16ths.
-- *Motion sync*: the swarm moves with the tempo (Rate 1.00 = speed at 120 bpm).
+- *Host sync*: the swarm moves with the tempo (Rate 1.00 = speed at 120 bpm).
 
 **INPUT**
 - *Follow*: with audio in Follow L (and R), every onset in that audio touches the swarm, and the
   attractor follows the audio: brightness moves it across, loudness up and down.
-- *Play (learn)*: the same as PLAY, as a parameter MIDI learn can find (turn the encoder to fire).
+- *Gate dB*: Follow ignores the audio below this level (−60 to 0 dB, default −33).
 - *Notes*: what incoming MIDI notes do (note input on in the MIDI settings). *play*: every note
   plays at the point, velocity = loudness. *pitch*: the same, transposed by the note (C4 = as
   recorded, C5 = an octave up); the chain it starts keeps that transposition.
 - *Velocity*: how hard PLAY plays (notes and gates bring their own).
+
+**MORE**: *Reach* (links per particle, 2–6), *Likeness* (0 = links go to the nearest particles; higher
+= to particles that also sound alike), *Grain ms* / *Grain spread* (grain length 20–120 ms and how
+far each grain wanders). **LEARN**: *Play (learn)*, the same as PLAY as a parameter MIDI learn
+can find (turn the encoder to fire).
 
 **SPACE**: the swarm is three-dimensional, and depth is heard.
 - *Depth*: how deep the swarm is. 0 = flat. Higher: particles spread front to back, links use the
@@ -177,9 +201,10 @@ In Auto the swarm also breathes on its own: *apart* (sparse, particles at home) 
 
 **What starts a hit.** A *touch* plays one particle, always at full strength, even if it is
 resting:
-- **PLAY, Play (learn), the Touch input, MIDI notes**: a particle within *Radius* of the play
-  point (in 3D), by dice: closer ones more likely, resting ones skipped. Nothing inside: the one
-  nearest the point;
+- **PLAY, Play (learn), the Touch input, MIDI notes**: depends on *Mode*. In network and point
+  mode a particle within *Radius* of the play point (in 3D), by dice: closer ones more likely,
+  resting ones skipped (nothing inside: the one nearest the point). Only in network mode does
+  the hit run on through the links. Ring and path: see MODE;
 - **Follow**: every onset in the audio, at the spot the audio steers the attractor to;
 - **Auto**: each step of the phrase, at its spot (nearest particle that is not resting).
 

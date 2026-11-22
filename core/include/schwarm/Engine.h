@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 
 #include "kette/Engine.h"  // kette::Rng
@@ -37,6 +38,10 @@ enum Pattern {
 const char* patternName(int p);
 
 enum class State { Apart, Merging, Returning };
+
+// How a trigger plays at the play point (MYCEL's MODE)
+enum PlayMode { M_NETWORK, M_POINT, M_RING, M_PATH };
+const char* modeName(int m);
 const char* stateName(State s);
 
 // Set by the host before each process() call.
@@ -72,6 +77,13 @@ struct Params {
     float depth = 0.5f;
     float attrZ = 0.5f;
     float pull = 0.5f;    // 0..1: gravity of the play point (0.75 = before 0.5)
+    // 0.7 (MYCEL's controls)
+    int mode = M_NETWORK;   // NETWORK: plays near the point and the hit runs through the links;
+                            // POINT: near the point, no chain; RING: round the point's radius, a step
+                            // per trigger; PATH: from fragment to the most similar next one
+    float memory = 0.4f;    // 0..1: links that carry hits are remembered (preferred, kept) and fade
+    float explore = 0.5f;   // 0..1: Auto: 0 = stay close to what played, 1 = always something new
+    float chopMs = 2000.0f; // 20..2000: how much of each fragment is read (ms of the recording)
     // autonomous
     bool autoOn = false;
     bool hold = false;
@@ -100,7 +112,10 @@ struct Snapshot {
     float tempo = 1.0f;  // motion speed factor from the clock (1 without Motion sync)
     float depth = 0.5f, attrZ = 0.5f;
     float pointHeat = 0.0f;  // flashes when the play point is triggered
-    float stretchNow = 1.0f, mixNow = 0.0f;  // over the sounding voices: mean stretch, mean exchange
+    float stretchNow = 1.0f, mixNow = 0.0f;
+    int patternFrom = 0;   // while Motion blends between patterns: from patternFrom to pattern
+    float blend = 1.0f;
+    int mode = 0;  // over the sounding voices: mean stretch, mean exchange
 };
 
 struct HitInfo {
@@ -115,6 +130,7 @@ class Follower {
 public:
     void prepare(float sr);
     bool process(float l, float r);  // true on an onset
+    void setGate(float db) { gate_ = std::pow(10.0f, db / 20.0f); }  // onsets need this level
     float level() const { return level_; }       // 0..1
     float brightness() const { return bright_; }  // 0..1
 
@@ -122,6 +138,7 @@ private:
     float aAtt_ = 0, aRel_ = 0, aSlow_ = 0, aLp_ = 0, aBr_ = 0;
     float env_ = 0, slow_ = 0, lp_ = 0, brEnv_ = 0, level_ = 0, bright_ = 0;
     bool armed_ = true;
+    float gate_ = 0.022f;  // -33 dB
     int gap_ = 0, minGap_ = 0;
 };
 
@@ -250,7 +267,10 @@ private:
     void stepMotion(float dt);
     // network
     void stimulate(int i, float s, int hops, float pitch);
-    void fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse);
+    void fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse, bool pass = true);
+    int pickPath(float velocity);
+    void pickAutoPattern();
+    void decayMemory();
     void schedule(int i, float s, int hops, uint64_t at, float pitch);
     // voices
     void startVoice(int frag, float vel, float pitchOffset, bool reverse);
@@ -287,6 +307,17 @@ private:
     double motionTime_ = 0;
     float tempoScale_ = 1.0f;
     float pointHeat_ = 0.0f;
+    // modes
+    float ringTurn_ = 0.0f;
+    int pathCur_ = -1, pathLen_ = 0;
+    std::array<int, 8> pathHist_{};
+    float pathAx_ = -1, pathAy_ = -1, pathAz_ = -1;
+    // memory: how much each link i -> j has been used lately (0..1)
+    std::array<std::array<float, kMaxFragments>, kMaxFragments> mem_{};
+    // Auto chooses the pattern: base (params.pattern) or one fitting the state
+    int autoPattern_ = -1;
+    std::array<int, 3> recentPat_{ { -1, -1, -1 } };
+    State patState_ = State::Apart;
     int patFrom_ = P_ORBIT, patTo_ = P_ORBIT;
     float blend_ = 1.0f;
 

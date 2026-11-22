@@ -57,6 +57,11 @@ PARAMETER_ID(attrz)
 PARAMETER_ID(view)
 PARAMETER_ID(pull)
 PARAMETER_ID(tilt)
+PARAMETER_ID(mode)
+PARAMETER_ID(memory)
+PARAMETER_ID(explore)
+PARAMETER_ID(chop)
+PARAMETER_ID(gate)
 // buttons
 PARAMETER_ID(touch)  // touch1..touch6
 PARAMETER_ID(next)
@@ -113,6 +118,7 @@ public:
         Parameter &clockSrc, &bpm, &pan, &follow, &msync, &tcircle, &notes, &depth, &attrZ, &view;
         std::array<Parameter*, kTouchPads> touch{};
         Parameter *pull = nullptr, *tilt = nullptr;
+        Parameter *mode = nullptr, *memory = nullptr, *explore = nullptr, *chop = nullptr, *gate = nullptr;
         Parameter& next;
     } params_;
 

@@ -242,6 +242,11 @@ const char* patternName(int p) {
     return p >= 0 && p < kPatterns ? names[p] : "?";
 }
 
+const char* modeName(int m) {
+    static const char* names[] = { "network", "point", "ring", "path" };
+    return m >= 0 && m < 4 ? names[m] : "?";
+}
+
 const char* stateName(State s) {
     switch (s) {
         case State::Merging: return "merging";
@@ -271,7 +276,7 @@ bool Follower::process(float l, float r) {
     bright_ = clampf(brEnv_ / (env_ + 1e-4f) * 1.5f, 0.0f, 1.0f);
     if (gap_ > 0) --gap_;
     bool onset = false;
-    if (armed_ && gap_ == 0 && env_ > slow_ * 1.6f + 0.02f) {
+    if (armed_ && gap_ == 0 && env_ > gate_ && env_ > slow_ * 1.6f + 0.02f) {
         onset = true;
         armed_ = false;
         gap_ = minGap_;
@@ -499,8 +504,13 @@ void grainRun(const float* base, const float* nbBase, float mix, float& p, float
 void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
     const Fragment& f = pack_->fragments[v.frag];
     const float* own = pack_->audio.data() + f.start;
-    const double len = double(f.length);
+    // Chop: only the first chopMs of the fragment is read (end faded over 5 ms)
+    const double fullLen = double(f.length);
+    const double chopLen = double(clampf(params.chopMs, 20.0f, 2000.0f)) * 0.001 * double(pack_->sampleRate);
+    const bool chopped = chopLen < fullLen - 1.0;
+    const double len = chopped ? chopLen : fullLen;
     const uint32_t ilen = uint32_t(f.length);
+    const float chopFade = float(1.0 / (0.005 * double(pack_->sampleRate)));
     const float plainFadeStep = 1.0f / float(plainFadeLen_);
     const double cursorInc = double(v.rate / std::max(1.0f, v.stretchSm));
 
@@ -552,6 +562,7 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
             const int i = int(p);
             const float fr = p - float(i);
             float x = v.reverse ? base[-i] + (base[-i - 1] - base[-i]) * fr : base[i] + (base[i + 1] - base[i]) * fr;
+            if (chopped) x *= std::min(1.0f, (float(len - 1.0 - double(is)) - p) * chopFade);
             if (nbBase && p < nbEnd) {
                 const float y = v.reverse ? nbBase[-i] + (nbBase[-i - 1] - nbBase[-i]) * fr : nbBase[i] + (nbBase[i + 1] - nbBase[i]) * fr;
                 x += mix * std::min(1.0f, (nbEnd - p) * invFade) * (y - x);
@@ -733,6 +744,22 @@ void Engine::touchPoint(float velocity, float pitch) {
     if (n_ == 0) return;
     pointHeat_ = 1.0f;
     const float ax = params.attrX, ay = params.attrY, az = params.attrZ;
+    const int mode = std::clamp(params.mode, 0, 3);
+    if (mode == M_RING) {
+        // round the point's radius, an eighth of a turn per trigger, in the front plane
+        const float r = clampf(params.radius, 0.02f, 0.6f), th = 6.2831853f * ringTurn_;
+        ringTurn_ += 0.125f;
+        if (ringTurn_ >= 1.0f) ringTurn_ -= 1.0f;
+        const int i = pickNear(clampf(ax + r * std::cos(th), 0.0f, 1.0f), clampf(ay - r * std::sin(th), 0.0f, 1.0f), az);
+        fire(i, clampf(velocity, 0.0f, 1.0f), 0, true, pitch, false, false);
+        return;
+    }
+    if (mode == M_PATH) {
+        const int i = pickPath(velocity);
+        if (i >= 0) fire(i, clampf(velocity, 0.0f, 1.0f), 0, true, pitch, false, false);
+        return;
+    }
+    const bool pass = mode == M_NETWORK;
     const float r = clampf(params.radius, 0.02f, 0.6f), dz = clampf(params.depth, 0.0f, 1.0f);
     float w[kMaxFragments], total = 0.0f, totalAwake = 0.0f;
     for (int i = 0; i < n_; ++i) {
@@ -743,7 +770,7 @@ void Engine::touchPoint(float velocity, float pitch) {
         if (now_ >= p_[i].restUntil) totalAwake += w[i];
     }
     if (total <= 0.0f) {
-        touchFragment(pickNear(ax, ay, az), velocity, pitch);
+        fire(pickNear(ax, ay, az), clampf(velocity, 0.0f, 1.0f), 0, true, pitch, false, pass);
         return;
     }
     const bool awakeOnly = totalAwake > 0.0f;
@@ -752,11 +779,51 @@ void Engine::touchPoint(float velocity, float pitch) {
         if (w[i] <= 0.0f || (awakeOnly && now_ < p_[i].restUntil)) continue;
         u -= w[i];
         if (u <= 0.0f) {
-            touchFragment(i, velocity, pitch);
+            fire(i, clampf(velocity, 0.0f, 1.0f), 0, true, pitch, false, pass);
             return;
         }
     }
-    touchFragment(pickNear(ax, ay, az), velocity, pitch);
+    fire(pickNear(ax, ay, az), clampf(velocity, 0.0f, 1.0f), 0, true, pitch, false, pass);
+}
+
+// PATH: from the current fragment to the one most like it (sound first, then nearness), not one
+// of the last 8; Memory prefers routes taken before. Starts again at the point when the point
+// moves more than its radius.
+int Engine::pickPath(float) {
+    const float ax = params.attrX, ay = params.attrY, az = params.attrZ, r = clampf(params.radius, 0.02f, 0.6f);
+    const float dz = clampf(params.depth, 0.0f, 1.0f);
+    const float moved = std::sqrt((ax - pathAx_) * (ax - pathAx_) + (ay - pathAy_) * (ay - pathAy_) + (az - pathAz_) * (az - pathAz_) * dz * dz);
+    if (pathCur_ < 0 || pathCur_ >= n_ || moved > r) {
+        pathCur_ = pickNear(ax, ay, az);
+        pathLen_ = 0;
+        pathAx_ = ax, pathAy_ = ay, pathAz_ = az;
+    } else {
+        const int c = pathCur_;
+        const float memK = clampf(params.memory, 0.0f, 1.0f);
+        int best = -1;
+        float bd = 1e9f;
+        for (int j = 0; j < n_; ++j) {
+            if (j == c) continue;
+            bool recent = false;
+            for (int h = 0; h < std::min(pathLen_, 8); ++h) recent |= pathHist_[size_t(h)] == j;
+            if (recent) continue;
+            const float ex = p_[j].x - p_[c].x, ey = p_[j].y - p_[c].y, ez = (p_[j].z - p_[c].z) * dz;
+            const float d = featDist_[size_t(c)][size_t(j)] + 0.35f * std::sqrt(ex * ex + ey * ey + ez * ez) -
+                            0.2f * memK * mem_[size_t(c)][size_t(j)];
+            if (d < bd) {
+                bd = d;
+                best = j;
+            }
+        }
+        if (best >= 0) {
+            float& mm = mem_[size_t(c)][size_t(best)];
+            mm = std::min(1.0f, mm + 0.3f);
+            pathCur_ = best;
+        }
+    }
+    pathHist_[size_t(pathLen_ % 8)] = pathCur_;
+    ++pathLen_;
+    return pathCur_;
 }
 
 void Engine::touchCircle(float velocity, float pitch) {
@@ -816,7 +883,7 @@ void Engine::schedule(int i, float s, int hops, uint64_t at, float pitch) {
     // queue full: the stimulus is dropped
 }
 
-void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse) {
+void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse, bool pass) {
     if (params.mute) return;
     if (!forced) {
         if (tokens_ < 1.0f) return;  // hit-rate guard
@@ -832,13 +899,15 @@ void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool
 
     // pass the hit on: one link, sometimes two, chosen by dice weighted towards the closest
     const float spread = clampf(params.spread, 0.0f, 1.5f) * spScale_;
-    if (hops >= kMaxHops || P.nLinks == 0 || spread <= 0.0f) return;
+    if (!pass || hops >= kMaxHops || P.nLinks == 0 || spread <= 0.0f) return;
     const int m = (P.nLinks > 1 && rng_.uniform() < 0.35f * spread) ? 2 : 1;
     const float per = s * spread / float(m);
     if (per < kMinStimulus) return;
 
+    // closer links are likelier, and remembered ones (Memory) up to 4x
+    const float memK = 3.0f * clampf(params.memory, 0.0f, 1.0f);
     float w[kMaxLinks], total = 0.0f;
-    for (int k = 0; k < P.nLinks; ++k) total += (w[k] = 1.0f / (P.linkDist[k] + 0.05f));
+    for (int k = 0; k < P.nLinks; ++k) total += (w[k] = (1.0f + memK * mem_[size_t(i)][P.link[k]]) / (P.linkDist[k] + 0.05f));
     int chosen = -1;
     for (int c = 0; c < m; ++c) {
         float u = rng_.uniform() * total;
@@ -856,13 +925,24 @@ void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool
             at = lastStep_ + std::max<uint64_t>(1, steps) * stepPeriod_;
         }
         schedule(P.link[k], per, hops + 1, at, pitchOffset);
+        float& mm = mem_[size_t(i)][P.link[k]];
+        mm = std::min(1.0f, mm + 0.3f * std::min(1.0f, per));
     }
+}
+
+// Remembered routes fade: with Memory 1 over about a minute, with Memory 0 within a second.
+void Engine::decayMemory() {
+    const float tau = 1.0f + 59.0f * clampf(params.memory, 0.0f, 1.0f);
+    const float k = std::exp(-0.25f / tau);
+    for (int i = 0; i < n_; ++i)
+        for (int j = 0; j < n_; ++j) mem_[size_t(i)][size_t(j)] *= k;
 }
 
 void Engine::updateLinks() {
     const int k = std::min(std::clamp(params.reach, 2, kMaxLinks), n_ - 1);
     const float like = clampf(params.likeness, 0.0f, 1.0f);
     const float depth = clampf(params.depth, 0.0f, 1.0f);
+    const float memory = clampf(params.memory, 0.0f, 1.0f);
     for (int i = 0; i < n_; ++i) {
         Particle& P = p_[i];
         P.nLinks = 0;
@@ -879,7 +959,7 @@ void Engine::updateLinks() {
                 P.nearest = uint8_t(j);
                 P.nearestDist = fd;
             }
-            const float d = fd + like * featDist_[i][j];
+            const float d = fd + like * featDist_[i][j] - 0.12f * memory * mem_[size_t(i)][size_t(j)];
             if (cnt == k && d >= bestD[k - 1]) continue;
             int pos = cnt < k ? cnt++ : k - 1;
             while (pos > 0 && bestD[pos - 1] > d) {
@@ -907,6 +987,7 @@ void Engine::controlTick() {
     tokens_ = std::min(float(kMaxHitsPerSecond), tokens_ + float(kMaxHitsPerSecond) * dt);
     stepMotion(dt);
     if (++ctlCount_ % 4 == 0) updateLinks();
+    if (ctlCount_ % 30 == 0) decayMemory();
 
     const float actDecay = std::exp(-dt / 0.25f), chargeLeak = std::exp(-dt / 0.4f);
     const float sizeCoef = 1.0f - std::exp(-dt / 0.08f), borrowDecay = std::exp(-dt / 0.15f);
@@ -938,7 +1019,7 @@ void Engine::stepMotion(float dt) {
     tempoScale_ += (tempo - tempoScale_) * (1.0f - std::exp(-dt / 0.5f));
     motionTime_ += double(dt * clampf(params.rate, 0.15f, 3.0f) * tempoScale_);
 
-    const int want = std::clamp(params.pattern, 0, kPatterns - 1);
+    const int want = std::clamp(params.autoOn && autoPattern_ >= 0 ? autoPattern_ : params.pattern, 0, kPatterns - 1);
     if (want != patTo_) {
         patFrom_ = patTo_;
         patTo_ = want;
@@ -1089,7 +1170,9 @@ void Engine::advancePhrase() {
         float novelty = 1.0f;
         for (int h = 0; h < nHistory_; ++h) novelty = std::min(novelty, descDistance(cand.desc, history_[h]));
         const float change = phraseIndex_ > 0 ? descDistance(cand.desc, phrase_.desc) : 0.0f;
-        const float score = novelty - std::max(0.0f, change - 0.6f) * 2.0f;
+        // Explore: 0 = the candidate nearest the current phrase, 1 = the one least like the recent ones
+        const float e = clampf(params.explore, 0.0f, 1.0f);
+        const float score = e * novelty - (1.0f - e) * change - std::max(0.0f, change - 0.6f) * 2.0f * (1.0f - e);
         if (score > bestScore) {
             bestScore = score;
             best = cand;
@@ -1102,6 +1185,37 @@ void Engine::advancePhrase() {
     }
     phrase_ = best;
     ++phraseIndex_;
+    pickAutoPattern();
+}
+
+// Auto picks the swarm's movement from the state it is in: spread-out patterns while apart, gathering
+// ones while merging, the base pattern (Pattern) on the way back. Explore: how often it leaves the
+// base and how far it wanders (low = mostly the base and neighbours of it).
+void Engine::pickAutoPattern() {
+    static const int kSpread[] = { P_SCATTER, P_LATTICE, P_LANES, P_SPLIT, P_RAIN, P_COLUMNS, P_WEAVE, P_SHEAR, P_TIDE, P_MIRROR };
+    static const int kGather[] = { P_CLUSTERS, P_BLOB, P_VORTEX, P_SPIRAL, P_PULSE, P_PLANETS, P_TANGLE, P_BREATHE };
+    static const int kFlow[] = { P_ORBIT, P_SWIRL, P_RING, P_PENDULUM, P_SNAKE, P_TIDE, P_BREATHE };
+    const int base = std::clamp(params.pattern, 0, kPatterns - 1);
+    const float explore = clampf(params.explore, 0.0f, 1.0f);
+    if (state_ == State::Returning || autoRng_.uniform() > 0.25f + 0.75f * explore) {
+        autoPattern_ = base;
+        return;
+    }
+    const int* set = kFlow;
+    int n = int(sizeof(kFlow) / sizeof(int));
+    if (state_ == State::Merging) set = kGather, n = int(sizeof(kGather) / sizeof(int));
+    else if (autoRng_.uniform() < 0.5f) set = kSpread, n = int(sizeof(kSpread) / sizeof(int));
+    for (int tries = 0; tries < 6; ++tries) {
+        const int p = set[autoRng_.next() % uint32_t(n)];
+        bool recent = p == autoPattern_;
+        for (int r : recentPat_) recent |= r == p;
+        if (recent && tries < 5) continue;
+        recentPat_[2] = recentPat_[1];
+        recentPat_[1] = recentPat_[0];
+        recentPat_[0] = p;
+        autoPattern_ = p;
+        return;
+    }
 }
 
 void Engine::restoreAuto(uint32_t seed, uint32_t count) {
@@ -1141,6 +1255,10 @@ void Engine::updateAuto(float dt) {
                      0.0f, 1.0f);
 
     stateTime_ += dt;
+    if (params.autoOn && state_ != patState_) {
+        patState_ = state_;
+        pickAutoPattern();
+    }
     if (params.autoOn) {
         switch (state_) {
             case State::Apart:
@@ -1210,6 +1328,9 @@ void Engine::snapshot(Snapshot& s) const {
     s.autoOn = params.autoOn;
     s.hold = params.hold;
     s.pattern = patTo_;
+    s.patternFrom = patFrom_;
+    s.blend = blend_;
+    s.mode = params.mode;
     s.tempo = tempoScale_;
     s.depth = params.depth;
     s.attrZ = params.attrZ;

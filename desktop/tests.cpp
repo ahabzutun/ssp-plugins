@@ -589,6 +589,115 @@ void exchangeFollowsDistance() {
     CHECK(close > 0.5f);
 }
 
+// MODE: POINT plays no chain, RING walks round the radius, PATH moves on to similar fragments
+void playModes() {
+    Pack p = makePack(48);
+    auto make = [&](int mode, Engine& e) {
+        e.prepare(kSr);
+        e.setPack(&p);
+        e.params.pattern = P_REST;
+        e.params.pull = 0.0f;
+        e.params.depth = 0.0f;
+        e.params.spread = 1.2f;
+        e.params.mode = mode;
+        e.params.radius = 0.3f;
+        std::vector<float> L(64), R(64);
+        for (int s = 0; s < int(0.1f * kSr); s += 64) e.process(L.data(), R.data(), 64);
+    };
+    std::vector<float> L(64), R(64);
+    {
+        Engine e;
+        make(M_POINT, e);
+        const uint64_t before = e.totalHits();
+        e.touchPoint(1.0f);
+        for (int s = 0; s < int(1.0f * kSr); s += 64) e.process(L.data(), R.data(), 64);
+        CHECK(e.totalHits() == before + 1);  // no chain
+        Engine n;
+        make(M_NETWORK, n);
+        const uint64_t nb = n.totalHits();
+        n.touchPoint(1.0f);
+        for (int s = 0; s < int(1.0f * kSr); s += 64) n.process(L.data(), R.data(), 64);
+        CHECK(n.totalHits() > nb + 1);  // chains
+    }
+    {
+        Engine e;
+        make(M_RING, e);
+        std::vector<int> f;
+        for (int k = 0; k < 8; ++k) {
+            e.clearHits();
+            e.touchPoint(1.0f);
+            CHECK(e.hitCount() == 1);
+            const auto& h = e.hit(0);
+            CHECK(std::hypot(h.x - 0.5f, h.y - 0.5f) > 0.12f);  // out on the ring, not the middle
+            f.push_back(h.frag);
+        }
+        std::sort(f.begin(), f.end());
+        CHECK(std::unique(f.begin(), f.end()) - f.begin() >= 5);
+    }
+    {
+        Engine e;
+        make(M_PATH, e);
+        std::vector<int> f;
+        for (int k = 0; k < 10; ++k) {
+            e.clearHits();
+            e.touchPoint(1.0f);
+            CHECK(e.hitCount() == 1);
+            f.push_back(e.hit(0).frag);
+        }
+        for (int k = 1; k < 10; ++k) CHECK(f[size_t(k)] != f[size_t(k - 1)]);
+        std::vector<int> u = f;
+        std::sort(u.begin(), u.end());
+        CHECK(std::unique(u.begin(), u.end()) - u.begin() >= 8);  // no quick loops
+    }
+}
+
+// CHOP: only the first part of a fragment sounds
+void chopShortens() {
+    Pack p = makePack(6);
+    float tail[2];
+    for (int k = 0; k < 2; ++k) {
+        Engine e;
+        e.prepare(kSr);
+        e.setPack(&p);
+        e.params.spread = 0.0f;
+        e.params.stretch = 0.0f;
+        e.params.chopMs = k ? 30.0f : 2000.0f;
+        e.touchFragment(5, 1.0f);  // 0.35 s long
+        std::vector<float> L(64), R(64);
+        float pk = 0.0f;
+        for (int s = 0; s < int(0.3f * kSr); s += 64) {
+            e.process(L.data(), R.data(), 64);
+            if (s > int(0.06f * kSr))
+                for (int i = 0; i < 64; ++i) pk = std::max(pk, std::fabs(L[i]));
+        }
+        tail[k] = pk;
+    }
+    CHECK(tail[0] > 0.01f);
+    CHECK(tail[1] < 1e-4f);
+}
+
+// Auto moves the swarm through other patterns than the base one, and back
+void autoMorphs() {
+    Pack p = makePack(48);
+    Engine e;
+    e.prepare(kSr);
+    e.setPack(&p);
+    e.params.autoOn = true;
+    e.params.pattern = P_ORBIT;
+    e.params.explore = 0.8f;
+    e.params.phraseBars = 1;
+    bool other = false, base = false;
+    for (int k = 0; k < 40; ++k) {
+        render(e, 1.0f, 0.0f);
+        Snapshot s;
+        e.snapshot(s);
+        other |= s.pattern != P_ORBIT;
+        base |= s.pattern == P_ORBIT && k > 5;
+    }
+    CHECK(other);
+    CHECK(base);
+}
+
 int main() {
     struct {
         const char* name;
@@ -614,6 +723,9 @@ int main() {
         { "depth is heard", depthIsHeard },
         { "the play point plays inside its radius", pointPlaysInsideRadius },
         { "exchange follows 3D distance", exchangeFollowsDistance },
+        { "play modes", playModes },
+        { "chop shortens", chopShortens },
+        { "auto morphs patterns", autoMorphs },
     };
     for (auto& t : tests) {
         const int before = failures;

@@ -8,8 +8,8 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kPageNames[] = { "PLAY", "NETWORK", "MOTION", "SOUND", "TONE", "AUTO", "CLOCK", "INPUT", "SPACE" };
-constexpr int kPages = 9;
+const char* kPageNames[] = { "PLAY", "MODE", "FIELD", "SOUND", "TONE", "AUTO", "CLOCK", "INPUT", "SPACE", "MORE", "LEARN" };
+constexpr int kPages = 11;
 const char* kClockNames[] = { "auto", "internal", "clock in", "midi" };
 const char* kStateNames[] = { "APART", "MERGING", "RETURNING" };
 
@@ -46,22 +46,23 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     auto c = [](RangedAudioParameter& param, float coarse, float fine) {
         return std::make_shared<pcontrol_type>(param, coarse, fine, kParticle);
     };
-    // order must match kPageNames
+    // order must match kPageNames; the first five follow MYCEL's controls
     addParamPage(c(pr.attrX, 0.02f, 0.005f), c(pr.attrY, 0.02f, 0.005f), c(pr.attrZ, 0.02f, 0.005f),
                  c(pr.radius, 0.02f, 0.005f));
-    addParamPage(c(pr.reach, 1.0f, 1.0f), c(pr.likeness, 0.05f, 0.01f), c(pr.spread, 0.05f, 0.01f),
-                 c(pr.rest, 0.05f, 0.01f));
-    addParamPage(c(pr.pattern, 1.0f, 1.0f), c(pr.motion, 0.05f, 0.01f), c(pr.rate, 0.05f, 0.01f),
+    addParamPage(c(*pr.mode, 1.0f, 1.0f), c(*pr.explore, 0.05f, 0.01f), c(pr.pattern, 1.0f, 1.0f),
                  c(pr.swell, 0.05f, 0.01f));
-    addParamPage(c(pr.stretch, 0.05f, 0.01f), c(pr.grain, 5.0f, 1.0f), c(pr.gspread, 0.05f, 0.01f),
-                 c(pr.borrow, 0.05f, 0.01f));
-    addParamPage(c(pr.pitch, 1.0f, 1.0f), c(pr.delay, 0.05f, 0.01f), c(pr.level, 0.05f, 0.01f),
-                 c(pr.pan, 1.0f, 1.0f));
+    addParamPage(c(pr.spread, 0.05f, 0.01f), c(pr.motion, 0.05f, 0.01f), c(pr.rate, 0.05f, 0.01f),
+                 c(*pr.memory, 0.05f, 0.01f));
+    addParamPage(c(pr.stretch, 0.05f, 0.01f), c(pr.borrow, 0.05f, 0.01f), c(*pr.chop, 50.0f, 5.0f),
+                 c(pr.rest, 0.05f, 0.01f));
+    addParamPage(c(pr.pitch, 1.0f, 1.0f), c(pr.level, 0.05f, 0.01f), c(pr.pan, 1.0f, 1.0f), c(pr.delay, 0.05f, 0.01f));
     addParamPage(c(pr.autoOn, 1.0f, 1.0f), c(pr.bars, 1.0f, 1.0f), c(pr.hold, 1.0f, 1.0f), c(pr.seed, 1.0f, 1.0f));
     addParamPage(c(pr.clockSrc, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f), c(pr.sync, 1.0f, 1.0f), c(pr.msync, 1.0f, 1.0f));
-    addParamPage(c(pr.follow, 1.0f, 1.0f), c(pr.tcircle, 1.0f, 1.0f), c(pr.notes, 1.0f, 1.0f),
-                 c(pr.velocity, 0.05f, 0.01f));
+    addParamPage(c(pr.follow, 1.0f, 1.0f), c(*pr.gate, 3.0f, 1.0f), c(pr.notes, 1.0f, 1.0f), c(pr.velocity, 0.05f, 0.01f));
     addParamPage(c(pr.depth, 0.05f, 0.01f), c(pr.view, 5.0f, 1.0f), c(*pr.tilt, 2.0f, 1.0f), c(*pr.pull, 0.05f, 0.01f));
+    addParamPage(c(pr.reach, 1.0f, 1.0f), c(pr.likeness, 0.05f, 0.01f), c(pr.grain, 5.0f, 1.0f),
+                 c(pr.gspread, 0.05f, 0.01f));
+    addParamPage(c(pr.tcircle, 1.0f, 1.0f), nullptr, nullptr, nullptr);
 
     auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
         return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);
@@ -140,8 +141,11 @@ void MainView::drawStatus(Graphics& g) {
     if (s.autoOn && s.hold) state = "HOLD " + state;
     label(g, state, x0, top, 600, 24, Justification::centredLeft, kText);
     g.setFont(mono(17));
-    label(g, String(schwarm::patternName(s.pattern)).toUpperCase(), x0, top + 26, 600, 22, Justification::centredLeft,
-          kTextDim);
+    String pat = String(schwarm::patternName(s.pattern)).toUpperCase();
+    if (s.blend < 0.999f) pat = String(schwarm::patternName(s.patternFrom)).toUpperCase() + " > " + pat;
+    label(g, pat, x0, top + 26, 600, 22, Justification::centredLeft, kTextDim);
+    label(g, "MODE " + String(schwarm::modeName(s.mode)).toUpperCase(), x0, top + 50, 600, 22,
+          Justification::centredLeft, kTextDim);
 
     // top right: what the voices do right now
     g.setFont(mono(22));
