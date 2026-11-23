@@ -30,6 +30,16 @@ cd spore && scripts/build-ssp.sh     # -> spore/build-ssp/spore.so (uses ../surg
 
 Copy the `.so` files to `/media/BOOT/plugins` on the SSP's card and restart it.
 
+## New modules
+
+`template/` is a small working module with the same architecture as Surge and Hypha (engine in plain
+C++ with desktop tests, the SSP layer on TheTechnobear's framework). Start a new one with
+
+```
+scripts/new-plugin.sh <name> "one-line description" [PLUGIN_CODE]
+cd <name> && scripts/test.sh && scripts/build-ssp.sh
+```
+
 ## Credits
 
 - Hypha is a homage to [MYCEL](https://voboku.gumroad.com/l/mycel) by voboku; no MYCEL code is used.
