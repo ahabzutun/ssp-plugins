@@ -28,11 +28,13 @@ const StringArray kLoopNames{ "off", "on", "gate" };
 const StringArray kOffOn{ "off", "on" };
 const StringArray kFieldNames{ "rotate", "orbit", "drift", "wave", "gyre" };
 const StringArray kHomeNames{ "ring", "line", "grid", "cluster", "random" };
-const StringArray kModNames{ "FM", "AM" };
-// pulse every n 16ths: labels in note values
-const StringArray kRateNames{ "1/16", "1/8", "1/8.", "1/4", "1/4.", "1/2", "1/2.", "1/1" };
-constexpr int kRateSteps[] = { 1, 2, 3, 4, 6, 8, 12, 16 };
-constexpr int kMidiTicksPerStep = 6;  // 24 PPQN -> 16ths
+const StringArray kModNames{ "FM", "Ring" };
+// pulse every n clock ticks (24 per quarter note): labels in note values, T = triplet
+const StringArray kRateNames{ "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2", "1/1", "2/1" };
+constexpr int kRateTicks[] = { 3, 4, 6, 8, 12, 16, 18, 24, 36, 48, 96, 192 };
+// what one MIDI clock message / one Clock input trigger is worth, in ticks
+const StringArray kClockUnits{ "24 ppqn", "16ths", "8ths", "quarters" };
+constexpr int kUnitTicks[] = { 1, 6, 12, 24 };
 
 }  // namespace
 
@@ -141,7 +143,10 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       bpm(*apvt.getParameter(ID::bpm)),
       modMode(*apvt.getParameter(ID::modmode)),
       ratio(*apvt.getParameter(ID::ratio)),
-      index(*apvt.getParameter(ID::index)) {
+      index(*apvt.getParameter(ID::index)),
+      shimmer(*apvt.getParameter(ID::shimmer)),
+      midiClk(*apvt.getParameter(ID::midiclk)),
+      clockIn(*apvt.getParameter(ID::clockin)) {
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -157,55 +162,59 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     // play
     f(ID::pitch, "Pitch", -48.0f, 48.0f, 0.0f, 1.0f);
     f(ID::fine, "Fine ct", -100.0f, 100.0f, 0.0f, 1.0f);
-    f(ID::time, "Time", -4.0f, 4.0f, 1.0f);
-    f(ID::position, "Position", 0.0f, 1.0f, 0.0f);
+    f(ID::time, "Time", -4.0f, 4.0f, 1.0f, 0.01f);
+    f(ID::position, "Position", 0.0f, 1.0f, 0.0f, 0.001f);
     // spectrum
-    f(ID::tilt, "Tilt dB/oct", -12.0f, 12.0f, 0.0f);
-    f(ID::oddeven, "Odd/Even", -1.0f, 1.0f, 0.0f);
+    f(ID::tilt, "Tilt dB/oct", -12.0f, 12.0f, 0.0f, 0.1f);
+    f(ID::oddeven, "Odd/Even", -1.0f, 1.0f, 0.0f, 0.01f);
     params.add(std::make_unique<BaseIntParameter>(ID::count, "Count", 1, spore::kLanes, spore::kLanes));
-    f(ID::stretch, "Stretch", -1.0f, 1.0f, 0.0f);
+    f(ID::stretch, "Stretch", -1.0f, 1.0f, 0.0f, 0.01f);
     // map
     choice(ID::loop, "Loop", kLoopNames, 1);
-    f(ID::slew, "Slew", 0.0f, 1.0f, 0.0f);
-    f(ID::skew, "Skew", -1.0f, 1.0f, 0.0f);
-    f(ID::noise, "Noise", 0.0f, 2.0f, 1.0f);
+    f(ID::slew, "Slew", 0.0f, 1.0f, 0.0f, 0.01f);
+    f(ID::skew, "Skew", -1.0f, 1.0f, 0.0f, 0.01f);
+    f(ID::noise, "Noise", 0.0f, 2.0f, 1.0f, 0.01f);
     // gate
-    f(ID::attack, "Attack s", 0.001f, 4.0f, 0.01f);
-    f(ID::decay, "Decay s", 0.01f, 10.0f, 0.8f);
-    f(ID::spread, "Spread", -1.0f, 1.0f, 0.0f);
+    f(ID::attack, "Attack s", 0.001f, 4.0f, 0.01f, 0.001f);
+    f(ID::decay, "Decay s", 0.01f, 10.0f, 0.8f, 0.01f);
+    f(ID::spread, "Spread", -1.0f, 1.0f, 0.0f, 0.01f);
     choice(ID::lpg, "LPG", kOffOn, 1);
     // space
     choice(ID::field, "Field", kFieldNames, 0);
-    f(ID::speed, "Speed", -1.0f, 1.0f, 0.1f);
+    f(ID::speed, "Speed", -1.0f, 1.0f, 0.1f, 0.001f);
     f(ID::theta, "Theta deg", -180.0f, 180.0f, 0.0f, 1.0f);
-    f(ID::scale, "Scale", 0.0f, 2.0f, 1.0f);
+    f(ID::scale, "Scale", 0.0f, 2.0f, 1.0f, 0.01f);
     // room
     choice(ID::home, "Home", kHomeNames, 0);
-    f(ID::distance, "Distance", 0.0f, 1.0f, 0.3f);
-    f(ID::doppler, "Doppler", 0.0f, 1.0f, 0.3f);
-    f(ID::air, "Air", 0.0f, 1.0f, 0.3f);
+    f(ID::distance, "Distance", 0.0f, 1.0f, 0.3f, 0.01f);
+    f(ID::doppler, "Doppler", 0.0f, 1.0f, 0.3f, 0.01f);
+    f(ID::air, "Air", 0.0f, 1.0f, 0.3f, 0.01f);
     // out
-    f(ID::level, "Level", 0.0f, 1.0f, 0.5f);
-    f(ID::drive, "Drive", 0.0f, 1.0f, 0.0f);
+    f(ID::level, "Level", 0.0f, 1.0f, 0.5f, 0.01f);
+    f(ID::drive, "Drive", 0.0f, 1.0f, 0.0f, 0.01f);
     params.add(std::make_unique<BaseIntParameter>(ID::seed, "Seed", 1, 9999, 1));
     // soft buttons
     params.add(std::make_unique<BaseBoolParameter>(ID::gatebtn, "Gate", false));
-    params.add(std::make_unique<BaseBoolParameter>(ID::hold, "Hold", false));
+    params.add(std::make_unique<BaseBoolParameter>(ID::hold, "Freeze", false));
     params.add(std::make_unique<BaseBoolParameter>(ID::reset, "Reset", false, [this](const String&, bool on) {
         if (on) resetRequest_.store(true);
     }));
-    params.add(std::make_unique<BaseBoolParameter>(ID::freeze, "Freeze", false));
+    params.add(std::make_unique<BaseBoolParameter>(ID::freeze, "Still", false));
     params.add(std::make_unique<BaseBoolParameter>(ID::quad, "Quad", true));
     // milestone 3: pulses, clock, modulator
     params.add(std::make_unique<BaseBoolParameter>(ID::pulse, "Pulse", false));
-    f(ID::pulseamt, "Amount", 0.0f, 1.0f, 0.5f);
-    f(ID::center, "Center", 0.0f, 1.0f, 0.3f);
-    f(ID::width, "Width", 0.02f, 1.0f, 0.3f);
-    choice(ID::rate, "Rate", kRateNames, 1);
+    f(ID::pulseamt, "Amount", 0.0f, 1.0f, 0.5f, 0.01f);
+    f(ID::center, "Center", 0.0f, 1.0f, 0.3f, 0.01f);
+    f(ID::width, "Width", 0.02f, 1.0f, 0.3f, 0.01f);
+    choice(ID::rate, "Rate", kRateNames, 4);
     f(ID::bpm, "Int BPM", 40.0f, 240.0f, 120.0f, 1.0f);
     choice(ID::modmode, "Mod", kModNames, 0);
     f(ID::ratio, "Ratio", 0.25f, 8.0f, 2.0f, 0.01f);
-    f(ID::index, "Index", 0.0f, 1.0f, 0.0f);
+    f(ID::index, "Index", 0.0f, 1.0f, 0.0f, 0.01f);
+    // after the first push (Nov 2026): shimmer, clock settings
+    f(ID::shimmer, "Shimmer", 0.0f, 1.0f, 0.0f, 0.01f);
+    choice(ID::midiclk, "MIDI clk", kClockUnits, 0);
+    choice(ID::clockin, "Clock in", kClockUnits, 1);
     // Parameters added after the first release go HERE, at the end: the SSP stores MIDI mappings
     // by parameter position, so inserting one earlier moves every mapping after it.
     return params;
@@ -223,8 +232,8 @@ const String PluginProcessor::getOutputBusName(int i) {
     return i >= 0 && i < O_MAX ? String(names[i]) : "ZZOut-" + String(i);
 }
 
-int PluginProcessor::rateSteps(int choice) {
-    return kRateSteps[jlimit(0, 7, choice)];
+int PluginProcessor::rateTicks(int choice) {
+    return kRateTicks[jlimit(0, 11, choice)];
 }
 
 void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPerBlock) {
@@ -564,35 +573,33 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     s.pulseAmount = val(params_.pulseAmount);
     s.pulseCenter = jlimit(0.0f, 1.0f, val(params_.center) + cv(I_CENTER));  // 5 V = the whole range
     s.pulseWidth = val(params_.width);
-    s.mod = val(params_.modMode) > 0.5f ? spore::Mod::Am : spore::Mod::Fm;
+    s.mod = val(params_.modMode) > 0.5f ? spore::Mod::Ring : spore::Mod::Fm;
     s.modRatio = val(params_.ratio);
     s.modIndex = val(params_.index);
+    s.shimmer = val(params_.shimmer);
     engine_.set(s);
     engine_.setVoct(cv(I_VOCT) * 60.0f + (midiNote_ >= 0 ? float(midiNote_ - 60) : 0.0f));  // 1 V/oct, C4 = as set
 
     events_.clear();
-    auto addEvent = [this](int offset, BlockEvent::Kind kind) {
-        if (int(events_.size()) < kMaxEvents) events_.push_back(BlockEvent{ offset, kind });
+    auto addEvent = [this](int offset, BlockEvent::Kind kind, int n = 1) {
+        if (int(events_.size()) < kMaxEvents) events_.push_back(BlockEvent{ offset, kind, n });
     };
 
     // clock for the pulses: the Clock input if patched, else MIDI clock if it ran in the last
-    // 0.6 s, else the internal BPM. Steps are 16ths; MIDI start restarts the count.
-    if (midiStart_.exchange(false)) {
-        addEvent(0, BlockEvent::RESTART);
-        midiTickCount_ = 0;
-    }
-    int midiSteps = 0;
+    // 0.6 s, else the internal BPM. Counted in ticks, 24 per quarter note; MIDI clk / Clock in say
+    // what one MIDI clock message / one trigger is worth (Teletype I2M.CLK sends one per call).
+    if (midiStart_.exchange(false)) addEvent(0, BlockEvent::RESTART);
     const int ticks = midiClockTicks_.exchange(0);
     if (ticks > 0) samplesSinceMidiClock_ = 0;
-    for (int t = 0; t < ticks; ++t)
-        if (midiTickCount_++ % kMidiTicksPerStep == 0) ++midiSteps;
+    const int midiUnit = kUnitTicks[jlimit(0, 3, int(val(params_.midiClk) + 0.5f))];
+    const int inUnit = kUnitTicks[jlimit(0, 3, int(val(params_.clockIn) + 0.5f))];
     const bool midiClockRunning = samplesSinceMidiClock_ < int(sampleRate_ * 0.6f);
     samplesSinceMidiClock_ = std::min(samplesSinceMidiClock_ + sz, 1 << 30);
     const int clock = isInputEnabled(I_CLOCK) ? CLK_INPUT : midiClockRunning ? CLK_MIDI : CLK_INTERNAL;
     activeClock_.store(clock, std::memory_order_relaxed);
     if (clock == CLK_MIDI)
-        for (int k = 0; k < midiSteps; ++k) addEvent(0, BlockEvent::STEP);
-    const double stepsPerSample = val(params_.bpm) * 4.0 / 60.0 / sampleRate_;
+        for (int k = 0; k < ticks; ++k) addEvent(0, BlockEvent::TICKS, midiUnit);
+    const double ticksPerSample = val(params_.bpm) * 24.0 / 60.0 / sampleRate_;
 
     // gate: Gate input OR a MIDI key OR the GATE button; edges from the input are sample-accurate
     const bool otherGate = midiNote_ >= 0 || on(params_.gateBtn);
@@ -613,12 +620,12 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             }
         }
         if (clock == CLK_INPUT) {
-            if (edge(buffer.getSample(I_CLOCK, i), clockHigh_)) addEvent(i, BlockEvent::STEP);
+            if (edge(buffer.getSample(I_CLOCK, i), clockHigh_)) addEvent(i, BlockEvent::TICKS, inUnit);
         } else if (clock == CLK_INTERNAL) {
-            internalPhase_ += stepsPerSample;
+            internalPhase_ += ticksPerSample;
             if (internalPhase_ >= 1.0) {
                 internalPhase_ -= 1.0;
-                addEvent(i, BlockEvent::STEP);
+                addEvent(i, BlockEvent::TICKS);
             }
         }
         if (isInputEnabled(I_RESET) && edge(buffer.getSample(I_RESET, i), resetHigh_)) resetEdge = true;
@@ -626,7 +633,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     if (resetRequest_.exchange(false) || resetEdge) engine_.resetSpace();
 
     // render in segments between events (events_ is in time order: block-start events first)
-    const int every = rateSteps(int(val(params_.rate) + 0.5f));
+    const int every = rateTicks(int(val(params_.rate) + 0.5f));
     int pos = 0;
     float* outs[spore::kOutputs];
     auto renderTo = [&](int end) {
@@ -643,13 +650,21 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             case BlockEvent::GATE_ON: engine_.gate(true); break;
             case BlockEvent::GATE_OFF: engine_.gate(false); break;
             case BlockEvent::RESTART:
-                stepCount_ = 0;
-                internalPhase_ = 1.0;  // the next sample is a step
+                tickCount_ = 0;
+                internalPhase_ = 1.0;  // the next sample is a tick
                 break;
-            case BlockEvent::STEP:
-                if (stepCount_++ % every == 0 && engine_.pulse() > 0 && nPulses < 16) pulseOffsets[nPulses++] = e.offset;
-                if (stepCount_ >= 16 * 16 * 3) stepCount_ = 0;  // a multiple of every rate
+            case BlockEvent::TICKS: {
+                // a pulse when the count passes a multiple of the rate (once per event: a coarse
+                // clock cannot be divided finer than it ticks)
+                bool due = false;
+                for (int k = 0; k < e.n; ++k) {
+                    if (tickCount_ % every == 0) due = true;
+                    ++tickCount_;
+                }
+                tickCount_ %= 576;  // a multiple of every rate
+                if (due && engine_.pulse() > 0 && nPulses < 16) pulseOffsets[nPulses++] = e.offset;
                 break;
+            }
         }
     }
     renderTo(sz);

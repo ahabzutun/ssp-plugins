@@ -5,7 +5,7 @@
 //       stretch, loop (0 off, 1 on, 2 gate), slew, skew, noise, attack, decay, spread, lpg (0/1),
 //       field (0 rotate, 1 orbit, 2 drift, 3 wave), speed, theta, scale, home (0 ring, 1 line,
 //       2 grid, 3 cluster, 4 random), distance, doppler, air, level, drive, quad (0/1), seed,
-//       pulses (0/1), amount, center, width, pulserate (Hz, default 8), mod (0 FM, 1 AM), ratio, index
+//       pulses (0/1), amount, center, width, pulserate (Hz, default 8), mod (0 FM, 1 ring), ratio, index, shimmer, hold (0/1), freeze (0/1)
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +70,9 @@ static bool apply(spore::Settings& s, double& gateSeconds, double& pulseRate, co
     else if (key == "mod") s.mod = Mod(int(v));
     else if (key == "ratio") s.modRatio = v;
     else if (key == "index") s.modIndex = v;
+    else if (key == "shimmer") s.shimmer = v;
+    else if (key == "hold") s.hold = v != 0.0f;
+    else if (key == "freeze") s.freeze = v != 0.0f;
     else return false;
     return true;
 }

@@ -25,7 +25,8 @@ constexpr int kOutputs = 4;        // FL, FR, RL, RR (stereo uses FL, FR)
 enum class Loop : int { Off = 0, On, Gate };
 enum class Home : int { Ring = 0, Line, Grid, Cluster, Random, Count };
 enum class Field : int { Rotate = 0, Orbit, Drift, Wave, Gyre, Count };
-enum class Mod : int { Fm = 0, Am };
+enum class Mod : int { Fm = 0, Ring };
+constexpr int kFmLanes = 16;  // FM runs on the lowest 16 partials only (the upper ones would alias, and it saves CPU)
 
 struct Settings {
     // play
@@ -54,10 +55,12 @@ struct Settings {
     float pulseAmount = 0.5f;  // 0..1, the chance at the top of the bell
     float pulseCenter = 0.3f;  // 0..1, lowest .. highest lane
     float pulseWidth = 0.3f;   // 0.02..1, width of the bell (1 = nearly flat)
-    // modulator per partial (milestone 3): FM (phase modulation) or AM, ratio to the partial
+    // Mod: FM = phase modulation on each of the lowest kFmLanes partials (ratio to the partial);
+    // Ring = one ring modulator on the whole sound (ratio to the fundamental): nearly free
     Mod mod = Mod::Fm;
     float modRatio = 2.0f;  // 0.25..8
-    float modIndex = 0.0f;  // 0..1 (0 = off: no cost)
+    float modIndex = 0.0f;  // 0..1 (0 = off: no cost). Ring: the mix of the ring-modulated sound
+    float shimmer = 0.0f;   // 0..1, slow random detune of every partial (up to +-25 cents): no per-sample cost
     // space
     Field field = Field::Rotate;
     bool freeze = false; // the field stops; partials keep their places (FREEZE button)
@@ -138,6 +141,9 @@ private:
     std::array<bool, kLanes> pulseUp_{};                // pulse envelope still rising
     std::array<float, kLanes> mc_{}, ms_{}, mrc_{}, mrs_{};  // modulator state + rotation
     std::array<bool, kLanes> modOn_{};                  // modulator runs for this lane
+    std::array<float, kLanes> shim_{};                  // shimmer: smoothed random, about +-1
+    float ringC_ = 1.0f, ringS_ = 0.0f, ringRc_ = 1.0f, ringRs_ = 0.0f;  // ring modulator
+    bool ringOn_ = false;
     std::array<std::array<float, kOutputs>, kLanes> g_{}, dg_{};  // gain per speaker + ramp step
     std::array<bool, kLanes> active_{};
     float fieldTime_ = 0.0f;

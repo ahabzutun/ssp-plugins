@@ -43,7 +43,7 @@ writes, so maps made with Vutu work here too.
 ```
  spore : spectral-spatial voice @ ahabzutun                        (SSP title line)
 +--------------------------------------------------------+--------------------------+
-| PLAY 1/9                              ORBIT  QUAD      | PULSE 1/8  INT           |
+| PLAY 1/10                             ORBIT  QUAD      | PULSE 1/8  INT           |
 |   [1]                                       [2]        |       ___                |
 |          .  o~~            o                           |   |  /   \  bell          |
 |       o~~       O    +    (o)  o                       |  ||||/|    \     |  |     |
@@ -51,11 +51,11 @@ writes, so maps made with Vutu work here too.
 |   [3]   .                              [4]            |  64 partials, low -> high |
 | cpu 18%                                                | RECORDS 61 partials 10 s |
 +--------------------------------------------------------+--------------------------+
- [ Pitch ] [ Fine ct ] [ Time ] [ Position ]        [GATE][HOLD][RESET][FREEZE]
+ [ Pitch ] [ Fine ct ] [ Time ] [ Position ]        [GATE][FREEZE][RESET][STILL]
                                                     [QUAD][PULSE]
 ```
 
-**The room** (left), seen from above with the front at the top: the listener in the middle, the
+**The room** (left; it zooms out when Scale is above 1), seen from above with the front at the top: the listener in the middle, the
 speakers as numbered squares in the corners (only 1 and 2 in stereo). Every sounding partial is a
 dot: bigger = louder, whiter = noisier, with a short fading trail where it has been. A partial that
 pulses gets an orange ring that widens as it fades.
@@ -65,7 +65,7 @@ partials flash orange. With pulses on, the orange curve is the pulse *bell*: the
 partial firing. The small mark under the bars is the playhead in the map (orange while the gate is
 high).
 
-**Text**: the page top left; field and quad / stereo top middle; pulse rate and the clock that
+**Text**: the page top left, FREEZE / STILL next to it when on; field and quad / stereo top middle; pulse rate and the clock that
 drives it top right; the loaded map bottom right; CPU load (or a message about the map) bottom left.
 
 ---
@@ -82,10 +82,11 @@ encoder while turning for fine steps.
 | MAP      | Loop           | Slew         | Skew        | Noise      |
 | GATE     | Attack s       | Decay s      | Spread      | LPG        |
 | PULSE    | Amount         | Center       | Width       | Rate       |
+| CLOCK    | Int BPM        | MIDI clk     | Clock in    |            |
 | SPACE    | Field          | Speed        | Theta deg   | Scale      |
 | ROOM     | Home           | Distance     | Doppler     | Air        |
-| MOD      | Mod            | Ratio        | Index       |            |
-| OUT      | Level          | Drive        | Seed        | Int BPM    |
+| MOD      | Mod            | Ratio        | Index       | Shimmer    |
+| OUT      | Level          | Drive        | Seed        |            |
 
 **PLAY**: what plays and how fast.
 - *Pitch* (±48 semitones) and *Fine* (±100 cents): added to V/Oct and MIDI notes. 0 = the map's own
@@ -119,10 +120,21 @@ encoder while turning for fine steps.
 - On each pulse every partial fires with a chance given by the *bell*: *Amount* is the chance at
   its top, *Center* where the top sits (0 = lowest partial, 1 = highest), *Width* how wide it is.
   A partial that fires opens and fades like a short gate (Attack, Decay, Spread).
-- *Rate*: a pulse every 1/16 … 1/1 of the clock. The clock is the Clock input if patched, else
-  MIDI clock if it is running, else *Int BPM* (OUT page).
+- *Rate*: a pulse every 1/32, 1/16T, 1/16, 1/8T, 1/8, 1/4T, 1/8., 1/4, 1/4., 1/2, 1/1 or 2/1
+  (T = triplet, . = dotted). The clock is the Clock input if patched, else MIDI clock if it is
+  running, else *Int BPM* (CLOCK page).
 
-**SPACE**: how the partials move. Button **FREEZE** stops them where they are.
+**CLOCK**: what drives the pulses.
+- *Int BPM*: the clock when no Clock input or MIDI clock is there.
+- *MIDI clk*: what one MIDI clock message is worth. **24 ppqn** is standard MIDI clock (24 per
+  quarter note). Sources that send one message per step, such as Teletype's `I2M.CLK`, need
+  **16ths**, **8ths** or **quarters** to match what they send; with 24 ppqn they make pulses far
+  too rare.
+- *Clock in*: the same for a trigger at the Clock input (default **16ths**).
+- A coarse clock cannot be divided finer than it ticks: with Clock in at *quarters*, Rate 1/16
+  still pulses once per trigger.
+
+**SPACE**: how the partials move. Button **STILL** stops them where they are.
 - *Field*:
   - **rotate**: the whole room turns around you (clockwise for positive Speed).
   - **orbit**: every partial turns at its own speed, the high ones faster, so the ring smears.
@@ -142,21 +154,28 @@ encoder while turning for fine steps.
   sound (a room is too small to hear it), 1 = a slow-motion world where it is obvious.
 - *Air*: far partials lose their highs.
 
-**MOD**: a modulator for every partial.
-- *Mod*: **FM** (phase modulation: sidebands) or **AM** (tremolo-like amplitude modulation).
-- *Ratio*: the modulator's frequency as a multiple of each partial's (0.25–8). Whole numbers keep
-  it harmonic.
-- *Index*: amount. 0 = off (and no CPU). FM roughly doubles the cost of the partials.
+**MOD**: colouring the partials.
+- *Mod*:
+  - **FM**: phase modulation of each of the lowest 16 partials by a sine at *Ratio* × the
+    partial's own frequency: sidebands, bells, growl. (The upper partials are left alone: they
+    would mostly alias, and it keeps the cost down.)
+  - **Ring**: one ring modulator on the whole sound, at *Ratio* × the played fundamental, so it
+    follows the pitch. Nearly free.
+- *Ratio*: 0.25–8. Whole numbers keep it harmonic.
+- *Index*: FM: the depth (0 = off, and no CPU). Ring: the mix from dry to fully ring-modulated.
+- *Shimmer*: every partial drifts slowly and randomly in pitch, up to ±25 cents: chorus, beating,
+  a living surface. Costs nothing extra.
 
 **OUT**:
 - *Level*: output level. A full map peaks around 0.8 at 0.5; above ±0.5 a soft clipper rounds it off.
 - *Drive*: pushes into the soft clipper.
 - *Seed*: the dice for random homes, drift and pulses: the same seed gives the same behaviour.
-- *Int BPM*: the pulse clock when no Clock input or MIDI clock is there.
 
-**Buttons**: **GATE** (held = gate high), **HOLD** (playheads stop; the sound keeps playing the
-moment they are on), **RESET** (partials home), **FREEZE** (the field stops), **QUAD** (on = four
-outputs, off = stereo on Out 1 and 2), **PULSE** (pulses on).
+**Buttons**: **GATE** (held = gate high), **FREEZE** (the sound stands still: the playheads stop
+and the partials keep sounding the moment they are on, as long as the gate or pulses keep them
+open), **RESET** (partials home), **STILL** (the partials stop moving in the room), **QUAD** (on =
+four outputs, off = stereo on Out 1 and 2), **PULSE** (pulses on). FREEZE and STILL show in orange
+at the top of the screen while they are on.
 
 **Shift buttons**: right shift **MAPS**, left shift **ABOUT**. Both together open the SSP's system
 screen (MIDI settings and MIDI learn).
@@ -178,7 +197,7 @@ screen (MIDI settings and MIDI learn).
 | Speed | +5 V = +1 on Speed |
 | Theta | +5 V = 180° |
 | Reset | trigger: partials home |
-| Clock | 16th-note clock for the pulses |
+| Clock | clock for the pulses: one trigger = a 16th by default (*Clock in*, CLOCK page) |
 
 | output | |
 |---|---|
@@ -202,10 +221,11 @@ Set MIDI on Spore's page of the SSP's system screen (both shifts).
 3. **Notes**: a note opens the gate and sets the pitch; C4 (note 60) = the map's own pitch.
    The last key held wins; releasing it falls back to a key still down. Velocity sets the level
    (20 % … 100 %).
-4. **Clock**: MIDI clock drives the pulses when no Clock input is patched (24 clocks per quarter,
-   pulses counted in 16ths). MIDI Start restarts the count.
-5. **MIDI learn** (CC → parameter): *Position*, *Tilt*, *Speed*, *Theta*, *Center* and *Index* are
-   the most playable.
+4. **Clock**: MIDI clock drives the pulses when no Clock input is patched. Standard MIDI clock is
+   24 per quarter note; for sources that send one message per step set *MIDI clk* (CLOCK page).
+   MIDI Start restarts the count.
+5. **MIDI learn** (CC → parameter): *Position*, *Tilt*, *Speed*, *Theta*, *Center*, *Index* and
+   *Shimmer* are the most playable.
 
 The SSP keeps MIDI mappings by parameter position. New parameters are only ever added at the end of
 the list, so mappings stay where they are across updates.
@@ -248,8 +268,8 @@ clearest maps; noisy and percussive sounds make cloudier ones, which can be beau
 
 ## CPU
 
-All 64 partials cost the most; *Count* is the quickest way down. FM or AM (Index above 0) roughly
-doubles the cost of the partials. Stereo saves little. The screen shows the load, bottom left
+All 64 partials cost the most; *Count* is the quickest way down. FM (Index above 0) adds about a
+quarter; Ring and Shimmer cost next to nothing. Stereo saves little. The screen shows the load, bottom left
 (*cpu N %*, the share of each audio block's time).
 
 ---
@@ -262,7 +282,9 @@ doubles the cost of the partials. Stereo saves little. The screen shows the load
 - **Silence with PULSE on**: no gate is needed, but *Amount* or *Width* may be small, or the bell's
   *Center* sits where the map has no partials (look at the bars).
 - **It sounds hissy**: turn *Noise* down (MAP page). Some maps are noisy by nature.
-- **Clicks with FM**: high Index on high partials aliases; lower Index, Count or Ratio.
+- **Clicks with FM**: high Index with a high Ratio aliases; lower Index or Ratio.
+- **Pulses far too rare with MIDI clock**: set *MIDI clk* (CLOCK page) to what your source sends;
+  most sequencers send 24 ppqn, Teletype's I2M.CLK one message per call.
 - **A map does not load**: the bottom of the screen says why; the old map keeps playing.
 
 **Diagnostics** (from a shell on the SSP):

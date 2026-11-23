@@ -70,6 +70,10 @@ PARAMETER_ID(bpm)      // internal clock when nothing else clocks
 PARAMETER_ID(modmode)
 PARAMETER_ID(ratio)
 PARAMETER_ID(index)
+// after the first push
+PARAMETER_ID(shimmer)
+PARAMETER_ID(midiclk)  // what one MIDI clock message is worth: 24 ppqn / 16ths / 8ths / quarters
+PARAMETER_ID(clockin)  // the same for a Clock input trigger
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -107,6 +111,7 @@ public:
         Parameter &gateBtn, &hold, &reset, &freeze, &quad;
         Parameter &pulse, &pulseAmount, &center, &width, &rate, &bpm;
         Parameter &modMode, &ratio, &index;
+        Parameter &shimmer, &midiClk, &clockIn;
     } params_;
 
     static BusesProperties getBusesProperties() {
@@ -151,7 +156,7 @@ public:
     float cpuLoad() const { return cpu_.load(std::memory_order_relaxed); }  // share of the block's time
     enum ClockSource { CLK_INTERNAL, CLK_INPUT, CLK_MIDI };
     ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
-    static int rateSteps(int choice);  // the Rate choice in 16ths
+    static int rateTicks(int choice);  // the Rate choice in clock ticks (24 per quarter note)
 
 protected:
     AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -209,7 +214,8 @@ private:
     std::array<std::vector<float>, spore::kOutputs> out_;
     struct BlockEvent {
         int offset;
-        enum Kind { GATE_ON, GATE_OFF, STEP, RESTART } kind;
+        enum Kind { GATE_ON, GATE_OFF, TICKS, RESTART } kind;
+        int n = 1;  // TICKS: how many clock ticks (24 per quarter)
     };
     static constexpr int kMaxEvents = 512;
     std::vector<BlockEvent> events_;
@@ -218,10 +224,9 @@ private:
     bool gateHigh_ = false, resetHigh_ = false;
     bool cvGate_ = false;  // the Gate input's state
     bool clockHigh_ = false;
-    double internalPhase_ = 0.0;      // internal clock, in 16ths
-    int stepCount_ = 0;               // 16ths since the last restart
+    double internalPhase_ = 0.0;      // internal clock, in ticks
+    int tickCount_ = 0;               // clock ticks (24 per quarter) since the last restart
     int samplesSinceMidiClock_ = 1 << 30;
-    int midiTickCount_ = 0;
     int pulseTrig_ = 0, trigLength_ = 240;
     std::atomic<uint32_t> pulsesFired_{ 0 };  // pulse rounds that fired something
 

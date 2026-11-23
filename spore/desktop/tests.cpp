@@ -333,7 +333,7 @@ int main() {
         for (int k = 0; k < 50; ++k) CHECK(a.pulse() == b.pulse());
     });
 
-    test("modulator: index 0 is bit-identical to no modulator; FM and AM change the sound", [&] {
+    test("modulator: index 0 is bit-identical to no modulator; FM and Ring change the sound", [&] {
         Settings s = still();
         s.count = 1;
         Engine plain = make(harmonic, s);
@@ -343,7 +343,7 @@ int main() {
         zero.gate(true);
         const Out a = run(plain, 9600), b = run(zero, 9600);
         CHECK(a.ch[0] == b.ch[0]);
-        for (Mod mode : {Mod::Fm, Mod::Am}) {
+        for (Mod mode : {Mod::Fm, Mod::Ring}) {
             s.mod = mode;
             s.modIndex = 0.7f;
             Engine m = make(harmonic, s);
@@ -354,6 +354,74 @@ int main() {
             for (size_t k = 4800; k < 9600; ++k) diff += std::abs(c.ch[0][k] - a.ch[0][k]);
             CHECK(diff > 10.0);
         }
+    });
+
+    test("freeze (hold) stops the playheads; still (freeze) stops the partials", [&] {
+        Settings s;
+        s.speed = 0.5f;
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 4800);
+        s.hold = true;
+        s.freeze = true;
+        e.set(s);
+        run(e, 64);
+        const float head = e.playhead(), x = e.lanes()[0].x, y = e.lanes()[0].y;
+        run(e, 48000);
+        CHECK(e.playhead() == head);
+        CHECK(e.lanes()[0].x == x && e.lanes()[0].y == y);
+        CHECK(e.envelope() > 0.0f);  // still sounding
+        s.hold = s.freeze = false;
+        e.set(s);
+        run(e, 4800);
+        CHECK(e.playhead() > head);
+        CHECK(e.lanes()[0].x != x);
+    });
+
+    test("shimmer detunes partials a little, and only when on", [&] {
+        Settings s = still();
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 4800);
+        CHECK(std::abs(e.lanes()[3].freq - 440.0f) < 0.01f);
+        s.shimmer = 1.0f;
+        e.set(s);
+        float lo = 1e9f, hi = 0.0f;
+        for (int k = 0; k < 50; ++k) {
+            run(e, 960);
+            lo = std::min(lo, e.lanes()[3].freq);
+            hi = std::max(hi, e.lanes()[3].freq);
+        }
+        CHECK(hi > lo * 1.002f);                       // it moves
+        CHECK(hi < 440.0f * 1.03f && lo > 440.0f / 1.03f);  // within ~50 cents
+    });
+
+    test("FM runs on the lowest 16 partials only", [&] {
+        // below the clipper everything adds up linearly, so "FM minus plain" must be the same
+        // with 16 partials as with all 48 when FM leaves partials 17+ alone
+        auto diff = [&](int count) {
+            Settings s = still();
+            s.level = 0.05f;
+            s.count = count;
+            Engine plain = make(harmonic, s);
+            s.modIndex = 0.5f;
+            s.modRatio = 1.5f;
+            Engine fm = make(harmonic, s);
+            plain.gate(true);
+            fm.gate(true);
+            const Out a = run(fm, 4800), b = run(plain, 4800);
+            std::vector<float> d(4800);
+            for (size_t k = 0; k < d.size(); ++k) d[k] = a.ch[0][k] - b.ch[0][k];
+            return d;
+        };
+        const auto d16 = diff(16), d64 = diff(64);
+        double size = 0.0, err = 0.0;
+        for (size_t k = 0; k < d16.size(); ++k) {
+            size += std::abs(d16[k]);
+            err += std::abs(d16[k] - d64[k]);
+        }
+        CHECK(size > 1.0);          // FM does something
+        CHECK(err < 1e-3 * size);   // and nothing above partial 16
     });
 
     // ---- analysis ----

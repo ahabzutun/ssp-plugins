@@ -8,10 +8,10 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kPageNames[] = { "PLAY", "SPECTRUM", "MAP", "GATE", "PULSE", "SPACE", "ROOM", "MOD", "OUT" };
-constexpr int kPages = 9;
+const char* kPageNames[] = { "PLAY", "SPECTRUM", "MAP", "GATE", "PULSE", "CLOCK", "SPACE", "ROOM", "MOD", "OUT" };
+constexpr int kPages = 10;
 const char* kClockNames[] = { "INT", "CLOCK IN", "MIDI" };
-const char* kRateLabels[] = { "1/16", "1/8", "1/8.", "1/4", "1/4.", "1/2", "1/2.", "1/1" };
+const char* kRateLabels[] = { "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2", "1/1", "2/1" };
 const char* kFieldNames[] = { "ROTATE", "ORBIT", "DRIFT", "WAVE", "GYRE" };
 
 // drawing area: under the SSP's title line, above the parameter row (y 379), left of the
@@ -19,7 +19,7 @@ const char* kFieldNames[] = { "ROTATE", "ORBIT", "DRIFT", "WAVE", "GYRE" };
 constexpr int kFx = 14, kFy = 40, kFw = 1500, kFh = 334;
 // the room (left) and the partial bars (right)
 constexpr int kRoomW = 1000, kBarsX = kFx + kRoomW + 20, kBarsW = kFx + kFw - kBarsX;
-constexpr float kRoomExtent = 1.6f;  // room units shown from the centre to each edge
+constexpr float kRoomExtent = 1.6f;  // room units shown from the centre to each edge (at Scale <= 1)
 
 const Colour kColour(0xffd8c070);  // spore ochre; keep in step with the descriptor colour in SSPApi.cpp
 const Colour kAccent(0xffff9a1f);
@@ -45,11 +45,12 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     addParamPage(c(pr.tilt, 0.5f, 0.1f), c(pr.oddEven, 0.05f, 0.01f), c(pr.count, 1.0f, 1.0f), c(pr.stretch, 0.05f, 0.01f));
     addParamPage(c(pr.loop, 1.0f, 1.0f), c(pr.slew, 0.05f, 0.01f), c(pr.skew, 0.05f, 0.01f), c(pr.noise, 0.05f, 0.01f));
     addParamPage(c(pr.attack, 0.05f, 0.005f), c(pr.decay, 0.1f, 0.01f), c(pr.spread, 0.05f, 0.01f), c(pr.lpg, 1.0f, 1.0f));
-    addParamPage(c(pr.pulseAmount, 0.05f, 0.01f), c(pr.center, 0.02f, 0.005f), c(pr.width, 0.02f, 0.005f), c(pr.rate, 1.0f, 1.0f));
+    addParamPage(c(pr.pulseAmount, 0.05f, 0.01f), c(pr.center, 0.02f, 0.01f), c(pr.width, 0.02f, 0.01f), c(pr.rate, 1.0f, 1.0f));
+    addParamPage(c(pr.bpm, 5.0f, 1.0f), c(pr.midiClk, 1.0f, 1.0f), c(pr.clockIn, 1.0f, 1.0f), nullptr);
     addParamPage(c(pr.field, 1.0f, 1.0f), c(pr.speed, 0.02f, 0.002f), c(pr.theta, 5.0f, 1.0f), c(pr.scale, 0.05f, 0.01f));
     addParamPage(c(pr.home, 1.0f, 1.0f), c(pr.distance, 0.05f, 0.01f), c(pr.doppler, 0.05f, 0.01f), c(pr.air, 0.05f, 0.01f));
-    addParamPage(c(pr.modMode, 1.0f, 1.0f), c(pr.ratio, 0.25f, 0.01f), c(pr.index, 0.02f, 0.005f), nullptr);
-    addParamPage(c(pr.level, 0.05f, 0.01f), c(pr.drive, 0.05f, 0.01f), c(pr.seed, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f));
+    addParamPage(c(pr.modMode, 1.0f, 1.0f), c(pr.ratio, 0.25f, 0.01f), c(pr.index, 0.02f, 0.01f), c(pr.shimmer, 0.05f, 0.01f));
+    addParamPage(c(pr.level, 0.05f, 0.01f), c(pr.drive, 0.05f, 0.01f), c(pr.seed, 1.0f, 1.0f), nullptr);
 
     auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
         return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);
@@ -64,8 +65,13 @@ void MainView::drawView(Graphics& g) {
     const auto map = processor_.mapInfo();
 
     // ---- room: listener in the middle, speakers at (+-1, +-1), front at the top ----
+    // Scale above 1 spreads partials beyond the speakers: zoom out so they stay in view
+    auto& scaleP = processor_.params_.scale;
+    const float extent = kRoomExtent * std::max(1.0f, scaleP.convertFrom0to1(scaleP.getValue()));
     const float cx = kFx + kRoomW * 0.5f, cy = kFy + kFh * 0.5f;
-    const float sx = kRoomW * 0.5f / kRoomExtent, sy = kFh * 0.5f / kRoomExtent;
+    const float sx = kRoomW * 0.5f / extent, sy = kFh * 0.5f / extent;
+    g.saveState();
+    g.reduceClipRegion(kFx, kFy, kRoomW, kFh);  // trails and pulse rings stay inside the room
     g.setColour(kGrid);
     g.drawRect(float(kFx), float(kFy), float(kRoomW), float(kFh), 1.0f);
     g.drawLine(cx - 10, cy, cx + 10, cy, 1.5f);
@@ -84,8 +90,8 @@ void MainView::drawView(Graphics& g) {
     trailHead_ = (trailHead_ + 1) % kTrail;
     for (int i = 0; i < spore::kLanes; ++i) {
         const auto& l = snap_.lanes[size_t(i)];
-        const float px = cx + jlimit(-kRoomExtent, kRoomExtent, l.x) * sx;
-        const float py = cy - jlimit(-kRoomExtent, kRoomExtent, l.y) * sy;
+        const float px = cx + jlimit(-extent, extent, l.x) * sx;
+        const float py = cy - jlimit(-extent, extent, l.y) * sy;
         auto& tr = trail_[size_t(i)];
         if (!trailOn_[size_t(i)]) tr.fill({ px, py });  // first sight: no streak from the corner
         tr[size_t(trailHead_)] = { px, py };
@@ -110,6 +116,8 @@ void MainView::drawView(Graphics& g) {
             g.drawEllipse(px - rr, py - rr, 2 * rr, 2 * rr, 2.0f);
         }
     }
+
+    g.restoreState();
 
     // ---- partial bars: lane 1 left .. 64 right; playhead along the bottom ----
     const float bw = float(kBarsW) / spore::kLanes;
@@ -149,9 +157,18 @@ void MainView::drawView(Graphics& g) {
     const int field = jlimit(0, 4, int(processor_.params_.field.convertFrom0to1(processor_.params_.field.getValue()) + 0.5f));
     g.drawText(String(kFieldNames[field]) + (snap_.quad ? "  QUAD" : "  STEREO"), kFx + kRoomW - 410, kFy + 6, 400, 28,
                Justification::right);
+    // FREEZE (the sound stands still) and STILL (the partials stop moving), in the accent colour
+    String held;
+    if (processor_.params_.hold.getValue() > 0.5f) held << "FREEZE  ";
+    if (processor_.params_.freeze.getValue() > 0.5f) held << "STILL";
+    if (held.isNotEmpty()) {
+        g.setColour(kAccent);
+        g.drawText(held.trim(), kFx + 330, kFy + 6, 300, 28, Justification::left);
+        g.setColour(kText);
+    }
     if (snap_.pulses) {
         auto& rp = processor_.params_.rate;
-        const int rate = jlimit(0, 7, int(rp.convertFrom0to1(rp.getValue()) + 0.5f));
+        const int rate = jlimit(0, 11, int(rp.convertFrom0to1(rp.getValue()) + 0.5f));
         g.setColour(kAccent);
         g.drawText("PULSE " + String(kRateLabels[rate]) + "  " + kClockNames[int(processor_.activeClock())], kBarsX,
                    kFy + 6, kBarsW, 28, Justification::left);

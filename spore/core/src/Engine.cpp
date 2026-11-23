@@ -90,7 +90,12 @@ void Engine::prepare(float sampleRate) {
         mrc_[i] = 1.0f;
         mrs_[i] = 0.0f;
         modOn_[i] = false;
+        shim_[i] = 0.0f;
     }
+    ringC_ = 1.0f;
+    ringS_ = ringRc_ = ringRs_ = 0.0f;
+    ringRc_ = 1.0f;
+    ringOn_ = false;
     ctrlLeft_ = 0;
     fieldTime_ = 0.0f;
     cache(settings_, true);
@@ -124,7 +129,8 @@ void Engine::set(const Settings& in) {
     s.pulseWidth = std::clamp(s.pulseWidth, 0.02f, 1.0f);
     s.modRatio = std::clamp(s.modRatio, 0.25f, 8.0f);
     s.modIndex = std::clamp(s.modIndex, 0.0f, 1.0f);
-    if (s.mod != Mod::Am) s.mod = Mod::Fm;
+    s.shimmer = std::clamp(s.shimmer, 0.0f, 1.0f);
+    if (s.mod != Mod::Ring) s.mod = Mod::Fm;
     if (int(s.home) < 0 || int(s.home) >= int(Home::Count)) s.home = Home::Ring;
     if (int(s.field) < 0 || int(s.field) >= int(Field::Count)) s.field = Field::Rotate;
     const bool newHome = int(s.home) != homeShape_ || s.seed != homeSeed_;
@@ -359,6 +365,8 @@ void Engine::control() {
     const float distK = 3.0f * s.distance;
     const int live = map_ ? std::min(s.count, map_->lanes) : 0;
     const float step = s.hold ? 0.0f : dt * s.time;
+    const float shimK = dt / 0.25f;                                   // shimmer: ~0.25 s smoothing
+    const float shimNorm = 1.0f / std::sqrt(shimK / (2.0f - shimK) / 3.0f);  // -> about unit RMS
     float envSum = 0.0f, fSum = 0.0f, loSum = 0.0f;
 
     for (int l = 0; l < kLanes; ++l) {
@@ -442,7 +450,12 @@ void Engine::control() {
 
             // frequency: pitch, stretch, Doppler
             const float freq = s.stretch != 0.0f ? fund * pitchMul * fastExp2(stretchK * log2r) : mf_[i] * pitchMul;
-            playFreq = freq * dop_[i];
+            float shimMul = 1.0f;
+            if (s.shimmer > 0.0f) {  // slow random detune: smoothed noise, about +-1, up to 25 cents
+                shim_[i] += shimK * ((rng_.uniform() * 2.0f - 1.0f) * shimNorm - shim_[i]);
+                shimMul = fastExp2(s.shimmer * 25.0f / 1200.0f * std::clamp(shim_[i], -2.0f, 2.0f));
+            }
+            playFreq = freq * dop_[i] * shimMul;
 
             const float distGain = 1.0f / (1.0f + distK * dist * dist);
             const float airGain = s.air > 0.0f ? fastExp2(-airK * dist * playFreq) : 1.0f;
@@ -466,7 +479,7 @@ void Engine::control() {
             nz_[i] = std::sqrt(2.0f * bw) * noiseScale_;
             // modulator at ratio x the partial, if it stays below Nyquist
             const float modFreq = playFreq * s.modRatio;
-            if (s.modIndex > 0.0f && modFreq < nyquist) {
+            if (s.mod == Mod::Fm && l < kFmLanes && s.modIndex > 0.0f && modFreq < nyquist) {
                 modOn_[i] = true;
                 sinCos(kTwoPi * modFreq / sr_, mrs_[i], mrc_[i]);
                 const float km = 1.5f - 0.5f * (mc_[i] * mc_[i] + ms_[i] * ms_[i]);
@@ -495,6 +508,16 @@ void Engine::control() {
     loOut_ = loSum;
     hiOut_ = envSum - loSum;
     centroid_ = envSum > 1e-6f ? fSum / envSum : 0.0f;
+
+    // ring modulator: one sine at ratio x the played fundamental, multiplied into the whole sound
+    const float ringFreq = fund * pitchMul * s.modRatio;
+    ringOn_ = s.mod == Mod::Ring && s.modIndex > 0.0f && ringFreq < nyquist;
+    if (ringOn_) {
+        sinCos(kTwoPi * ringFreq / sr_, ringRs_, ringRc_);
+        const float k = 1.5f - 0.5f * (ringC_ * ringC_ + ringS_ * ringS_);
+        ringC_ *= k;
+        ringS_ *= k;
+    }
 }
 
 void Engine::render(float* const* out, int n) {
@@ -527,8 +550,7 @@ void Engine::render(float* const* out, int n) {
             if (modOn_[i]) {  // with the modulator (and the noise band)
                 float mc = mc_[i], ms = ms_[i];
                 const float mcr = mrc_[i], msr = mrs_[i];
-                const bool fm = settings_.mod == Mod::Fm;
-                const float index = fm ? 3.0f * settings_.modIndex : settings_.modIndex;
+                const float index = 3.0f * settings_.modIndex;
                 for (int j = 0; j < m; ++j) {
                     const float nc = c * cr - sn * sr;
                     sn = c * sr + sn * cr;
@@ -536,15 +558,11 @@ void Engine::render(float* const* out, int n) {
                     const float nmc = mc * mcr - ms * msr;
                     ms = mc * msr + ms * mcr;
                     mc = nmc;
-                    float car;
-                    if (fm) {  // phase modulation: sin(carrier + index * modulator)
-                        const float x = index * ms, x2 = x * x;
-                        const float sx = x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f * (1.0f - x2 / 110.0f)))));  // |x| <= 3
-                        const float cx = 1.0f - x2 / 2.0f * (1.0f - x2 / 12.0f * (1.0f - x2 / 30.0f * (1.0f - x2 / 56.0f * (1.0f - x2 / 90.0f))));
-                        car = sn * cx + c * sx;
-                    } else {  // amplitude modulation, depth = index
-                        car = sn * (1.0f - 0.5f * index + 0.5f * index * ms);
-                    }
+                    // phase modulation: sin(carrier + index * modulator)
+                    const float x = index * ms, x2 = x * x;
+                    const float sx = x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f * (1.0f - x2 / 110.0f)))));  // |x| <= 3
+                    const float cx = 1.0f - x2 / 2.0f * (1.0f - x2 / 12.0f * (1.0f - x2 / 30.0f * (1.0f - x2 / 56.0f * (1.0f - x2 / 90.0f))));
+                    const float car = sn * cx + c * sx;
                     ns ^= ns << 13;
                     ns ^= ns >> 17;
                     ns ^= ns << 5;
@@ -605,6 +623,22 @@ void Engine::render(float* const* out, int n) {
             g = {g0, g1, g2, g3};
         }
         // lanes that went silent were skipped: their ramps ended at 0 (target 0, see control())
+        if (ringOn_) {  // dry -> ring-modulated by Index
+            const float mix = settings_.modIndex, dry = 1.0f - mix;
+            float c = ringC_, sn = ringS_;
+            for (int j = 0; j < m; ++j) {
+                const float nc = c * ringRc_ - sn * ringRs_;
+                sn = c * ringRs_ + sn * ringRc_;
+                c = nc;
+                const float k = dry + mix * sn;
+                o0[j] *= k;
+                o1[j] *= k;
+                o2[j] *= k;
+                o3[j] *= k;
+            }
+            ringC_ = c;
+            ringS_ = sn;
+        }
         for (int j = 0; j < m; ++j) {
             o0[j] = softClip(o0[j] * pre);
             o1[j] = softClip(o1[j] * pre);
