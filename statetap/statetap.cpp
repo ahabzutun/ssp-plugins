@@ -6,12 +6,15 @@
 // there; the SSP sees the same module (same name, uid, jacks), and presets keep working.
 //
 // Everything is passed through. The state is the plugin's own getState() (what an SSP preset stores).
-// It is read on the UI thread (frameStart) a moment after a button / encoder was used, and every few
-// seconds, and sent when it changed. A state from the Pi is applied with setState() on the UI thread.
+// A worker thread per instance reads it a moment after a button / encoder was used and every few
+// seconds, sends it when it changed, and applies a state from the Pi with setState(). The SSP only calls
+// frameStart() for the module on screen, so the worker can't wait for UI calls; instead every UI-thread
+// call into the module and the worker's own calls hold one lock, so they never overlap.
 //
 // Network: the same UDP link as Surge / Hypha (StateLink.h), port 47140, one line of tab-separated text:
 //   ssp1 <verb> tap.<name> <id> <payload>
-//   plugin -> Pi  state    heartbeat every 5 s (payload empty), so the Pi knows where to answer
+//   plugin -> Pi  state    heartbeat every 5 s (payload: seq of the last blob), so the Pi knows where
+//                          to answer and can ask again (query) for a blob it missed
 //                 blob     <seq>.<index>.<count>.<base64 chunk>  the plugin's state, in chunks
 //   Pi -> plugin  putblob  same format: load this state
 //                 query    (plugin * or tap.<name>, id * or ours) send state + blob now
@@ -27,6 +30,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -38,7 +42,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define EXPORT extern "C" __attribute__((visibility("default")))
@@ -69,7 +75,10 @@ struct Inner {
 FILE* g_log = nullptr;
 int g_logLines = 0;
 
+std::mutex g_logMutex;
+
 void logf(const char* fmt, ...) {
+    std::lock_guard<std::mutex> l(g_logMutex);
     if (!g_log || g_logLines > 3000) return;
     va_list ap;
     va_start(ap, fmt);
@@ -217,96 +226,132 @@ public:
             inet_pton(AF_INET, hp.substr(0, c).c_str(), &testPi_.sin_addr);
             haveTestPi_ = c != std::string::npos;
         }
-        auto now = Clock::now();
-        lastTouch_ = now;
-        lastPoll_ = lastBeat_ = lastSend_ = now - std::chrono::seconds(60);
-        logf("instance %u created (inner %p)", id_, (void*)in_);
+        logf("instance %u created (inner %p)", id_.load(), (void*)in_);
+        worker_ = std::thread([this] { run(); });
     }
 
     ~Tap() override {
-        logf("instance %u deleted (frames %lu)", id_, frames_);
+        quit_ = true;
+        if (worker_.joinable()) worker_.join();
+        logf("instance %u deleted (frames %lu, reads %lu)", id_.load(), frames_.load(), reads_);
         delete in_;
         if (sock_ >= 0) close(sock_);
     }
 
+    // Every call the SSP makes on its UI thread holds ui_, and so does the worker while it touches the
+    // module: for the module, the worker's calls are just more UI-thread calls. The audio thread's calls
+    // (process, encoderTurned) are left alone, as the SSP itself does when it calls getState / setState.
     SSP::PluginEditorInterface* getEditor() override {
-        if (!editor_.inner) editor_.inner = in_->getEditor();
-        if (!editorAsked_) logf("instance %u getEditor -> %p", id_, (void*)editor_.inner);
-        editorAsked_ = true;
+        std::lock_guard<std::mutex> l(ui_);
+        if (!editor_.inner) {
+            editor_.inner = in_->getEditor();
+            logf("instance %u getEditor -> %p", id_.load(), (void*)editor_.inner);
+        }
         return &editor_;
     }
 
-    void buttonPressed(int n, bool v) override { in_->buttonPressed(n, v); touched(); }
-    void encoderPressed(int n, bool v) override { in_->encoderPressed(n, v); touched(); }
+    void buttonPressed(int n, bool v) override { { std::lock_guard<std::mutex> l(ui_); in_->buttonPressed(n, v); } touched(); }
+    void encoderPressed(int n, bool v) override { { std::lock_guard<std::mutex> l(ui_); in_->encoderPressed(n, v); } touched(); }
     void encoderTurned(int n, int v) override { in_->encoderTurned(n, v); touched(); }
-    void inputEnabled(int n, bool v) override { in_->inputEnabled(n, v); }
-    void outputEnabled(int n, bool v) override { in_->outputEnabled(n, v); }
-    void prepare(double sr, int bs) override { in_->prepare(sr, bs); }
+    void inputEnabled(int n, bool v) override { std::lock_guard<std::mutex> l(ui_); in_->inputEnabled(n, v); }
+    void outputEnabled(int n, bool v) override { std::lock_guard<std::mutex> l(ui_); in_->outputEnabled(n, v); }
+    void prepare(double sr, int bs) override { std::lock_guard<std::mutex> l(ui_); in_->prepare(sr, bs); }
     void process(float** ch, int n, int s) override { in_->process(ch, n, s); }
 
     void getState(void** buffer, size_t* size) override {
         void* ib = nullptr;
         size_t is = 0;
-        in_->getState(&ib, &is);
+        {
+            std::lock_guard<std::mutex> l(ui_);
+            in_->getState(&ib, &is);
+        }
         size_t total = 9 + is;
         auto* out = new char[total];
         memcpy(out, "STAP", 4);
         out[4] = 1;
-        memcpy(out + 5, &id_, 4);
+        uint32_t id = id_;
+        memcpy(out + 5, &id, 4);
         if (ib && is) memcpy(out + 9, ib, is);
         delete[] static_cast<char*>(ib);
         *buffer = out;
         *size = total;
-        logf("instance %u host getState: %zu bytes", id_, is);
+        logf("instance %u host getState: %zu bytes", id, is);
     }
 
     void setState(void* buffer, size_t size) override {
         auto* p = static_cast<char*>(buffer);
+        std::lock_guard<std::mutex> l(ui_);
         if (size >= 9 && memcmp(p, "STAP", 4) == 0 && p[4] == 1) {
             uint32_t id;
             memcpy(&id, p + 5, 4);
-            logf("instance %u host setState: id %u, %zu bytes", id_, id, size - 9);
+            logf("instance %u host setState: id %u, %zu bytes", id_.load(), id, size - 9);
             id_ = id;
             in_->setState(p + 9, size - 9);
         } else {
-            logf("instance %u host setState: unwrapped preset, %zu bytes", id_, size);
+            logf("instance %u host setState: unwrapped preset, %zu bytes", id_.load(), size);
             in_->setState(buffer, size);
         }
         touched();
     }
 
-    // UI thread, every frame (via the editor)
-    void frame() {
-        auto now = Clock::now();
-        if (frames_++ == 0) logf("instance %u first frameStart", id_);
-        if (frames_ % 3000 == 0) logf("instance %u frames %lu visible %d", id_, frames_, (int)visible);
-        receive();
-        unsigned t = touches_.load(std::memory_order_relaxed);
-        if (t != seenTouches_) {
-            seenTouches_ = t;
-            lastTouch_ = now;
-            pendingRead_ = true;
-        }
-        bool due = (pendingRead_ && secs(lastTouch_, now) >= kSettle) || secs(lastPoll_, now) >= kPoll ||
-                   forceSend_;
-        if (due && (secs(lastSend_, now) >= kMinSend || forceSend_)) {
-            pendingRead_ = false;
-            lastPoll_ = now;
-            readAndSend(now);
-        }
-        if (secs(lastBeat_, now) >= kHeartbeat) {
-            lastBeat_ = now;
-            send(line("state", ""), true);
-        }
-    }
-
-    bool visible = false;
+    std::mutex ui_;
+    std::atomic<bool> visible{ false };
+    std::atomic<unsigned long> frames_{ 0 };
 
 private:
     void touched() { touches_.fetch_add(1, std::memory_order_relaxed); }
 
+    // the worker thread: network, reading the state, applying states from the Pi
+    void run() {
+        auto now = Clock::now();
+        Clock::time_point lastTouch = now, lastPoll = now - std::chrono::seconds(60);
+        Clock::time_point lastBeat = lastPoll, lastSend = lastPoll, lastAlive = now;
+        unsigned seen = touches_.load();
+        bool pending = true;                    // read once at the start
+        while (!quit_) {
+            waitForPacket(10);
+            receive();
+            now = Clock::now();
+            unsigned t = touches_.load(std::memory_order_relaxed);
+            if (t != seen) {
+                seen = t;
+                lastTouch = now;
+                pending = true;
+            }
+            // a big state is read less often (GRID: ~60 kB in ~20 ms)
+            double poll = std::max(kPoll, readSecs_ * 200.0);
+            bool due = (pending && secs(lastTouch, now) >= kSettle) || secs(lastPoll, now) >= poll || forceSend_;
+            if (due && (secs(lastSend, now) >= kMinSend || forceSend_)) {
+                pending = false;
+                lastPoll = now;
+                if (readAndSend()) lastSend = now;
+            }
+            if (secs(lastBeat, now) >= kHeartbeat) {
+                lastBeat = now;
+                send(line("state", std::to_string(seq_)), true);
+            }
+            if (secs(lastAlive, now) >= 60.0) {
+                lastAlive = now;
+                logf("instance %u alive: frames %lu, reads %lu, visible %d", id_.load(), frames_.load(), reads_,
+                     (int)visible.load());
+            }
+        }
+    }
+
+    void waitForPacket(int ms) {
+        if (sock_ < 0) {
+            usleep(ms * 1000);
+            return;
+        }
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(sock_, &fds);
+        timeval tv{ 0, ms * 1000 };
+        select(sock_ + 1, &fds, nullptr, nullptr, &tv);
+    }
+
     std::string line(const char* verb, const std::string& payload) const {
-        return std::string("ssp1\t") + verb + "\t" + plugin_ + "\t" + std::to_string(id_) + "\t" + payload;
+        return std::string("ssp1\t") + verb + "\t" + plugin_ + "\t" + std::to_string(id_.load()) + "\t" + payload;
     }
 
     void send(const std::string& text, bool broadcast) {
@@ -324,20 +369,24 @@ private:
         sendto(sock_, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&a), sizeof a);
     }
 
-    void readAndSend(Clock::time_point now) {
+    bool readAndSend() {
         void* b = nullptr;
         size_t n = 0;
         auto t0 = Clock::now();
-        in_->getState(&b, &n);
-        double us = secs(t0, Clock::now()) * 1e6;
+        {
+            std::lock_guard<std::mutex> l(ui_);
+            in_->getState(&b, &n);
+        }
+        readSecs_ = secs(t0, Clock::now());
         auto* p = static_cast<const uint8_t*>(b);
         uint64_t h = p ? fnv(p, n) : 0;
-        if (reads_++ < 5 || h != lastHash_)
-            logf("instance %u read state: %zu bytes in %.0f us%s", id_, n, us,
-                 h != lastHash_ ? " (changed)" : "");
-        if (h != lastHash_ || forceSend_) {
+        bool changed = h != lastHash_;
+        if (reads_++ < 3 || changed)
+            logf("instance %u read state: %zu bytes in %.0f us%s", id_.load(), n, readSecs_ * 1e6,
+                 changed ? " (changed)" : "");
+        bool sent = false;
+        if (changed || forceSend_) {
             lastHash_ = h;
-            lastSend_ = now;
             seq_++;
             size_t count = n ? (n + kChunk - 1) / kChunk : 1;
             for (size_t i = 0; i < count; i++) {
@@ -345,15 +394,18 @@ private:
                 send(line("blob", std::to_string(seq_) + "." + std::to_string(i) + "." +
                                       std::to_string(count) + "." + b64(p ? p + off : nullptr, len)),
                      false);
+                if (count > 4) usleep(1500);  // Wi-Fi: don't burst a big state
             }
+            sent = true;
         }
         forceSend_ = false;
         delete[] static_cast<char*>(b);
+        return sent;
     }
 
     void receive() {
         if (sock_ < 0) return;
-        static char buf[65536];
+        static thread_local char buf[65536];
         for (;;) {
             sockaddr_in from{};
             socklen_t fl = sizeof from;
@@ -363,12 +415,12 @@ private:
             while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
             auto f = split(text, '\t');
             if (f.size() < 4 || f[0] != "ssp1") continue;
-            bool forUs = (f[2] == "*" || f[2] == plugin_) && (f[3] == "*" || f[3] == std::to_string(id_));
+            bool forUs = (f[2] == "*" || f[2] == plugin_) && (f[3] == "*" || f[3] == std::to_string(id_.load()));
             if (!forUs) continue;
             pi_ = from;
             havePi_ = true;
             if (f[1] == "query") {
-                send(line("state", ""), false);
+                send(line("state", std::to_string(seq_)), false);
                 forceSend_ = true;
             } else if (f[1] == "putblob" && f.size() > 4) {
                 putChunk(f[4]);
@@ -399,45 +451,50 @@ private:
         inHave_.clear();
         inSeq_ = ~0ul;
         auto t0 = Clock::now();
-        in_->setState(all.data(), all.size());
-        logf("instance %u state from the Pi applied: %zu bytes in %.0f us", id_, all.size(),
-             secs(t0, Clock::now()) * 1e6);
+        {
+            std::lock_guard<std::mutex> l(ui_);
+            in_->setState(all.data(), all.size());
+        }
+        logf("instance %u state from the Pi applied: %zu bytes in %.0f us (visible %d)", id_.load(), all.size(),
+             secs(t0, Clock::now()) * 1e6, (int)visible.load());
         forceSend_ = true;                     // report it back, so the Pi knows it took
     }
 
     SSP::PluginInterface* in_;
     TapEditor editor_;
-    bool editorAsked_ = false;
-    uint32_t id_ = 0;
+    std::atomic<uint32_t> id_{ 0 };
     std::string plugin_;
     int sock_ = -1;
     sockaddr_in pi_{}, testPi_{};
     bool havePi_ = false, haveTestPi_ = false;
     std::atomic<unsigned> touches_{ 0 };
-    unsigned seenTouches_ = 0;
-    bool pendingRead_ = true;                  // read once at the start
+    std::atomic<bool> quit_{ false };
     bool forceSend_ = false;
-    Clock::time_point lastTouch_, lastPoll_, lastBeat_, lastSend_;
+    double readSecs_ = 0;
     uint64_t lastHash_ = 0;
-    unsigned long seq_ = 0, frames_ = 0, reads_ = 0;
+    unsigned long seq_ = 0, reads_ = 0;
     unsigned long inSeq_ = ~0ul;
     std::vector<std::vector<uint8_t>> inParts_;
     std::vector<bool> inHave_;
+    std::thread worker_;
 };
 
 void TapEditor::frameStart() {
-    tap_.frame();
+    tap_.frames_++;
+    std::lock_guard<std::mutex> l(tap_.ui_);
     if (inner) inner->frameStart();
 }
 void TapEditor::visibilityChanged(bool b) {
     tap_.visible = b;
-    logf("visibility %d", (int)b);
+    std::lock_guard<std::mutex> l(tap_.ui_);
     if (inner) inner->visibilityChanged(b);
 }
 void TapEditor::renderToImage(unsigned char* buffer, int width, int height) {
+    std::lock_guard<std::mutex> l(tap_.ui_);
     if (inner) inner->renderToImage(buffer, width, height);
 }
 void TapEditor::draw(int width, int height) {
+    std::lock_guard<std::mutex> l(tap_.ui_);
     if (inner) inner->draw(width, height);
 }
 

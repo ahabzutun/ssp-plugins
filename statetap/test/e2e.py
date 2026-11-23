@@ -50,16 +50,22 @@ def tap():
     return [k for k in link.plugins if k[0] == "tap.fake"]
 
 
-frames(40)
+end = time.time() + 0.8                              # no frames at all: a module whose screen isn't showing
+while time.time() < end:
+    link.poll()
+    time.sleep(0.01)
 keys = tap()
-check(len(keys) == 1, "the wrapped module is heard (first read at start)")
+check(len(keys) == 1, "the wrapped module is heard without any frames (screen not showing)")
 key = keys[0] if keys else ("tap.fake", 0)
 blob = link.blob(*key)
 check(blob is not None and base64.b64decode(blob) == b"fresh", "its state arrives: 'fresh'")
 
 cmd("turn")
 cmd("turn")
-frames(40)
+end = time.time() + 0.8
+while time.time() < end:
+    link.poll()
+    time.sleep(0.01)
 check(base64.b64decode(link.blob(*key) or "") == b"freshbb", "two encoder turns: state sent again")
 snap = [e for e in link.snapshot() if e["plugin"] == "tap.fake"]
 
