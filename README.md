@@ -8,6 +8,7 @@ Modules for the [Percussa SSP](https://www.percussa.com/), built on
 | [**Surge**](surge/) | A chain-reaction drum machine: eight drum boxes wired together; each wire has a chance, a delay and a velocity, so patterns build themselves and keep changing. Rolls, pauses (cut, hold, throw, tape stop, rush, half time), per-box tune / decay / pick mode, reverb sends and throws, a kit maker that sorts hits into kick / snare / hat …, patterns, "forgot to record" takes, MIDI clock in. |
 | [**Hypha**](hypha/) | A particle-network sampler: a sample is cut into fragments that drift as particles; touching the swarm, the clock or an audio input sets off chains between neighbours, and fragments that come close melt into each other. Packs made on the module, Auto phrases, MIDI clock in. |
 | [**Spore**](spore/) | A spectral-spatial voice: a sound analysed into up to 64 partials (sine plus noise band each, with its own gate) that move through a room around four speakers or two. Fields (rotate, orbit, drift, wave, gyre), Doppler and air, probabilistic pulses on a clock, FM/AM per partial, maps made on the module from WAVs, Vutu `.utu` maps, CV outputs that follow the sound. |
+| [**Frond**](frond/) | A fractal percussion machine: a kick and a snare whose hits grow bursts, recursive splits of time into ever smaller hits, each with its own microtiming, effects (crush, decimate, drive, filter) and place in a quad room. Run, speed, gate, mutate and undo for live play; lockable seeds; kits made on the module (drum kits or micro grains), Surge kits imported. |
 
 All of them talk to a controller host over a small text protocol (`ssp/Source/StateLink.*`: what pack, kit or map is
 loaded and every parameter, over UDP or MIDI SysEx), so a snapshot system outside the SSP can save and
@@ -26,6 +27,7 @@ Each module builds on its own; see its README. You need:
 cd surge && scripts/build-ssp.sh     # -> surge/build-ssp/surge.so
 cd hypha && scripts/build-ssp.sh     # -> hypha/build-ssp/hypha.so (uses ../surge's core)
 cd spore && scripts/build-ssp.sh     # -> spore/build-ssp/spore.so (uses ../surge's core)
+cd frond && scripts/build-ssp.sh     # -> frond/build-ssp/frond.so (uses ../surge's core)
 ```
 
 Copy the `.so` files to `/media/BOOT/plugins` on the SSP's card and restart it.
@@ -45,6 +47,7 @@ cd <name> && scripts/test.sh && scripts/build-ssp.sh
 - Hypha is a homage to [MYCEL](https://voboku.gumroad.com/l/mycel) by voboku; no MYCEL code is used.
 - Spore is inspired by [Sumu](https://madronalabs.com) by Madrona Labs; no Sumu code or presets are used.
   It reads `.utu` maps, the format of Madrona's analysis app Vutu.
+- Frond is an original design; its kit maker is Surge's.
 - Surge started from the idea of the CRD Machine chain-reaction drum machine; no CRD code or presets are
   included.
 - Built on TheTechnobear's SSP framework and his fork of JUCE.

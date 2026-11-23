@@ -1,0 +1,969 @@
+#include "frond/Engine.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace frond {
+
+namespace {
+constexpr float kTwoPi = 6.2831853f;
+constexpr float kHalfPi = 1.5707963f;
+constexpr int kMaxNodes = 384;  // burst tree nodes (sounding or not)
+
+float clampf(float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); }
+float semis(float st) { return std::exp2(st / 12.0f); }
+float bi(kette::Rng& r) { return r.uniform() * 2.0f - 1.0f; }
+float decayMul(float seconds, float sr) { return std::pow(0.001f, 1.0f / (std::max(seconds, 0.001f) * sr)); }
+
+// triangle wavefolder: identity for |x| <= 1, folds back beyond
+float foldTri(float x) {
+    float t = x * 0.25f + 0.25f;
+    t -= std::floor(t);
+    return 1.0f - 4.0f * std::fabs(t - 0.5f);
+}
+
+void setOsc(float* c, float* s, float* cw, float* sw, int i, float hz, float sr) {
+    const float w = kTwoPi * std::min(hz, 0.49f * sr) / sr;
+    c[i] = 1.0f;
+    s[i] = 0.0f;  // output is s: starts at zero, no click
+    cw[i] = std::cos(w);
+    sw[i] = std::sin(w);
+}
+
+inline void turn(float& c, float& s, float cw, float sw) {
+    const float cn = c * cw - s * sw;
+    s = c * sw + s * cw;
+    c = cn;
+}
+}  // namespace
+
+const char* sourceName(Source s) {
+    switch (s) {
+        case SRC_SAMPLE: return "Sample";
+        case SRC_KICK: return "Kick";
+        case SRC_SNARE: return "Snare";
+        case SRC_WEIER: return "Weier";
+        case SRC_CHAOS: return "Chaos";
+        case SRC_CANTOR: return "Cantor";
+        case SRC_FOLD: return "Fold";
+        default: return "?";
+    }
+}
+
+uint32_t mixKey(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    uint32_t h = a * 0x9E3779B1u;
+    for (uint32_t v : { b, c, d }) h ^= v + 0x85EBCA77u + (h << 6) + (h >> 2);
+    h ^= h >> 16;
+    h *= 0x85EBCA6Bu;
+    h ^= h >> 13;
+    h *= 0xC2B2AE35u;
+    h ^= h >> 16;
+    return h ? h : 0x2545F491u;
+}
+
+float Settings::speed() const {
+    return kSpeeds[std::clamp(speedStep, 0, kSpeedCount - 1)] * (1.0f + clampf(fine, -0.5f, 0.5f));
+}
+
+Engine::Engine() { prepare(48000.0f); }
+
+void Engine::prepare(float sampleRate) {
+    sr_ = sampleRate > 0.0f ? sampleRate : 48000.0f;
+    for (auto& v : frac_) v.on = false;
+    for (auto& v : kick_) v.on = false;
+    for (auto& v : snare_) v.on = false;
+    eventCount_ = 0;
+}
+
+void Engine::set(const Settings& in) {
+    const GateMode oldMode = s_.gateMode;
+    s_ = in;
+    for (Drum* d : { &s_.kick, &s_.snare }) {
+        d->hits = std::clamp(d->hits, 0, kStepsPerBar);
+        d->rotate = std::max(0, d->rotate);
+        d->chance = clampf(d->chance, 0.0f, 1.0f);
+        d->driftMs = clampf(d->driftMs, 0.0f, 30.0f);
+        d->velRange = clampf(d->velRange, 0.0f, 1.0f);
+        d->length = std::clamp(d->length, 1, kMaxPatternLength);
+        d->hits = std::min(d->hits, d->length);
+        d->rotate %= d->length;
+    }
+    s_.baseSwing = clampf(s_.baseSwing, 0.0f, 0.6f);
+    s_.flamMs = clampf(s_.flamMs, -30.0f, 30.0f);
+    s_.levelDragMs = clampf(s_.levelDragMs, -10.0f, 10.0f);
+    s_.snap = clampf(s_.snap, 0.0f, 1.0f);
+    s_.snapGrid = clampf(s_.snapGrid, 0.125f, 4.0f);
+    s_.span = clampf(s_.span, 0.5f, 32.0f);
+    s_.depth = std::clamp(s_.depth, 1, kMaxDepth);
+    s_.branch = clampf(s_.branch, 0.0f, 1.0f);
+    s_.decay = clampf(s_.decay, 0.3f, 1.0f);
+    s_.ratio = clampf(s_.ratio, 0.0f, 12.0f);
+    s_.lean = clampf(s_.lean, -1.0f, 1.0f);
+    s_.jitterMs = clampf(s_.jitterMs, 0.0f, 20.0f);
+    s_.swing = clampf(s_.swing, 0.0f, 0.75f);
+    s_.oneSlot = std::clamp(s_.oneSlot, kFirstFractalSlot, kSlots - 1);
+    s_.pitchSpread = clampf(s_.pitchSpread, 0.0f, 24.0f);
+    s_.spread = clampf(s_.spread, 0.0f, 1.0f);
+    s_.distance = clampf(s_.distance, -1.0f, 1.0f);
+    s_.rotateBars = std::clamp(s_.rotateBars, 1, 16);
+    s_.baseSpread = clampf(s_.baseSpread, 0.0f, 1.0f);
+    for (float* f : { &s_.crush, &s_.decimate, &s_.drive, &s_.filter, &s_.crushChance, &s_.decimateChance,
+                      &s_.driveChance, &s_.filterChance, &s_.depthLink, &s_.throwChance, &s_.baseDrive,
+                      &s_.baseCrush })
+        *f = clampf(*f, 0.0f, 1.0f);
+    if (s_.lockBars < 0) s_.lockBars = 0;
+    for (auto& sl : s_.slots) {
+        sl.decay = clampf(sl.decay, 0.005f, 4.0f);
+        sl.ctrl = clampf(sl.ctrl, 0.0f, 1.0f);
+        sl.pitch = clampf(sl.pitch, -48.0f, 48.0f);
+    }
+    const double base = s_.speedFractalOnly ? 1.0 : double(s_.speed());
+    if (base != speedBase_) {
+        speedBase_ = base;
+        anchorClock();
+    }
+    if (s_.gateMode != oldMode) {
+        if (s_.gateMode == GATE_HOLD) setFractalOn(gateHigh_);
+        else if (s_.gateMode != GATE_TOGGLE) setFractalOn(true);
+    }
+}
+
+void Engine::setSamplesPerStep(double n) { samplesPerStep_ = std::max(n, 16.0); }
+
+void Engine::setSample(int slot, const kette::Sample* s) {
+    if (slot >= 0 && slot < kSlots) samples_[size_t(slot)] = s;
+}
+
+double Engine::samplesPerBaseStep() const {
+    return samplesPerStep_ / (s_.speedFractalOnly ? 1.0 : double(s_.speed()));
+}
+
+double Engine::samplesPerBurstStep() const { return samplesPerStep_ / double(s_.speed()); }
+
+uint32_t Engine::effectiveBar(int64_t step) const {
+    const int64_t bar = step >= 0 ? step / kStepsPerBar : 0;
+    return uint32_t(s_.lockBars > 0 ? bar % s_.lockBars : bar);
+}
+
+// ---- external clock -----------------------------------------------------------------------
+
+void Engine::anchorClock() { clockOffset_ = pos_ - clockPos_ * speedBase_; }
+
+void Engine::setLocked(bool locked) {
+    if (locked == locked_) return;
+    locked_ = locked;
+    const bool wasWaiting = pendingStart_;
+    pendingStart_ = false;
+    anchorClock();
+    if (wasWaiting && !locked) setRunning(true);  // no clock to wait for any more: start now
+}
+
+// A pulse marks the clock position clockPos_ (the first one after reset() is 0).
+void Engine::clockPulse(double stepsPerPulse) {
+    pulseSteps_ = std::max(stepsPerPulse, 1e-3);
+    clockPos_ = clockStarted_ ? clockPos_ + pulseSteps_ : 0.0;
+    clockStarted_ = true;
+    if (pendingStart_) {  // RUN waits for the clock's bar line
+        const double inBar = std::fmod(clockPos_, double(kStepsPerBar));
+        if (inBar < 1e-6 || kStepsPerBar - inBar < 1e-6) {
+            pendingStart_ = false;
+            running_ = true;
+            pos_ = std::ceil(pos_ / kStepsPerBar - 1e-9) * kStepsPerBar;  // from a bar line
+            anchorClock();
+            nextStep_ = int64_t(std::llround(pos_));
+            plan(nextStep_);
+        }
+        return;
+    }
+    if (!running_) {
+        anchorClock();
+        return;
+    }
+    const double err = clockPos_ * speedBase_ + clockOffset_ - pos_;
+    if (locked_) {
+        if (err > 0.0 && err < 2.0 * std::max(1.0, pulseSteps_ * speedBase_))
+            pos_ += err;  // behind: catch up to the pulse (the steps in between play at once)
+        else if (std::fabs(err) >= 2.0 * std::max(1.0, pulseSteps_ * speedBase_))
+            anchorClock();  // a jump (tempo change, restarted clock): take it as it is
+        // ahead: the limit holds the position until the pulse comes
+    } else if (std::fabs(err) < 0.5) {
+        pos_ += 0.5 * err;  // pull halfway each pulse: smooth with jittery MIDI clock
+    } else {
+        anchorClock();
+    }
+}
+
+// ---- transport ----------------------------------------------------------------------------
+
+void Engine::setRunning(bool run) {
+    if (run) {
+        stopAt_ = -1;
+        if (!running_) {
+            if (locked_ && !(clockStarted_ && clockPos_ == 0.0 && pos_ == 0.0)) {
+                pendingStart_ = true;  // starts on the clock's next bar line
+                return;
+            }
+            running_ = true;
+            anchorClock();
+            nextStep_ = int64_t(std::ceil(pos_ - 1e-9));
+            plan(nextStep_);
+        }
+    } else if (pendingStart_) {
+        pendingStart_ = false;
+    } else if (running_) {
+        if (s_.quantise == Q_OFF) {
+            running_ = false;
+            clearEvents(false);
+        } else {
+            const int64_t q = s_.quantise == Q_BEAT ? 4 : kStepsPerBar;
+            stopAt_ = ((nextStep_ + q - 1) / q) * q;
+        }
+    }
+}
+
+void Engine::stopNow() {
+    running_ = false;
+    pendingStart_ = false;
+    stopAt_ = -1;
+    clearEvents(false);
+    for (auto& v : frac_) v.on = false;
+    for (auto& v : kick_) v.on = false;
+    for (auto& v : snare_) v.on = false;
+}
+
+void Engine::reset() {
+    pos_ = 0.0;
+    nextStep_ = 0;
+    freeRot_ = 0.0f;
+    clockPos_ = 0.0;
+    clockStarted_ = false;
+    clockOffset_ = 0.0;
+    clearEvents(false);
+    if (running_) plan(0);
+}
+
+void Engine::gate(bool high) {
+    if (high == gateHigh_) return;
+    gateHigh_ = high;
+    switch (s_.gateMode) {
+        case GATE_HOLD: setFractalOn(high); break;
+        case GATE_TOGGLE: if (high) setFractalOn(!fractalOn_); break;
+        case GATE_SPAWN: if (high) spawnNow(); break;
+        case GATE_DUCK: break;  // checked when base hits fire
+    }
+}
+
+void Engine::setFractalOn(bool on) {
+    if (on == fractalOn_) return;
+    fractalOn_ = on;
+    if (!on) {
+        clearEvents(true);
+        if (s_.choke) {
+            const float m = decayMul(0.005f, sr_);
+            for (auto& v : frac_) v.envMul = std::min(v.envMul, m);
+        }
+    }
+}
+
+void Engine::spawnNow(float velocity) {
+    ++spawnCount_;
+    const uint32_t key = mixKey(s_.seed, 0x5A17u, spawnCount_);
+    kette::Rng r;
+    r.seed(key);
+    grow(time_, r.uniform(), clampf(velocity, 0.0f, 1.0f), key);
+}
+
+void Engine::audition(int slot, float velocity, uint32_t fxKey) {
+    Event e;
+    e.t = time_;
+    e.kind = HIT_FRACTAL;
+    e.level = 1;
+    e.slot = uint8_t(std::clamp(slot, 0, kSlots - 1));
+    e.velocity = clampf(velocity, 0.0f, 1.0f);
+    e.key = fxKey;
+    e.audition = true;
+    push(e);
+}
+
+void Engine::stopSampleVoices() {
+    for (auto& v : frac_)
+        if (v.src == SRC_SAMPLE) v.on = false;
+    for (auto& v : kick_)
+        if (v.src == SRC_SAMPLE) v.on = false;
+    for (auto& v : snare_)
+        if (v.src == SRC_SAMPLE) v.on = false;
+}
+
+void Engine::fireKick(float velocity) {
+    Event e;
+    e.t = time_;
+    e.kind = HIT_KICK;
+    e.slot = 0;
+    e.velocity = clampf(velocity, 0.0f, 1.0f);
+    e.key = mixKey(s_.seed, 0xF1u, ++spawnCount_);
+    push(e);
+}
+
+void Engine::fireSnare(float velocity) {
+    Event e;
+    e.t = time_;
+    e.kind = HIT_SNARE;
+    e.slot = 1;
+    e.velocity = clampf(velocity, 0.0f, 1.0f);
+    e.key = mixKey(s_.seed, 0xF2u, ++spawnCount_);
+    push(e);
+}
+
+// ---- base layer ---------------------------------------------------------------------------
+
+void Engine::enterStep(int64_t step) {
+    if (stopAt_ >= 0 && step >= stopAt_) {
+        running_ = false;
+        stopAt_ = -1;
+        pos_ = double(step);  // segments end on whole samples: snap to the beat
+        clearEvents(false);   // tails ring, nothing new starts
+        return;
+    }
+    plan(step + 1);
+}
+
+void Engine::plan(int64_t step) {
+    const double sps = samplesPerBaseStep();
+    const int sib = int(step % kStepsPerBar);
+    const uint32_t eb = effectiveBar(step);
+    // every second 16th comes late by baseSwing (kick, snare and grid roots)
+    const double t0 = time_ + (double(step) - pos_) * sps + ((sib & 1) ? double(s_.baseSwing) * sps : 0.0);
+    // the step as the lock sees it, so polymeter patterns repeat with a locked loop too
+    const int64_t lockedStep = int64_t(eb) * kStepsPerBar + sib;
+
+    for (int d = 0; d < 2; ++d) {
+        const Drum& D = d == 0 ? s_.kick : s_.snare;
+        if (D.hits <= 0) continue;
+        const int L = D.length;
+        const int at = int(lockedStep % L);  // where this drum's own cycle is
+        const int i = (at - D.rotate % L + 2 * L) % L;
+        const bool euclid = (i * D.hits) % L < D.hits;
+        // kick: the cycle's first step; snare: its second and fourth quarter (steps 5 and 13 of 16)
+        const bool anchorStep = d == 0 ? at == 0 : (L >= 4 && (at == L / 4 || at == 3 * L / 4));
+        kette::Rng r;
+        r.seed(mixKey(s_.baseSeed, eb, uint32_t(sib), uint32_t(d + 1)));
+        const float roll = r.uniform();
+        if (!((D.anchor && anchorStep) || (euclid && roll < D.chance))) continue;
+        Event e;
+        e.kind = d == 0 ? HIT_KICK : HIT_SNARE;
+        e.slot = uint8_t(d);
+        e.velocity = 1.0f - D.velRange * r.uniform();
+        const double drift = std::clamp(double(bi(r)) * D.driftMs * sr_ / 1000.0, -0.45 * sps, 0.45 * sps);
+        e.t = t0 + drift;
+        e.key = mixKey(s_.seed, eb, uint32_t(sib), uint32_t(d + 11));
+        push(e);
+    }
+
+    if (s_.spawn == SPAWN_GRID) {
+        auto gridRoot = [&](double t, uint32_t sub) {
+            Event e;
+            e.t = t;
+            e.kind = HIT_FRACTAL;
+            e.level = 0;  // a root: grows a burst when it fires
+            e.velocity = 1.0f;
+            e.key = mixKey(s_.seed, eb, sub, 77u);
+            push(e);
+        };
+        if (s_.span < 1.0f) {
+            gridRoot(t0, uint32_t(sib * 2));
+            gridRoot(t0 + 0.5 * sps, uint32_t(sib * 2 + 1));
+        } else if (std::fmod(float(sib), s_.span) < 1e-3f) {
+            gridRoot(t0, uint32_t(sib * 2));
+        }
+    }
+}
+
+// ---- bursts -------------------------------------------------------------------------------
+
+void Engine::grow(double t, float angleTurns, float velocity, uint32_t key) {
+    struct Node {
+        double start, len;
+        float vel, angle, fan;
+        int level;
+    };
+    Node nodes[kMaxNodes];
+    int head = 0, tail = 0, count = 0;
+    kette::Rng r;
+    r.seed(key ^ 0xA5A5A5A5u);
+
+    const int depth = s_.depth;
+    const double stepS = samplesPerBurstStep();
+    const float ex = std::exp2(s_.lean * 1.6f);  // > 1: parts squeezed toward the start (rush)
+    const double jitter = s_.jitterMs * sr_ / 1000.0;
+    nodes[tail++] = { t, s_.span * stepS, velocity, angleTurns, s_.spread * 0.25f, 0 };
+
+    while (head < tail && count < kMaxBurstHits) {
+        const Node p = nodes[head++];
+        if (p.level >= depth) continue;
+        int parts = 2;
+        switch (s_.split) {
+            case SPLIT_2: parts = 2; break;
+            case SPLIT_3: parts = 3; break;
+            case SPLIT_5: parts = 5; break;
+            case SPLIT_MIXED: parts = r.uniform() < 0.5f ? 2 : 3; break;
+        }
+        for (int c = 0; c < parts && count < kMaxBurstHits; ++c) {
+            if (r.uniform() >= s_.branch) continue;
+            Node ch;
+            ch.level = p.level + 1;
+            const float a0 = std::pow(float(c) / float(parts), ex);
+            const float a1 = std::pow(float(c + 1) / float(parts), ex);
+            ch.start = p.start + double(a0) * p.len;
+            ch.len = double(a1 - a0) * p.len;
+            ch.vel = p.vel * s_.decay * (1.0f - 0.15f * r.uniform());
+            if (ch.vel < kMinVelocity) continue;
+            const float off = (float(c) - 0.5f * float(parts - 1)) / (0.5f * float(parts - 1));
+            ch.angle = p.angle + p.fan * off;
+            ch.fan = p.fan * 0.55f;
+            if (tail < kMaxNodes) nodes[tail++] = ch;
+
+            if (s_.leavesOnly && ch.level < depth) continue;
+            const float lv = float(ch.level) / float(depth);
+            Event e;
+            e.kind = HIT_FRACTAL;
+            e.level = uint8_t(ch.level);
+            e.velocity = ch.vel;
+            e.t = ch.start + ((c & 1) ? double(s_.swing) * 0.5 * ch.len : 0.0)
+                  + double(bi(r)) * jitter * double(lv)
+                  + double(s_.flamMs + s_.levelDragMs * float(ch.level)) * sr_ / 1000.0;
+            e.t = snapTime(e.t);
+            e.pitch = s_.ratio * float(ch.level - 1) + bi(r) * s_.pitchSpread;
+            e.angle = ch.angle;
+            const float D = s_.distance;
+            e.dist = D >= 0.0f ? (1.0f - D) * 0.5f + D * lv : (1.0f + D) * 0.5f - D * (1.0f - lv);
+            e.decayScale = std::pow(0.85f, float(ch.level - 1));
+            e.key = r.next();  // the hit's own effect dice
+            e.nodeT = ch.start;
+            e.parentT = p.start;
+            switch (s_.voiceMap) {
+                case MAP_LEVEL: e.slot = uint8_t(kFirstFractalSlot + (ch.level - 1) % kFractalSlots); break;
+                case MAP_SCATTER:
+                    e.slot = uint8_t(kFirstFractalSlot + int(r.uniform() * kFractalSlots) % kFractalSlots);
+                    break;
+                case MAP_ONE: e.slot = uint8_t(s_.oneSlot); break;
+            }
+            push(e);
+            ++count;
+        }
+    }
+    lastBurstSize_ = count;
+}
+
+// Pulls a time toward the snap grid (in musical steps, from bar 1); only while running.
+double Engine::snapTime(double t) const {
+    if (s_.snap <= 0.0f || !running_) return t;
+    const double sps = samplesPerBaseStep();
+    const double pos = pos_ + (t - time_) / sps;
+    const double g = double(s_.snapGrid);
+    double nearest = std::round(pos / g) * g;
+    if (nearest < pos_ - 1e-9) nearest = std::ceil(pos_ / g - 1e-9) * g;  // passed already: the next one
+    return t + double(s_.snap) * (nearest - pos) * sps;
+}
+
+// ---- event heap (min on t) ----------------------------------------------------------------
+
+void Engine::push(const Event& e) {
+    if (eventCount_ >= kMaxEvents) return;  // full: drop (never happens with the 128-hit cap)
+    int i = eventCount_++;
+    events_[size_t(i)] = e;
+    while (i > 0) {
+        const int p = (i - 1) / 2;
+        if (events_[size_t(p)].t <= events_[size_t(i)].t) break;
+        std::swap(events_[size_t(p)], events_[size_t(i)]);
+        i = p;
+    }
+}
+
+void Engine::popTop() {
+    if (eventCount_ <= 0) return;
+    events_[0] = events_[size_t(--eventCount_)];
+    int i = 0;
+    for (;;) {
+        const int l = 2 * i + 1, r = l + 1;
+        int m = i;
+        if (l < eventCount_ && events_[size_t(l)].t < events_[size_t(m)].t) m = l;
+        if (r < eventCount_ && events_[size_t(r)].t < events_[size_t(m)].t) m = r;
+        if (m == i) break;
+        std::swap(events_[size_t(i)], events_[size_t(m)]);
+        i = m;
+    }
+}
+
+void Engine::clearEvents(bool fractalOnly) {
+    if (!fractalOnly) {
+        eventCount_ = 0;
+        return;
+    }
+    // keep base hits (and roots, which belong to the base clock); rebuild the heap
+    int n = 0;
+    for (int i = 0; i < eventCount_; ++i) {
+        const Event& e = events_[size_t(i)];
+        if (e.kind != HIT_FRACTAL || e.level == 0 || e.audition) events_[size_t(n++)] = e;
+    }
+    eventCount_ = 0;
+    for (int i = 0; i < n; ++i) {
+        const Event e = events_[size_t(i)];
+        push(e);
+    }
+}
+
+// ---- firing -------------------------------------------------------------------------------
+
+void Engine::fire(const Event& e, int offset) {
+    if (e.kind == HIT_KICK || e.kind == HIT_SNARE) {
+        const bool kick = e.kind == HIT_KICK;
+        if (!(s_.gateMode == GATE_DUCK && gateHigh_)) {
+            Voice& v = kick ? kick_[size_t(nextKick_)] : snare_[size_t(nextSnare_)];
+            (kick ? nextKick_ : nextSnare_) = ((kick ? nextKick_ : nextSnare_) + 1) % kBaseVoices;
+            startVoice(v, e.slot, e.velocity, 0.0f, 1.0f, e.key);
+            if (Hit* h = logHit(offset, e.kind, e.slot, 0, e.velocity, 0.0f, 0.0f))
+                h->pos = h->nodePos = h->parentPos = pos_;
+        }
+        const bool answers = s_.spawn == SPAWN_KICK_SNARE || (s_.spawn == SPAWN_KICK && kick)
+                             || (s_.spawn == SPAWN_SNARE && !kick);
+        if (answers) {
+            float angle = kick ? 0.0f : 0.5f;
+            if (s_.rootAngle == ROOT_RANDOM) {
+                kette::Rng r;
+                r.seed(e.key ^ 0x0A11u);
+                angle = r.uniform();
+            }
+            grow(time_, angle, e.velocity, e.key);
+        }
+        return;
+    }
+    if (e.level == 0) {  // grid root
+        kette::Rng r;
+        r.seed(e.key ^ 0x0A11u);
+        grow(time_, s_.rootAngle == ROOT_RANDOM ? r.uniform() : 0.0f, e.velocity, e.key);
+        return;
+    }
+    if (!fractalOn_ && !e.audition) return;
+    Voice* v = &frac_[0];
+    for (auto& cand : frac_) {
+        if (!cand.on) { v = &cand; break; }
+        if (cand.age < v->age) v = &cand;
+    }
+    startVoice(*v, e.slot, e.velocity, e.pitch, e.decayScale, e.key);
+    float angle = e.angle + rotation_;
+    angle -= std::floor(angle);
+    setGains(v->g, angle, e.dist);
+    uint8_t fx = 0;
+    if (e.audition && e.key == 0) {
+        v->fx = v->thr = false;
+    } else {
+        fx = rollFx(*v, e.key, e.level);
+    }
+    if (Hit* h = logHit(offset, HIT_FRACTAL, e.slot, e.level, e.velocity, angle, e.dist)) {
+        h->pos = pos_;
+        h->nodePos = posAt(e.nodeT);
+        h->parentPos = posAt(e.parentT);
+        h->fx = fx;
+    }
+}
+
+Hit* Engine::logHit(int offset, HitKind kind, int slot, int level, float vel, float angle, float dist) {
+    ++totals_[kind];
+    if (hitCount_ >= kMaxHitLog) return nullptr;
+    Hit& h = hitLog_[size_t(hitCount_++)];
+    h.offset = offset;
+    h.kind = kind;
+    h.slot = uint8_t(slot);
+    h.level = uint8_t(level);
+    h.velocity = vel;
+    h.angle = angle;
+    h.dist = dist;
+    h.pos = h.nodePos = h.parentPos = 0.0;
+    h.fx = 0;
+    return &h;
+}
+
+// Equal-power quad panning: front/back and left/right as two crossfades. dist 0 = all four
+// equally (centre), 1 = at the wall. Speakers FL FR RL RR; angle 0 = front, 0.25 = right.
+void Engine::setGains(float* g, float angleTurns, float dist) const {
+    const float a = kTwoPi * angleTurns;
+    const float x = std::sin(a) * dist, y = std::cos(a) * dist;
+    const float lr = (x + 1.0f) * 0.5f, fb = (y + 1.0f) * 0.5f;
+    const float gl = std::cos(lr * kHalfPi), gr = std::sin(lr * kHalfPi);
+    const float gf = std::sin(fb * kHalfPi), gb = std::cos(fb * kHalfPi);
+    g[0] = gl * gf;
+    g[1] = gr * gf;
+    g[2] = gl * gb;
+    g[3] = gr * gb;
+}
+
+// Each fractal hit rolls its effects from its own dice, always in the same order, so a locked
+// bar sounds the same every time.
+uint8_t Engine::rollFx(Voice& v, uint32_t key, int level) {
+    kette::Rng r;
+    r.seed(key ^ 0xF00DF00Du);
+    const float lv = float(level) / float(s_.depth);
+    const float scale = 1.0f - s_.depthLink + s_.depthLink * lv;
+    auto roll = [&](float amount, float chance) {
+        const float u = r.uniform(), size = r.uniform();
+        return amount > 0.0f && u < chance ? amount * scale * (0.5f + 0.5f * size) : 0.0f;
+    };
+    const float crush = roll(s_.crush, s_.crushChance);
+    const float dec = roll(s_.decimate, s_.decimateChance);
+    const float drive = roll(s_.drive, s_.driveChance);
+    const float filt = roll(s_.filter, s_.filterChance);
+    const float ftype = r.uniform(), fcut = r.uniform();
+    v.thr = r.uniform() < s_.throwChance;
+
+    v.crushQ = crush > 0.0f ? std::exp2(15.0f - 14.0f * crush) : 0.0f;  // 16 bits .. 2 bits
+    v.decRatio = dec > 0.0f ? std::exp2(-5.5f * dec) : 0.0f;            // down to ~1 kHz at 48 kHz
+    v.decPhase = 1.0f;
+    v.decHeld = 0.0f;
+    v.driveG = drive > 0.0f ? 1.0f + 15.0f * drive : 0.0f;
+    v.driveNorm = v.driveG > 0.0f ? (1.0f + v.driveG) / v.driveG : 1.0f;  // full scale stays full scale
+    v.ftype = -1;
+    if (filt > 0.0f) {  // TPT state-variable filter, coefficients once per hit
+        v.ftype = std::min(2, int(ftype * 3.0f));
+        const float fc = std::min(200.0f * std::exp2(fcut * 6.5f), 0.45f * sr_);
+        const float g = std::tan(3.14159265f * fc / sr_);
+        v.fk = 1.0f / (0.7f + 7.0f * filt);
+        v.fa1 = 1.0f / (1.0f + g * (g + v.fk));
+        v.fa2 = g * v.fa1;
+        v.fa3 = g * v.fa2;
+        v.ic1 = v.ic2 = 0.0f;
+    }
+    v.fx = v.crushQ > 0.0f || v.decRatio > 0.0f || v.driveG > 0.0f || v.ftype >= 0;
+    constexpr float h = 0.70710678f;  // the throw is stereo: fold the hit's quad gains
+    v.thrL = (v.g[0] + v.g[2]) * h;
+    v.thrR = (v.g[1] + v.g[3]) * h;
+    return uint8_t((v.crushQ > 0.0f ? FX_CRUSH : 0) | (v.decRatio > 0.0f ? FX_DECIMATE : 0)
+                   | (v.driveG > 0.0f ? FX_DRIVE : 0) | (v.ftype >= 0 ? FX_FILTER : 0) | (v.thr ? FX_THROW : 0));
+}
+
+int Engine::activeFractalVoices() const {
+    int n = 0;
+    for (const auto& v : frac_) n += v.on ? 1 : 0;
+    return n;
+}
+
+// ---- voices -------------------------------------------------------------------------------
+//
+// Slot ctrl per source:
+//   Kick    pitch sweep depth          Snare   tone (0) .. noise (1)
+//   Weier   roughness: partial ratio λ 1.5..3.5 and amplitude falloff
+//   Chaos   logistic map r 3.56..4 (pitched tick .. noise)
+//   Cantor  Cantor-set depth 1..5      Fold    fold amount
+
+void Engine::startVoice(Voice& v, int slot, float velocity, float pitch, float decayScale, uint32_t dice) {
+    const Slot& sl = s_.slots[size_t(slot)];
+    const kette::Sample* smp = samples_[size_t(slot)];
+    Source src = sl.source;
+    if (src == SRC_SAMPLE && (!smp || smp->empty()))
+        src = slot == 0 ? SRC_KICK : slot == 1 ? SRC_SNARE : SRC_WEIER;
+    const float st = clampf(sl.pitch + pitch, -48.0f, 48.0f);
+    const float dec = std::max(0.005f, sl.decay * decayScale);
+    const float ctrl = sl.ctrl;
+
+    v.on = true;
+    v.src = src;
+    v.age = ++age_;
+    v.env = 1.0f;
+    v.envMul = decayMul(dec, sr_);
+    v.amp = velocity * sl.level;
+    v.noise.seed(mixKey(dice, 0xB0B0u));  // from the hit's dice: a locked bar repeats exactly
+    v.np = 0;
+    v.phase = 0.0f;
+
+    switch (src) {
+        case SRC_KICK:
+            v.hz = 48.0f * semis(st);
+            v.sweep = 1.0f + ctrl * 7.0f;
+            v.penv = 1.0f;
+            v.penvMul = decayMul(0.03f, sr_);
+            v.click = 1.0f;
+            v.toneMul = decayMul(0.002f, sr_);
+            break;
+        case SRC_SNARE:
+            v.np = 2;
+            setOsc(v.c, v.s, v.cw, v.sw, 0, 185.0f * semis(st), sr_);
+            setOsc(v.c, v.s, v.cw, v.sw, 1, 330.0f * semis(st), sr_);
+            v.toneEnv = 1.0f;
+            v.toneMul = decayMul(dec * 0.5f, sr_);
+            v.tone = 1.0f - ctrl;
+            v.y = 0.0f;
+            v.k = 0.15f;
+            break;
+        case SRC_WEIER: {
+            const float f0 = 900.0f * semis(st);
+            const float lambda = 1.5f + 2.0f * ctrl, a = 0.4f + 0.4f * ctrl;
+            float f = f0, amp = 1.0f, sum = 0.0f;
+            while (v.np < kMaxPartials && f < 0.45f * sr_) {
+                setOsc(v.c, v.s, v.cw, v.sw, v.np, f, sr_);
+                v.pa[v.np++] = amp;
+                sum += amp;
+                f *= lambda;
+                amp *= a;
+            }
+            for (int i = 0; i < v.np; ++i) v.pa[i] /= std::max(sum, 1e-3f);
+            break;
+        }
+        case SRC_CHAOS:
+            v.inc = std::min(1.0f, 3000.0f * semis(st) / sr_);
+            v.r = 3.56f + 0.44f * ctrl;
+            v.x = 0.2f + 0.6f * v.noise.uniform();
+            break;
+        case SRC_CANTOR:
+            v.len = std::max(16, int(dec * sr_));
+            v.depth = 1 + int(ctrl * 4.99f);
+            v.n = 0;
+            v.y = 0.0f;
+            v.k = clampf(0.35f * semis(st), 0.02f, 1.0f);
+            v.envMul = decayMul(dec * 1.5f, sr_);
+            break;
+        case SRC_FOLD:
+            v.np = 1;
+            setOsc(v.c, v.s, v.cw, v.sw, 0, 150.0f * semis(st), sr_);
+            v.fold = 1.0f + ctrl * 6.0f;
+            break;
+        case SRC_SAMPLE:
+            v.sample = smp;
+            v.spos = 0.0;
+            v.srate = smp->sampleRate / sr_ * semis(st);
+            break;
+        default: v.on = false; break;
+    }
+}
+
+namespace {
+// One sample of one voice (before amp). Turns the voice off when it is done.
+template <typename V>
+inline float tick(V& v, float sr) {
+    float out = 0.0f;
+    switch (v.src) {
+        case SRC_KICK: {
+            const float f = v.hz * (1.0f + v.sweep * v.penv);
+            v.penv *= v.penvMul;
+            v.phase += f / sr;
+            if (v.phase >= 1.0f) v.phase -= 1.0f;
+            out = std::sin(kTwoPi * v.phase) + (v.noise.uniform() * 2.0f - 1.0f) * v.click * 0.4f;
+            v.click *= v.toneMul;
+            break;
+        }
+        case SRC_SNARE: {
+            const float t = (v.s[0] * 0.6f + v.s[1] * 0.4f) * v.toneEnv;
+            turn(v.c[0], v.s[0], v.cw[0], v.sw[0]);
+            turn(v.c[1], v.s[1], v.cw[1], v.sw[1]);
+            v.toneEnv *= v.toneMul;
+            const float n = v.noise.uniform() * 2.0f - 1.0f;
+            v.y += v.k * (n - v.y);
+            out = v.tone * t + (1.0f - 0.5f * v.tone) * (n - v.y) * 0.8f;
+            break;
+        }
+        case SRC_WEIER:
+            for (int i = 0; i < v.np; ++i) {
+                out += v.pa[i] * v.s[i];
+                turn(v.c[i], v.s[i], v.cw[i], v.sw[i]);
+            }
+            break;
+        case SRC_CHAOS:
+            v.phase += v.inc;
+            if (v.phase >= 1.0f) {
+                v.phase -= 1.0f;
+                v.x = v.r * v.x * (1.0f - v.x);
+                if (!(v.x > 0.0f && v.x < 1.0f)) v.x = 0.5f;
+            }
+            out = (v.x - 0.5f) * 2.0f;
+            break;
+        case SRC_CANTOR: {
+            if (v.n >= v.len) {
+                v.on = false;
+                return 0.0f;
+            }
+            float t = float(v.n++) / float(v.len);
+            bool open = true;
+            for (int d = 0; d < v.depth; ++d) {
+                t *= 3.0f;
+                const int digit = int(t);
+                if (digit == 1) { open = false; break; }
+                t -= float(digit);
+            }
+            const float n = v.noise.uniform() * 2.0f - 1.0f;
+            v.y += v.k * (n - v.y);
+            out = open ? v.y * 1.5f : 0.0f;
+            break;
+        }
+        case SRC_FOLD:
+            out = foldTri(v.s[0] * (1.0f + (v.fold - 1.0f) * v.env));
+            turn(v.c[0], v.s[0], v.cw[0], v.sw[0]);
+            break;
+        case SRC_SAMPLE: {
+            const auto& d = v.sample->data;
+            const size_t i = size_t(v.spos);
+            if (i + 1 >= d.size()) {
+                v.on = false;
+                return 0.0f;
+            }
+            const float fr = float(v.spos - double(i));
+            out = d[i] + (d[i + 1] - d[i]) * fr;
+            v.spos += double(v.srate);
+            break;
+        }
+        default: v.on = false; return 0.0f;
+    }
+    out *= v.env;
+    v.env *= v.envMul;
+    if (v.env < 1e-4f) v.on = false;
+    return out;
+}
+inline float softClip(float x) { return x / (1.0f + std::fabs(x)); }
+
+inline float crushTo(float x, float q) { return std::floor(x * q + 0.5f) / q; }
+
+// filter -> drive -> crush -> decimate
+template <typename V>
+inline float effects(V& v, float x) {
+    if (v.ftype >= 0) {
+        const float v3 = x - v.ic2;
+        const float v1 = v.fa1 * v.ic1 + v.fa2 * v3;
+        const float v2 = v.ic2 + v.fa2 * v.ic1 + v.fa3 * v3;
+        v.ic1 = 2.0f * v1 - v.ic1;
+        v.ic2 = 2.0f * v2 - v.ic2;
+        x = v.ftype == 0 ? v2 : v.ftype == 1 ? v1 : x - v.fk * v1 - v2;
+    }
+    if (v.driveG > 0.0f) x = softClip(x * v.driveG) * v.driveNorm;
+    if (v.crushQ > 0.0f) x = crushTo(x, v.crushQ);
+    if (v.decRatio > 0.0f) {
+        v.decPhase += v.decRatio;
+        if (v.decPhase >= 1.0f) {
+            v.decPhase -= 1.0f;
+            v.decHeld = x;
+        }
+        x = v.decHeld;
+    }
+    return x;
+}
+}  // namespace
+
+void Engine::renderVoices(float* const* out, int offset, int n) {
+    float* fl = out[OUT_FRAC_FL] + offset;
+    float* fr = out[OUT_FRAC_FR] + offset;
+    float* rl = out[OUT_FRAC_RL] + offset;
+    float* rr = out[OUT_FRAC_RR] + offset;
+    float* tl = out[OUT_THROW_L] + offset;
+    float* tr = out[OUT_THROW_R] + offset;
+    for (auto& v : frac_) {
+        if (!v.on) continue;
+        const float a = v.amp * s_.burstLevel;
+        const float g0 = v.g[0] * a, g1 = v.g[1] * a, g2 = v.g[2] * a, g3 = v.g[3] * a;
+        const float t0 = v.thr ? v.thrL * a : 0.0f, t1 = v.thr ? v.thrR * a : 0.0f;
+        for (int i = 0; i < n && v.on; ++i) {
+            float x = tick(v, sr_);
+            if (v.fx) x = effects(v, x);
+            fl[i] += g0 * x;
+            fr[i] += g1 * x;
+            rl[i] += g2 * x;
+            rr[i] += g3 * x;
+            tl[i] += t0 * x;
+            tr[i] += t1 * x;
+        }
+    }
+    float* k = out[OUT_KICK] + offset;
+    for (auto& v : kick_)
+        for (int i = 0; i < n && v.on; ++i) k[i] += v.amp * tick(v, sr_);
+    float* sn = out[OUT_SNARE] + offset;
+    for (auto& v : snare_)
+        for (int i = 0; i < n && v.on; ++i) sn[i] += v.amp * tick(v, sr_);
+}
+
+// ---- render -------------------------------------------------------------------------------
+
+void Engine::render(float* const* out, int n) {
+    for (int o = 0; o < OUT_COUNT; ++o) std::fill(out[o], out[o] + n, 0.0f);
+    hitCount_ = 0;
+
+    // room rotation, once per block
+    if (s_.rotateSync) {
+        rotation_ = float(pos_ / double(kStepsPerBar * s_.rotateBars));
+    } else {
+        freeRot_ += s_.rotateHz * float(n) / sr_;
+        freeRot_ -= std::floor(freeRot_);
+        rotation_ = freeRot_;
+    }
+    rotation_ += s_.rotateOffset;
+    rotation_ -= std::floor(rotation_);
+
+    int done = 0;
+    while (done < n) {
+        int seg = n - done;
+        if (eventCount_ > 0) {
+            const double dt = events_[0].t - time_;
+            seg = dt <= 0.0 ? 0 : std::min(seg, int(std::ceil(dt)));
+        }
+        // locked: the position may not pass the next pulse; at the limit it stands still
+        const bool held = running_ && locked_ && pos_ >= lockLimit() - 1e-9;
+        if (running_ && !held) {
+            const double sps = samplesPerBaseStep();
+            const double ds = (double(nextStep_) - pos_) * sps;
+            seg = ds <= 0.0 ? 0 : std::min(seg, int(std::ceil(ds)));
+            if (locked_) seg = std::min(seg, std::max(1, int(std::ceil((lockLimit() - pos_) * sps))));
+        }
+        if (seg > 0) {
+            renderVoices(out, done, seg);
+            time_ += seg;
+            if (running_ && !held) {
+                pos_ += double(seg) / samplesPerBaseStep();
+                if (locked_) pos_ = std::min(pos_, lockLimit());
+            }
+            done += seg;
+        }
+        if (done >= n) break;
+        if (running_ && pos_ >= double(nextStep_) - 1e-9) {
+            const int64_t s = nextStep_++;
+            enterStep(s);
+        }
+        while (eventCount_ > 0 && events_[0].t <= time_ + 1e-6) {
+            const Event e = events_[0];
+            popTop();
+            fire(e, done);
+        }
+    }
+
+    // mix: kick in the centre, snare pushed back by baseSpread, bursts where they landed
+    const float fb = 0.5f - 0.5f * s_.baseSpread;
+    const float sf = 0.70710678f * std::sin(fb * kHalfPi), sb = 0.70710678f * std::cos(fb * kHalfPi);
+    const float lvl = s_.level;
+    const float bg = 1.0f + 15.0f * s_.baseDrive, bnorm = (1.0f + bg) / bg;
+    const float bq = std::exp2(15.0f - 14.0f * s_.baseCrush);
+    const bool bDrive = s_.baseDrive > 0.0f, bCrush = s_.baseCrush > 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float k = out[OUT_KICK][i], sn = out[OUT_SNARE][i];
+        if (bDrive) {
+            k = softClip(k * bg) * bnorm;
+            sn = softClip(sn * bg) * bnorm;
+        }
+        if (bCrush) {
+            k = crushTo(k, bq);
+            sn = crushTo(sn, bq);
+        }
+        k *= 0.5f;
+        out[OUT_MIX_FL][i] = (k + sf * sn + out[OUT_FRAC_FL][i]) * lvl;
+        out[OUT_MIX_FR][i] = (k + sf * sn + out[OUT_FRAC_FR][i]) * lvl;
+        out[OUT_MIX_RL][i] = (k + sb * sn + out[OUT_FRAC_RL][i]) * lvl;
+        out[OUT_MIX_RR][i] = (k + sb * sn + out[OUT_FRAC_RR][i]) * lvl;
+    }
+    if (s_.stereo) {
+        constexpr float h = 0.70710678f;
+        for (int base : { OUT_MIX_FL, OUT_FRAC_FL }) {
+            for (int i = 0; i < n; ++i) {
+                const float l = (out[base][i] + out[base + 2][i]) * h;
+                const float r = (out[base + 1][i] + out[base + 3][i]) * h;
+                out[base][i] = l;
+                out[base + 1][i] = r;
+                out[base + 2][i] = 0.0f;
+                out[base + 3][i] = 0.0f;
+            }
+        }
+    }
+}
+
+}  // namespace frond
