@@ -26,6 +26,7 @@ enum class Loop : int { Off = 0, On, Gate };
 enum class Home : int { Ring = 0, Line, Grid, Cluster, Random, Count };
 enum class Field : int { Rotate = 0, Orbit, Drift, Wave, Gyre, Count };
 enum class Mod : int { Fm = 0, Ring };
+enum class Filter : int { Off = 0, Lowpass, Highpass, Bandpass, Count };
 constexpr int kFmLanes = 16;  // FM runs on the lowest 16 partials only (the upper ones would alias, and it saves CPU)
 
 struct Settings {
@@ -41,7 +42,9 @@ struct Settings {
     float stretch = 0.0f;  // -1..1, inharmonic stretch of partial frequencies
     // map
     Loop loop = Loop::On;
-    bool hold = false;   // playheads stop where they are (HOLD button)
+    bool hold = false;   // FREEZE: on the rising edge the partials are captured (pitch, level, noise,
+                         // normalised); while on, that snapshot is the sound: gates and pulses
+                         // play it, pitch / V/Oct transpose it, Time / Loop / Position are ignored
     float slew = 0.0f;   // 0..1, smooths frame steps
     float skew = 0.0f;   // -1..1, high lanes run slower (<0) or faster (>0) than low ones
     float noise = 1.0f;  // 0..2, scales the map's bandwidth
@@ -60,6 +63,11 @@ struct Settings {
     Mod mod = Mod::Fm;
     float modRatio = 2.0f;  // 0.25..8
     float modIndex = 0.0f;  // 0..1 (0 = off: no cost). Ring: the mix of the ring-modulated sound
+    // spectral filter: a gain per partial from its played frequency (control rate: no per-sample cost)
+    Filter filter = Filter::Off;
+    float cutoff = 4.0f;    // octaves above the played fundamental, -2..8 (follows V/Oct)
+    float slope = 24.0f;    // dB per octave, 6..48
+    float resonance = 0.0f; // 0..1: a peak at the cutoff, up to +12 dB
     float shimmer = 0.0f;   // 0..1, slow random detune of every partial (up to +-25 cents): no per-sample cost
     // space
     Field field = Field::Rotate;
@@ -84,6 +92,7 @@ public:
     void set(const Settings& s);  // once per block, audio thread
     void setMap(const Map* map);  // audio thread; nullptr = silence
     void setVoct(float semitones) { voct_ = semitones; }  // from the V/Oct input or MIDI
+    void setCutoffCv(float octaves) { cutoffCv_ = octaves; }  // from the Cutoff input (1 V/oct)
     void gate(bool on);           // rising edge restarts the playheads
     void resetSpace();            // partials back home
     int pulse();                  // one pulse round (on the pulse clock): returns how many lanes fired
@@ -108,6 +117,7 @@ public:
     float fundamental() const { return map_ ? map_->fundamental : 0.0f; }
     float playhead() const { return head_[0]; }  // seconds since the gate (lane 0)
     bool gateHigh() const { return gate_; }
+    bool frozen() const { return frozen_; }
 
 private:
     void control();  // one control frame
@@ -117,7 +127,7 @@ private:
     float sr_ = 48000.0f;
     Settings settings_;
     const Map* map_ = nullptr;
-    float voct_ = 0.0f;
+    float voct_ = 0.0f, cutoffCv_ = 0.0f;
     bool gate_ = false, gateRise_ = false;
     int ctrlLeft_ = 0;
     uint32_t homeSeed_ = 0;
@@ -144,6 +154,11 @@ private:
     std::array<float, kLanes> shim_{};                  // shimmer: smoothed random, about +-1
     float ringC_ = 1.0f, ringS_ = 0.0f, ringRc_ = 1.0f, ringRs_ = 0.0f;  // ring modulator
     bool ringOn_ = false;
+    // freeze: the captured partials
+    std::array<float, kLanes> fzF_{}, fzA_{}, fzB_{};
+    bool frozen_ = false;
+    bool fzEmpty_ = true;  // nothing was sounding at the capture: keep reading the map, try again
+    void capture();
     std::array<std::array<float, kOutputs>, kLanes> g_{}, dg_{};  // gain per speaker + ramp step
     std::array<bool, kLanes> active_{};
     float fieldTime_ = 0.0f;

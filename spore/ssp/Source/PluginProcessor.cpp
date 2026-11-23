@@ -29,6 +29,7 @@ const StringArray kOffOn{ "off", "on" };
 const StringArray kFieldNames{ "rotate", "orbit", "drift", "wave", "gyre" };
 const StringArray kHomeNames{ "ring", "line", "grid", "cluster", "random" };
 const StringArray kModNames{ "FM", "Ring" };
+const StringArray kFilterNames{ "off", "lowpass", "highpass", "bandpass" };
 // pulse every n clock ticks (24 per quarter note): labels in note values, T = triplet
 const StringArray kRateNames{ "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2", "1/1", "2/1" };
 constexpr int kRateTicks[] = { 3, 4, 6, 8, 12, 16, 18, 24, 36, 48, 96, 192 };
@@ -146,7 +147,11 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       index(*apvt.getParameter(ID::index)),
       shimmer(*apvt.getParameter(ID::shimmer)),
       midiClk(*apvt.getParameter(ID::midiclk)),
-      clockIn(*apvt.getParameter(ID::clockin)) {
+      clockIn(*apvt.getParameter(ID::clockin)),
+      filtMode(*apvt.getParameter(ID::filtmode)),
+      cutoff(*apvt.getParameter(ID::cutoff)),
+      slope(*apvt.getParameter(ID::slope)),
+      reso(*apvt.getParameter(ID::reso)) {
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -215,6 +220,10 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     f(ID::shimmer, "Shimmer", 0.0f, 1.0f, 0.0f, 0.01f);
     choice(ID::midiclk, "MIDI clk", kClockUnits, 0);
     choice(ID::clockin, "Clock in", kClockUnits, 1);
+    choice(ID::filtmode, "Filter", kFilterNames, 0);
+    f(ID::cutoff, "Cutoff oct", -2.0f, 8.0f, 4.0f, 0.01f);
+    f(ID::slope, "Slope dB", 6.0f, 48.0f, 24.0f, 6.0f);
+    f(ID::reso, "Reso", 0.0f, 1.0f, 0.0f, 0.01f);
     // Parameters added after the first release go HERE, at the end: the SSP stores MIDI mappings
     // by parameter position, so inserting one earlier moves every mapping after it.
     return params;
@@ -222,7 +231,8 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
 
 const String PluginProcessor::getInputBusName(int i) {
     static const char* names[I_MAX] = { "Gate", "V/Oct", "Time", "Position", "Tilt",
-                                        "Center", "Speed", "Theta", "Reset", "Clock" };
+                                        "Center", "Speed", "Theta", "Reset", "Clock",
+                                        "Freeze", "Cutoff" };
     return i >= 0 && i < I_MAX ? String(names[i]) : "ZZIn-" + String(i);
 }
 
@@ -548,7 +558,15 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     s.count = int(val(params_.count) + 0.5f);
     s.stretch = val(params_.stretch);
     s.loop = spore::Loop(jlimit(0, 2, int(val(params_.loop) + 0.5f)));
-    s.hold = on(params_.hold);
+    // FREEZE: the button or the Freeze input (gate, with hysteresis)
+    if (isInputEnabled(I_FREEZE)) {
+        const float v = buffer.getSample(I_FREEZE, 0);
+        if (!freezeHigh_ && v > kTrigThreshold) freezeHigh_ = true;
+        else if (freezeHigh_ && v < kTrigHysteresis) freezeHigh_ = false;
+    } else {
+        freezeHigh_ = false;
+    }
+    s.hold = on(params_.hold) || freezeHigh_;
     s.slew = val(params_.slew);
     s.skew = val(params_.skew);
     s.noise = val(params_.noise);
@@ -577,6 +595,16 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     s.modRatio = val(params_.ratio);
     s.modIndex = val(params_.index);
     s.shimmer = val(params_.shimmer);
+    s.filter = spore::Filter(jlimit(0, int(spore::Filter::Count) - 1, int(val(params_.filtMode) + 0.5f)));
+    s.cutoff = val(params_.cutoff);
+    s.slope = val(params_.slope);
+    s.resonance = val(params_.reso);
+    engine_.setCutoffCv(cv(I_CUTOFF) * 5.0f);  // 1 V/oct
+    // the filter's cutoff in Hz, for the screen (CV read now: the outputs overwrite the buffer later)
+    const float cutoffHz = engine_.fundamental() *
+                           std::exp2((s.pitch + 0.01f * s.fine) / 12.0f + cv(I_VOCT) * 5.0f +
+                                     (midiNote_ >= 0 ? float(midiNote_ - 60) / 12.0f : 0.0f) +
+                                     jlimit(-2.0f, 8.0f, s.cutoff) + cv(I_CUTOFF) * 5.0f);
     engine_.set(s);
     engine_.setVoct(cv(I_VOCT) * 60.0f + (midiNote_ >= 0 ? float(midiNote_ - 60) : 0.0f));  // 1 V/oct, C4 = as set
 
@@ -705,6 +733,9 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             snap_.gate = engine_.gateHigh();
             snap_.quad = s.quad;
             snap_.pulses = s.pulses;
+            snap_.frozen = engine_.frozen();
+            snap_.filter = int(s.filter);
+            snap_.cutoffHz = cutoffHz;
             for (int l = 0; l < spore::kLanes; ++l) snap_.chance[size_t(l)] = s.pulses ? engine_.pulseChance(l) : 0.0f;
             snap_.pulseCount = pulsesFired_.load(std::memory_order_relaxed);
         }

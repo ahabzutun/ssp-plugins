@@ -378,6 +378,76 @@ int main() {
         CHECK(e.lanes()[0].x != x);
     });
 
+    test("freeze captures the spectrum: a playable sound that ignores time, loop and new gates", [&] {
+        Settings s = still();
+        s.loop = Loop::Off;
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 24000);  // 0.5 s into the map
+        s.hold = true;
+        e.set(s);
+        run(e, 64);
+        CHECK(e.frozen());
+        const float a3 = e.lanes()[3].amp, f3 = e.lanes()[3].freq;
+        CHECK(a3 > 0.0f);
+        run(e, 48000 * 5);  // past the end of the map (4 s) with Loop off: still sounding
+        CHECK(std::abs(e.lanes()[3].amp - a3) < 1e-4f && e.lanes()[3].freq == f3);
+        e.gate(false);
+        run(e, 48000 * 2);
+        CHECK(e.envelope() < 1e-3f);  // the gate closes it
+        e.gate(true);                 // and opens it again: the same snapshot
+        run(e, 9600);
+        CHECK(std::abs(e.lanes()[3].amp - a3) < 1e-3f);
+        e.setVoct(12.0f);             // transposed by V/Oct
+        run(e, 960);
+        CHECK(std::abs(e.lanes()[3].freq / f3 - 2.0f) < 1e-3f);
+        float peak = 0.0f;            // normalised: the loudest partial is 1 before shaping
+        for (const auto& l : e.lanes()) peak = std::max(peak, l.amp);
+        CHECK(peak > 0.1f);
+        s.hold = false;
+        e.set(s);
+        run(e, 960);
+        CHECK(!e.frozen());
+    });
+
+    test("freeze switched on before anything sounds captures as soon as something does", [&] {
+        Settings s = still();
+        s.hold = true;
+        Engine e = make(harmonic, s);  // frozen from the start: the first capture is empty
+        e.gate(true);
+        run(e, 9600);
+        CHECK(e.lanes()[0].amp > 0.0f);
+        const float a0 = e.lanes()[0].amp;
+        run(e, 48000 * 2);  // and then it holds
+        CHECK(std::abs(e.lanes()[0].amp - a0) < 1e-4f);
+    });
+
+    test("filter: lowpass, highpass and bandpass by octaves above the fundamental, following pitch", [&] {
+        auto amps = [&](Filter f, float cutoff, float voct) {
+            Settings s = still();
+            s.filter = f;
+            s.cutoff = cutoff;
+            s.slope = 24.0f;
+            Engine e = make(harmonic, s);
+            e.setVoct(voct);
+            e.gate(true);
+            run(e, 9600);
+            return e.lanes();
+        };
+        const auto flat = amps(Filter::Off, 0.0f, 0.0f);
+        const auto lp = amps(Filter::Lowpass, 2.0f, 0.0f);  // cutoff at harmonic 4
+        CHECK(std::abs(lp[0].amp / flat[0].amp - 1.0f) < 0.01f);    // harmonic 1: passes
+        CHECK(std::abs(lp[3].amp / flat[3].amp - 0.7071f) < 0.01f); // at the cutoff: -3 dB
+        CHECK(lp[7].amp / flat[7].amp < 0.07f);                     // an octave above: ~-24 dB
+        const auto hp = amps(Filter::Highpass, 2.0f, 0.0f);
+        CHECK(hp[0].amp / flat[0].amp < 0.01f && hp[15].amp / flat[15].amp > 0.95f);
+        const auto bp = amps(Filter::Bandpass, 2.0f, 0.0f);
+        CHECK(bp[3].amp / flat[3].amp > 0.99f && bp[0].amp < bp[3].amp && bp[15].amp < bp[3].amp);
+        // an octave up on V/Oct moves the cutoff with it: harmonic 4 still sits at -3 dB
+        const auto up = amps(Filter::Lowpass, 2.0f, 12.0f), upFlat = amps(Filter::Off, 0.0f, 12.0f);
+        CHECK(std::abs(up[3].amp / upFlat[3].amp - 0.7071f) < 0.01f);
+    });
+
     test("shimmer detunes partials a little, and only when on", [&] {
         Settings s = still();
         Engine e = make(harmonic, s);

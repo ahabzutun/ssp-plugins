@@ -43,7 +43,7 @@ writes, so maps made with Vutu work here too.
 ```
  spore : spectral-spatial voice @ ahabzutun                        (SSP title line)
 +--------------------------------------------------------+--------------------------+
-| PLAY 1/10                             ORBIT  QUAD      | PULSE 1/8  INT           |
+| PLAY 1/11                             ORBIT  QUAD      | PULSE 1/8  INT           |
 |   [1]                                       [2]        |       ___                |
 |          .  o~~            o                           |   |  /   \  bell          |
 |       o~~       O    +    (o)  o                       |  ||||/|    \     |  |     |
@@ -79,6 +79,7 @@ encoder while turning for fine steps.
 |----------|----------------|--------------|-------------|------------|
 | PLAY     | Pitch          | Fine ct      | Time        | Position   |
 | SPECTRUM | Tilt dB/oct    | Odd/Even     | Count       | Stretch    |
+| FILTER   | Filter         | Cutoff oct   | Slope dB    | Reso       |
 | MAP      | Loop           | Slew         | Skew        | Noise      |
 | GATE     | Attack s       | Decay s      | Spread      | LPG        |
 | PULSE    | Amount         | Center       | Width       | Rate       |
@@ -91,7 +92,7 @@ encoder while turning for fine steps.
 **PLAY**: what plays and how fast.
 - *Pitch* (±48 semitones) and *Fine* (±100 cents): added to V/Oct and MIDI notes. 0 = the map's own
   pitch.
-- *Time*: playhead speed through the map. 1 = as recorded, 0.5 = half speed, 0 = frozen on one
+- *Time*: playhead speed through the map (ignored while FREEZE is on). 1 = as recorded, 0.5 = half speed, 0 = frozen on one
   moment, negative = backwards (−4 … 4).
 - *Position*: where in the map the playheads start (0 = start, 1 = end). With Time at 0 it scans
   the map by hand or by CV.
@@ -102,6 +103,17 @@ encoder while turning for fine steps.
   fundamental). In between: partly.
 - *Count*: how many partials sound, from the lowest (1–64). Fewer = purer, and less CPU.
 - *Stretch*: pulls the partials apart (+) or together (−) from the fundamental: bells, metal.
+
+**FILTER**: a filter on the partials. Spore works out a gain for every partial from its pitch, so
+the filter costs nothing per sample and has no filter noise of its own.
+- *Filter*: **off**, **lowpass**, **highpass** or **bandpass**.
+- *Cutoff*: in octaves above the played fundamental (−2 … 8), so it follows V/Oct and MIDI notes
+  like a keytracked filter: at 3 the cutoff is the 8th harmonic whatever note plays. The **Cutoff**
+  input adds 1 V/oct. The screen shows the cutoff in Hz (top right).
+- *Slope*: 6 … 48 dB per octave.
+- *Reso*: a peak a quarter octave wide at the cutoff, up to +12 dB.
+
+A lowpass at 2–4 octaves is the quickest cure for harsh highs, especially on bright maps.
 
 **MAP**: how the map is read.
 - *Loop*: **off** plays the map once per gate; **on** loops it; **gate** loops while the gate is
@@ -171,11 +183,17 @@ encoder while turning for fine steps.
 - *Drive*: pushes into the soft clipper.
 - *Seed*: the dice for random homes, drift and pulses: the same seed gives the same behaviour.
 
-**Buttons**: **GATE** (held = gate high), **FREEZE** (the sound stands still: the playheads stop
-and the partials keep sounding the moment they are on, as long as the gate or pulses keep them
-open), **RESET** (partials home), **STILL** (the partials stop moving in the room), **QUAD** (on =
+**Buttons**: **GATE** (held = gate high), **FREEZE** (see below), **RESET** (partials home), **STILL** (the partials stop moving in the room), **QUAD** (on =
 four outputs, off = stereo on Out 1 and 2), **PULSE** (pulses on). FREEZE and STILL show in orange
 at the top of the screen while they are on.
+
+**FREEZE** captures the partials as they sound at that moment (pitch, level, noise; the loudest set
+to full level) and makes that snapshot the sound: a new instrument. Gates, MIDI notes and pulses
+play it; V/Oct, MIDI notes and Pitch transpose it; the filter, tilt, space and modulation shape it.
+Time, Position and Loop no longer matter, and a new gate does not restart anything. Switch FREEZE
+off and on again (or send a new rising edge into the **Freeze** input) for a new snapshot. Freeze
+while the map sounds: if it is silent at that moment, Spore keeps listening and captures as soon
+as something sounds.
 
 **Shift buttons**: right shift **MAPS**, left shift **ABOUT**. Both together open the SSP's system
 screen (MIDI settings and MIDI learn).
@@ -198,6 +216,8 @@ screen (MIDI settings and MIDI learn).
 | Theta | +5 V = 180° |
 | Reset | trigger: partials home |
 | Clock | clock for the pulses: one trigger = a 16th by default (*Clock in*, CLOCK page) |
+| Freeze | gate: high = FREEZE (together with the button); each rising edge takes a new snapshot |
+| Cutoff | 1 V/oct, added to the filter's Cutoff |
 
 | output | |
 |---|---|

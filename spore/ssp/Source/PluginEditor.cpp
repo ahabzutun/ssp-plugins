@@ -8,8 +8,9 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kPageNames[] = { "PLAY", "SPECTRUM", "MAP", "GATE", "PULSE", "CLOCK", "SPACE", "ROOM", "MOD", "OUT" };
-constexpr int kPages = 10;
+const char* kPageNames[] = { "PLAY", "SPECTRUM", "FILTER", "MAP", "GATE", "PULSE", "CLOCK", "SPACE", "ROOM", "MOD", "OUT" };
+constexpr int kPages = 11;
+const char* kFilterShort[] = { "", "LP", "HP", "BP" };
 const char* kClockNames[] = { "INT", "CLOCK IN", "MIDI" };
 const char* kRateLabels[] = { "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2", "1/1", "2/1" };
 const char* kFieldNames[] = { "ROTATE", "ORBIT", "DRIFT", "WAVE", "GYRE" };
@@ -43,6 +44,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     // one page per row of four encoders; order must match kPageNames
     addParamPage(c(pr.pitch, 1.0f, 1.0f), c(pr.fine, 5.0f, 1.0f), c(pr.time, 0.05f, 0.01f), c(pr.position, 0.02f, 0.002f));
     addParamPage(c(pr.tilt, 0.5f, 0.1f), c(pr.oddEven, 0.05f, 0.01f), c(pr.count, 1.0f, 1.0f), c(pr.stretch, 0.05f, 0.01f));
+    addParamPage(c(pr.filtMode, 1.0f, 1.0f), c(pr.cutoff, 0.1f, 0.01f), c(pr.slope, 6.0f, 6.0f), c(pr.reso, 0.05f, 0.01f));
     addParamPage(c(pr.loop, 1.0f, 1.0f), c(pr.slew, 0.05f, 0.01f), c(pr.skew, 0.05f, 0.01f), c(pr.noise, 0.05f, 0.01f));
     addParamPage(c(pr.attack, 0.05f, 0.005f), c(pr.decay, 0.1f, 0.01f), c(pr.spread, 0.05f, 0.01f), c(pr.lpg, 1.0f, 1.0f));
     addParamPage(c(pr.pulseAmount, 0.05f, 0.01f), c(pr.center, 0.02f, 0.01f), c(pr.width, 0.02f, 0.01f), c(pr.rate, 1.0f, 1.0f));
@@ -142,7 +144,7 @@ void MainView::drawView(Graphics& g) {
     }
     g.setColour(kGrid);
     g.drawLine(float(kBarsX), barsTop + barsH + 1.0f, float(kBarsX + kBarsW), barsTop + barsH + 1.0f, 1.0f);
-    if (snap_.duration > 0.0f) {
+    if (snap_.duration > 0.0f && !snap_.frozen) {  // frozen: no playhead
         const float u = std::fmod(std::max(0.0f, snap_.playhead), snap_.duration) / snap_.duration;
         g.setColour(snap_.gate ? kAccent : kDim);
         g.fillRect(kBarsX + u * (kBarsW - 4), barsTop + barsH + 6.0f, 4.0f, 10.0f);
@@ -159,12 +161,19 @@ void MainView::drawView(Graphics& g) {
                Justification::right);
     // FREEZE (the sound stands still) and STILL (the partials stop moving), in the accent colour
     String held;
-    if (processor_.params_.hold.getValue() > 0.5f) held << "FREEZE  ";
+    if (snap_.frozen) held << "FREEZE  ";  // the button or the Freeze input
     if (processor_.params_.freeze.getValue() > 0.5f) held << "STILL";
     if (held.isNotEmpty()) {
         g.setColour(kAccent);
         g.drawText(held.trim(), kFx + 330, kFy + 6, 300, 28, Justification::left);
         g.setColour(kText);
+    }
+    if (snap_.filter > 0) {  // the filter and where its cutoff sits now
+        const float hz = snap_.cutoffHz;
+        g.setColour(kColour);
+        g.drawText(String(kFilterShort[jlimit(0, 3, snap_.filter)]) + " " +
+                       (hz >= 1000.0f ? String(hz / 1000.0f, 1) + " kHz" : String(int(hz)) + " Hz"),
+                   kBarsX, kFy + 6, kBarsW, 28, Justification::right);
     }
     if (snap_.pulses) {
         auto& rp = processor_.params_.rate;

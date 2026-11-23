@@ -74,6 +74,10 @@ PARAMETER_ID(index)
 PARAMETER_ID(shimmer)
 PARAMETER_ID(midiclk)  // what one MIDI clock message is worth: 24 ppqn / 16ths / 8ths / quarters
 PARAMETER_ID(clockin)  // the same for a Clock input trigger
+PARAMETER_ID(filtmode)
+PARAMETER_ID(cutoff)   // octaves above the played fundamental
+PARAMETER_ID(slope)
+PARAMETER_ID(reso)
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -95,7 +99,8 @@ public:
     // output i on the way out, so every input of the block is read before any output is written.
     // New inputs / outputs only ever go at the end (before I_MAX / O_MAX): patches store them by index.
     // Center and Clock drive the pulses (milestone 3); Pulse is their output.
-    enum { I_GATE, I_VOCT, I_TIME, I_POSITION, I_TILT, I_CENTER, I_SPEED, I_THETA, I_RESET, I_CLOCK, I_MAX };
+    enum { I_GATE, I_VOCT, I_TIME, I_POSITION, I_TILT, I_CENTER, I_SPEED, I_THETA, I_RESET, I_CLOCK,
+           I_FREEZE, I_CUTOFF, I_MAX };
     enum { O_OUT1, O_OUT2, O_OUT3, O_OUT4, O_ENV, O_CENTROID, O_PULSE, O_LO, O_HI, O_MAX };
 
     struct PluginParams {
@@ -112,6 +117,7 @@ public:
         Parameter &pulse, &pulseAmount, &center, &width, &rate, &bpm;
         Parameter &modMode, &ratio, &index;
         Parameter &shimmer, &midiClk, &clockIn;
+        Parameter &filtMode, &cutoff, &slope, &reso;
     } params_;
 
     static BusesProperties getBusesProperties() {
@@ -147,7 +153,9 @@ public:
     struct Snapshot {
         std::array<spore::Engine::Lane, spore::kLanes> lanes{};
         float playhead = 0.0f, duration = 0.0f, envelope = 0.0f;
-        bool gate = false, quad = true, pulses = false;
+        bool gate = false, quad = true, pulses = false, frozen = false;
+        int filter = 0;        // spore::Filter
+        float cutoffHz = 0.0f;
         std::array<float, spore::kLanes> chance{};  // the pulse bell
         uint32_t pulseCount = 0;                    // rounds that fired something
     };
@@ -224,6 +232,7 @@ private:
     bool gateHigh_ = false, resetHigh_ = false;
     bool cvGate_ = false;  // the Gate input's state
     bool clockHigh_ = false;
+    bool freezeHigh_ = false;  // the Freeze input's state
     double internalPhase_ = 0.0;      // internal clock, in ticks
     int tickCount_ = 0;               // clock ticks (24 per quarter) since the last restart
     int samplesSinceMidiClock_ = 1 << 30;

@@ -96,6 +96,7 @@ void Engine::prepare(float sampleRate) {
     ringS_ = ringRc_ = ringRs_ = 0.0f;
     ringRc_ = 1.0f;
     ringOn_ = false;
+    frozen_ = false;
     ctrlLeft_ = 0;
     fieldTime_ = 0.0f;
     cache(settings_, true);
@@ -130,6 +131,10 @@ void Engine::set(const Settings& in) {
     s.modRatio = std::clamp(s.modRatio, 0.25f, 8.0f);
     s.modIndex = std::clamp(s.modIndex, 0.0f, 1.0f);
     s.shimmer = std::clamp(s.shimmer, 0.0f, 1.0f);
+    s.cutoff = std::clamp(s.cutoff, -2.0f, 8.0f);
+    s.slope = std::clamp(s.slope, 6.0f, 48.0f);
+    s.resonance = std::clamp(s.resonance, 0.0f, 1.0f);
+    if (int(s.filter) < 0 || int(s.filter) >= int(Filter::Count)) s.filter = Filter::Off;
     if (s.mod != Mod::Ring) s.mod = Mod::Fm;
     if (int(s.home) < 0 || int(s.home) >= int(Home::Count)) s.home = Home::Ring;
     if (int(s.field) < 0 || int(s.field) >= int(Field::Count)) s.field = Field::Rotate;
@@ -197,6 +202,19 @@ int Engine::pulse() {
             ++fired;
         }
     return fired;
+}
+
+// The partials as they sound now (map values after slew), normalised so the loudest is 1.
+void Engine::capture() {
+    float peak = 0.0f;
+    for (int l = 0; l < kLanes; ++l) peak = std::max(peak, ma_[size_t(l)]);
+    fzEmpty_ = peak <= 1e-6f;
+    const float norm = fzEmpty_ ? 1.0f : 1.0f / peak;
+    for (int l = 0; l < kLanes; ++l) {
+        fzF_[size_t(l)] = mf_[size_t(l)];
+        fzA_[size_t(l)] = ma_[size_t(l)] * norm;
+        fzB_[size_t(l)] = mb_[size_t(l)];
+    }
 }
 
 void Engine::homes() {
@@ -283,8 +301,11 @@ void Engine::control() {
     const float dt = float(kControlBlock) / sr_;
     const float nyquist = 0.45f * sr_;
 
+    // freeze: capture on the rising edge; while frozen a new gate does not restart the playheads
+    if (s.hold && (!frozen_ || fzEmpty_)) capture();
+    frozen_ = s.hold;
     if (gateRise_) {
-        head_.fill(0.0f);
+        if (!frozen_) head_.fill(0.0f);
         gateRise_ = false;
     }
 
@@ -365,6 +386,8 @@ void Engine::control() {
     const float distK = 3.0f * s.distance;
     const int live = map_ ? std::min(s.count, map_->lanes) : 0;
     const float step = s.hold ? 0.0f : dt * s.time;
+    const float order = s.slope / 6.0f;  // filter: 6 dB/oct per order
+    const float logCut = std::log2(std::max(fund * pitchMul, 1.0f)) + s.cutoff + cutoffCv_;
     const float shimK = dt / 0.25f;                                   // shimmer: ~0.25 s smoothing
     const float shimNorm = 1.0f / std::sqrt(shimK / (2.0f - shimK) / 3.0f);  // -> about unit RMS
     float envSum = 0.0f, fSum = 0.0f, loSum = 0.0f;
@@ -413,20 +436,26 @@ void Engine::control() {
 
         float amp = 0.0f, playFreq = 0.0f, bw = 0.0f;
         if (l < live) {
-            // map values at t (linear between frames), slewed
-            const float fpos = std::clamp(t, 0.0f, dur) * kMapFrameRate;
-            const int f0 = std::min(int(fpos), map_->frames - 2);
-            const float u = fpos - float(f0);
-            const float f = map_->f(f0, l) + (map_->f(f0 + 1, l) - map_->f(f0, l)) * u;
-            float a = 0.0f, b = 0.0f;
-            if (inside) {
-                a = map_->a(f0, l) + (map_->a(f0 + 1, l) - map_->a(f0, l)) * u;
-                b = map_->b(f0, l) + (map_->b(f0 + 1, l) - map_->b(f0, l)) * u;
+            if (frozen_ && !fzEmpty_) {  // the captured partials are the sound
+                mf_[i] = fzF_[i];
+                ma_[i] = fzA_[i];
+                mb_[i] = fzB_[i];
+            } else {
+                // map values at t (linear between frames), slewed
+                const float fpos = std::clamp(t, 0.0f, dur) * kMapFrameRate;
+                const int f0 = std::min(int(fpos), map_->frames - 2);
+                const float u = fpos - float(f0);
+                const float f = map_->f(f0, l) + (map_->f(f0 + 1, l) - map_->f(f0, l)) * u;
+                float a = 0.0f, b = 0.0f;
+                if (inside) {
+                    a = map_->a(f0, l) + (map_->a(f0 + 1, l) - map_->a(f0, l)) * u;
+                    b = map_->b(f0, l) + (map_->b(f0 + 1, l) - map_->b(f0, l)) * u;
+                }
+                if (mf_[i] <= 0.0f) mf_[i] = f;  // first frame: no glide up from 0 Hz
+                mf_[i] += slewK_ * (f - mf_[i]);
+                ma_[i] += slewK_ * (a - ma_[i]);
+                mb_[i] += slewK_ * (b - mb_[i]);
             }
-            if (mf_[i] <= 0.0f) mf_[i] = f;  // first frame: no glide up from 0 Hz
-            mf_[i] += slewK_ * (f - mf_[i]);
-            ma_[i] += slewK_ * (a - ma_[i]);
-            mb_[i] += slewK_ * (b - mb_[i]);
 
             const float r = std::max(mf_[i], 1e-3f) / fund;  // partial / fundamental
             const float log2r = fastLog2(r);
@@ -457,9 +486,19 @@ void Engine::control() {
             }
             playFreq = freq * dop_[i] * shimMul;
 
+            // spectral filter: octaves of this partial above the cutoff -> gain
+            float filterGain = 1.0f;
+            if (s.filter != Filter::Off && playFreq > 0.0f) {
+                const float o = fastLog2(playFreq) - logCut;
+                if (s.filter == Filter::Lowpass) filterGain = 1.0f / std::sqrt(1.0f + fastExp2(std::min(2.0f * order * o, 60.0f)));
+                else if (s.filter == Filter::Highpass) filterGain = 1.0f / std::sqrt(1.0f + fastExp2(std::min(-2.0f * order * o, 60.0f)));
+                else filterGain = fastExp2(-order * std::fabs(o));  // bandpass: falls Slope dB/oct each side
+                if (s.resonance > 0.0f) filterGain *= 1.0f + 3.0f * s.resonance * fastExp2(-23.08f * o * o);  // ~1/4 oct wide, up to x4
+            }
+
             const float distGain = 1.0f / (1.0f + distK * dist * dist);
             const float airGain = s.air > 0.0f ? fastExp2(-airK * dist * playFreq) : 1.0f;
-            amp = ma_[i] * shape * gateGain * distGain * airGain;
+            amp = ma_[i] * shape * gateGain * distGain * airGain * filterGain;
             if (playFreq < 10.0f || playFreq > nyquist || !(amp > 1e-6f)) amp = 0.0f;
             bw = std::clamp(mb_[i] * s.noise, 0.0f, 1.0f);
         } else {
