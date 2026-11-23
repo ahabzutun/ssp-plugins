@@ -1,0 +1,619 @@
+#include "spore/Engine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace spore {
+
+namespace {
+constexpr float kTwoPi = 6.28318530718f;
+constexpr float kPi = 3.14159265359f;
+constexpr float kMaxRadius = 1.6f;  // partials further out are pulled back to this
+
+float laneX(int l) { return float(l) / float(kLanes - 1); }  // 0 = lowest lane, 1 = highest
+
+// ~tanh, linear near 0, +-1 at the ends
+float saturate(float x) {
+    if (x > 3.0f) return 1.0f;
+    if (x < -3.0f) return -1.0f;
+    const float x2 = x * x;
+    return std::clamp(x * (27.0f + x2) / (27.0f + 9.0f * x2), -1.0f, 1.0f);  // rounding can pass 1
+}
+// clean up to +-0.5, then a smooth knee into +-1 (reached at +-2)
+float softClip(float x) {
+    const float ax = std::fabs(x);
+    if (ax <= 0.5f) return x;
+    const float y = 0.5f + 0.5f * saturate((ax - 0.5f) * 2.0f);
+    return x < 0.0f ? -y : y;
+}
+
+// Cheap 2^x and log2(x) for the control-rate shaping (relative error ~1e-5). Pitch itself never
+// goes through these unless Stretch is on.
+float fastExp2(float x) {
+    x = std::clamp(x, -126.0f, 126.0f);
+    const float fi = std::floor(x), f = x - fi;
+    const float p = 1.0f + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f + f * (0.0096181f + f * 0.0013334f))));
+    const int32_t bits = (int32_t(fi) + 127) << 23;
+    float scale;
+    std::memcpy(&scale, &bits, 4);
+    return p * scale;
+}
+float fastLog2(float x) {  // x > 0
+    uint32_t bits;
+    std::memcpy(&bits, &x, 4);
+    const float e = float(int((bits >> 23) & 255u) - 127);
+    bits = (bits & 0x7FFFFFu) | 0x3F800000u;
+    float m;
+    std::memcpy(&m, &bits, 4);  // 1..2
+    const float t = (m - 1.0f) / (m + 1.0f), t2 = t * t;
+    return e + 2.8853901f * t * (1.0f + t2 * (0.33333333f + t2 * (0.2f + t2 * (0.14285714f + t2 * 0.11111111f))));
+}
+// sin and cos of w in 0..pi, via the half angle (series accurate to ~1e-7 there)
+void sinCos(float w, float& s, float& c) {
+    const float h = 0.5f * w, h2 = h * h;
+    const float sh = h * (1.0f - h2 / 6.0f * (1.0f - h2 / 20.0f * (1.0f - h2 / 42.0f * (1.0f - h2 / 72.0f * (1.0f - h2 / 110.0f)))));
+    const float ch = 1.0f - h2 / 2.0f * (1.0f - h2 / 12.0f * (1.0f - h2 / 30.0f * (1.0f - h2 / 56.0f * (1.0f - h2 / 90.0f))));
+    s = 2.0f * sh * ch;
+    c = ch * ch - sh * sh;
+}
+}  // namespace
+
+void Engine::prepare(float sampleRate) {
+    sr_ = sampleRate > 0.0f ? sampleRate : 48000.0f;
+    // noise band of each partial: uniform noise through a one-pole low-pass at ~400 Hz, scaled to
+    // variance 1/2, as in Loris bandwidth enhancement: a full noise band has the power of the sine
+    noiseA_ = 1.0f - std::exp(-kTwoPi * 400.0f / sr_);
+    noiseScale_ = 0.70710678f / std::sqrt(noiseA_ / (2.0f - noiseA_) / 3.0f);
+    rng_.seed(settings_.seed * 2654435761u + 1u);
+    for (int l = 0; l < kLanes; ++l) {
+        const size_t i = size_t(l);
+        const float ph = kTwoPi * rng_.uniform();  // spread starting phases: no big peak at the start
+        oc_[i] = std::cos(ph);
+        os_[i] = std::sin(ph);
+        rc_[i] = 1.0f;
+        rs_[i] = 0.0f;
+        noiseState_[i] = 0x9E3779B9u ^ (uint32_t(l + 1) * 0x85EBCA6Bu);
+        noiseLp_[i] = 0.0f;
+        env_[i] = lpg_[i] = 0.0f;
+        head_[i] = 0.0f;
+        g_[i].fill(0.0f);
+        dg_[i].fill(0.0f);
+        active_[i] = false;
+        phase_[i] = 0.0f;
+        dop_[i] = 1.0f;
+        fx_[i] = fy_[i] = 0.0f;
+        pulseEnv_[i] = 0.0f;
+        pulseUp_[i] = false;
+        mc_[i] = 1.0f;
+        ms_[i] = 0.0f;
+        mrc_[i] = 1.0f;
+        mrs_[i] = 0.0f;
+        modOn_[i] = false;
+    }
+    ctrlLeft_ = 0;
+    fieldTime_ = 0.0f;
+    cache(settings_, true);
+    homes();
+    resetSpace();
+}
+
+void Engine::set(const Settings& in) {
+    Settings s = in;
+    s.time = std::clamp(s.time, -4.0f, 4.0f);
+    s.position = std::clamp(s.position, 0.0f, 1.0f);
+    s.tilt = std::clamp(s.tilt, -12.0f, 12.0f);
+    s.oddEven = std::clamp(s.oddEven, -1.0f, 1.0f);
+    s.count = std::clamp(s.count, 1, kLanes);
+    s.stretch = std::clamp(s.stretch, -1.0f, 1.0f);
+    s.slew = std::clamp(s.slew, 0.0f, 1.0f);
+    s.skew = std::clamp(s.skew, -1.0f, 1.0f);
+    s.noise = std::clamp(s.noise, 0.0f, 2.0f);
+    s.attack = std::clamp(s.attack, 0.0005f, 10.0f);
+    s.decay = std::clamp(s.decay, 0.005f, 30.0f);
+    s.spread = std::clamp(s.spread, -1.0f, 1.0f);
+    s.speed = std::clamp(s.speed, -1.0f, 1.0f);
+    s.scale = std::clamp(s.scale, 0.0f, 2.0f);
+    s.distance = std::clamp(s.distance, 0.0f, 1.0f);
+    s.doppler = std::clamp(s.doppler, 0.0f, 1.0f);
+    s.air = std::clamp(s.air, 0.0f, 1.0f);
+    s.level = std::clamp(s.level, 0.0f, 1.0f);
+    s.drive = std::clamp(s.drive, 0.0f, 1.0f);
+    s.pulseAmount = std::clamp(s.pulseAmount, 0.0f, 1.0f);
+    s.pulseCenter = std::clamp(s.pulseCenter, 0.0f, 1.0f);
+    s.pulseWidth = std::clamp(s.pulseWidth, 0.02f, 1.0f);
+    s.modRatio = std::clamp(s.modRatio, 0.25f, 8.0f);
+    s.modIndex = std::clamp(s.modIndex, 0.0f, 1.0f);
+    if (s.mod != Mod::Am) s.mod = Mod::Fm;
+    if (int(s.home) < 0 || int(s.home) >= int(Home::Count)) s.home = Home::Ring;
+    if (int(s.field) < 0 || int(s.field) >= int(Field::Count)) s.field = Field::Rotate;
+    const bool newHome = int(s.home) != homeShape_ || s.seed != homeSeed_;
+    const Settings old = settings_;
+    settings_ = s;
+    cache(old, false);
+    if (newHome) {
+        homes();
+        resetSpace();
+    }
+}
+
+// constants that only change with the settings: computed here, not 1500 times a second per lane
+void Engine::cache(const Settings& old, bool all) {
+    const Settings& s = settings_;
+    const float dt = float(kControlBlock) / sr_;
+    if (all || s.skew != old.skew)
+        for (int l = 0; l < kLanes; ++l) rate_[size_t(l)] = std::exp2(s.skew * (2.0f * laneX(l) - 1.0f));
+    if (all || s.decay != old.decay || s.spread != old.spread)
+        for (int l = 0; l < kLanes; ++l) {
+            const float decay = s.decay * std::pow(4.0f, s.spread * (2.0f * laneX(l) - 1.0f));
+            decayMul_[size_t(l)] = std::exp(-dt * 6.9f / decay);  // -60 dB after `decay` seconds
+        }
+    if (all || s.speed != old.speed) {
+        const float a = kTwoPi * s.speed * dt;
+        rotC_ = std::cos(a);
+        rotS_ = std::sin(a);
+        for (int l = 0; l < kLanes; ++l) {  // orbit: high lanes turn faster
+            const float al = a * (0.5f + 1.5f * laneX(l));
+            orbitC_[size_t(l)] = std::cos(al);
+            orbitS_[size_t(l)] = std::sin(al);
+        }
+    }
+    if (all || s.attack != old.attack) attackK_ = 1.0f - std::exp(-dt / (s.attack / 3.0f));
+    if (all || s.slew != old.slew) slewK_ = s.slew <= 0.0f ? 1.0f : 1.0f - std::exp(-dt / (0.5f * s.slew * s.slew));
+    if (all) {
+        dopK_ = 1.0f - std::exp(-dt / 0.05f);
+        lpgUp_ = 1.0f - std::exp(-dt / 0.001f);
+        lpgDown_ = 1.0f - std::exp(-dt / 0.04f);
+    }
+}
+
+void Engine::setMap(const Map* map) {
+    map_ = (map && map->frames >= 2) ? map : nullptr;
+}
+
+void Engine::gate(bool on) {
+    if (on && !gate_) gateRise_ = true;
+    gate_ = on;
+}
+
+float Engine::pulseChance(int lane) const {
+    const float d = (laneX(lane) - settings_.pulseCenter) / (0.5f * settings_.pulseWidth);
+    return settings_.pulseAmount * std::exp(-0.5f * d * d);
+}
+
+int Engine::pulse() {
+    if (!settings_.pulses || !map_) return 0;
+    const int live = std::min(settings_.count, map_->lanes);
+    int fired = 0;
+    for (int l = 0; l < live; ++l)
+        if (rng_.uniform() < pulseChance(l)) {
+            pulseUp_[size_t(l)] = true;
+            ++fired;
+        }
+    return fired;
+}
+
+void Engine::homes() {
+    homeShape_ = int(settings_.home);
+    homeSeed_ = settings_.seed;
+    kette::Rng r;
+    r.seed(settings_.seed * 7919u + 17u);
+    for (int l = 0; l < kLanes; ++l) {
+        float x = 0.0f, y = 0.0f;
+        switch (settings_.home) {
+            case Home::Ring: {  // lowest lane in front, going clockwise
+                const float a = kTwoPi * float(l) / float(kLanes);
+                x = 0.7f * std::sin(a);
+                y = 0.7f * std::cos(a);
+                break;
+            }
+            case Home::Line:  // across the front, low left to high right
+                x = -0.9f + 1.8f * laneX(l);
+                y = 0.6f;
+                break;
+            case Home::Grid:  // 8 x 8, low lanes in front
+                x = -0.875f + 0.25f * float(l % 8);
+                y = 0.875f - 0.25f * float(l / 8);
+                break;
+            case Home::Cluster: {  // a small cloud in front of the listener
+                const float a = kTwoPi * r.uniform(), d = 0.15f * std::sqrt(r.uniform());
+                x = d * std::sin(a);
+                y = 0.6f + d * std::cos(a);
+                break;
+            }
+            default:  // Random
+                x = 2.0f * r.uniform() - 1.0f;
+                y = 2.0f * r.uniform() - 1.0f;
+                break;
+        }
+        hx_[size_t(l)] = x;
+        hy_[size_t(l)] = y;
+    }
+}
+
+void Engine::resetSpace() {
+    for (int l = 0; l < kLanes; ++l) {
+        px_[size_t(l)] = hx_[size_t(l)];
+        py_[size_t(l)] = hy_[size_t(l)];
+        vx_[size_t(l)] = vy_[size_t(l)] = 0.0f;
+        radius_[size_t(l)] = -1.0f;  // no Doppler from the jump
+    }
+}
+
+// Constant-power panning (VBAP) between the two speakers either side of the partial's direction;
+// close to the listener the partial spreads over all speakers. Quad: 0 FL, 1 FR, 2 RL, 3 RR at the
+// corners. Stereo: 0 L, 1 R by left/right position, 2 and 3 silent.
+void Engine::speakerGains(float x, float y, float* g) const {
+    g[0] = g[1] = g[2] = g[3] = 0.0f;
+    const float r = std::sqrt(x * x + y * y);
+    const float w = std::min(r / 0.4f, 1.0f);  // 0 at the listener: fully spread
+    const float ux = r > 1e-6f ? x / r : 0.0f, uy = r > 1e-6f ? y / r : 1.0f;
+    if (settings_.quad) {
+        int a, b;
+        float ga, gb;
+        if (uy >= std::fabs(ux)) {  // front: FL, FR
+            a = 0, b = 1, ga = uy - ux, gb = uy + ux;
+        } else if (ux >= std::fabs(uy)) {  // right: FR, RR
+            a = 1, b = 3, ga = ux + uy, gb = ux - uy;
+        } else if (-uy >= std::fabs(ux)) {  // rear: RL, RR
+            a = 2, b = 3, ga = -uy - ux, gb = -uy + ux;
+        } else {  // left: FL, RL
+            a = 0, b = 2, ga = uy - ux, gb = -ux - uy;
+        }
+        const float n = 1.0f / std::sqrt(ga * ga + gb * gb);
+        const float spread = (1.0f - w) * 0.5f;
+        for (int k = 0; k < 4; ++k) g[k] = spread;
+        g[a] += w * ga * n;
+        g[b] += w * gb * n;
+    } else {
+        const float u = 0.5f * (ux + 1.0f);
+        g[0] = w * std::sqrt(1.0f - u) + (1.0f - w) * 0.70710678f;
+        g[1] = w * std::sqrt(u) + (1.0f - w) * 0.70710678f;
+    }
+}
+
+void Engine::control() {
+    const Settings& s = settings_;
+    const float dt = float(kControlBlock) / sr_;
+    const float nyquist = 0.45f * sr_;
+
+    if (gateRise_) {
+        head_.fill(0.0f);
+        gateRise_ = false;
+    }
+
+    // --- space: move the partials (before reading them out) ---
+    if (!s.freeze) {
+        // double gyre: two counter-rotating cells left and right whose border sways, so
+        // partials get handed between them (the room's x -1..1 -> 0..2, y -1..1 -> 0..1)
+        const float gyreEps = 0.25f * std::sin(kTwoPi * 0.1f * fieldTime_ * (0.2f + 2.0f * std::fabs(s.speed)));
+        const float gyreA = 0.25f * s.speed;
+        for (int l = 0; l < kLanes; ++l) {
+            const size_t i = size_t(l);
+            float& x = px_[i];
+            float& y = py_[i];
+            switch (s.field) {
+                case Field::Rotate: {  // clockwise for speed > 0
+                    const float nx = x * rotC_ + y * rotS_, ny = -x * rotS_ + y * rotC_;
+                    x = nx;
+                    y = ny;
+                    break;
+                }
+                case Field::Orbit: {  // each lane turns at its own speed: high lanes faster
+                    const float nx = x * orbitC_[i] + y * orbitS_[i], ny = -x * orbitS_[i] + y * orbitC_[i];
+                    x = nx;
+                    y = ny;
+                    break;
+                }
+                case Field::Drift: {  // random walk on a spring to home; speed sets how restless
+                    // the random force is smoothed (~0.3 s), so the motion and its Doppler glide
+                    const float amt = std::fabs(s.speed) * 2.0f, kf = dt / 0.3f;
+                    fx_[i] += kf * ((rng_.uniform() - 0.5f) * 4.0f - fx_[i]);
+                    fy_[i] += kf * ((rng_.uniform() - 0.5f) * 4.0f - fy_[i]);
+                    vx_[i] = 0.995f * (vx_[i] + (fx_[i] * amt + (hx_[i] - x)) * dt);
+                    vy_[i] = 0.995f * (vy_[i] + (fy_[i] * amt + (hy_[i] - y)) * dt);
+                    x += vx_[i] * dt;
+                    y += vy_[i] * dt;
+                    break;
+                }
+                case Field::Wave: {  // lanes swing front/back around home, the wave travels up the lanes
+                    phase_[i] = fieldTime_ * kTwoPi * s.speed + 0.35f * float(l);
+                    x = hx_[i];
+                    y = hy_[i] + 0.35f * std::sin(phase_[i]);
+                    break;
+                }
+                default: {  // Gyre
+                    const float X = x + 1.0f, Y = 0.5f * (y + 1.0f);
+                    const float a = gyreEps, b = 1.0f - 2.0f * gyreEps;
+                    const float f = a * X * X + b * X, df = 2.0f * a * X + b;
+                    const float u = -kPi * gyreA * std::sin(kPi * f) * std::cos(kPi * Y);
+                    const float v = kPi * gyreA * std::cos(kPi * f) * std::sin(kPi * Y) * df;
+                    x += u * dt * 4.0f;
+                    y += 2.0f * v * dt * 4.0f;
+                    break;
+                }
+            }
+            const float r2 = x * x + y * y;
+            if (r2 > kMaxRadius * kMaxRadius) {
+                const float k = kMaxRadius / std::sqrt(r2);
+                x *= k;
+                y *= k;
+            }
+        }
+        fieldTime_ += dt;
+    }
+
+    // --- per lane: map, shaping, envelope, space -> oscillator settings and speaker gains ---
+    const float dur = map_ ? map_->duration() : 0.0f;
+    const float offset = s.position * dur;
+    const bool wrap = s.loop == Loop::On || (s.loop == Loop::Gate && gate_);
+    const float pitchMul = std::exp2((s.pitch + 0.01f * s.fine + voct_) / 12.0f);
+    const float fund = map_ ? map_->fundamental : 110.0f;
+    const float log2Fund200 = std::log2(fund / 200.0f);
+    const float ct = std::cos(s.theta), st = std::sin(s.theta);
+    // speed of sound in room units per second (1 unit ~ 2 m): real at 0, a slow-motion world at 1
+    const float invC = (1.0f + 15.0f * s.doppler) / 170.0f / dt;
+    const float tiltK = s.tilt * 0.16609640f;  // dB/oct -> log2 gain per octave (log2(10) / 20)
+    const float stretchK = 1.0f + 0.15f * s.stretch;
+    const float airK = s.air * 1.442695f / 4000.0f;
+    const float distK = 3.0f * s.distance;
+    const int live = map_ ? std::min(s.count, map_->lanes) : 0;
+    const float step = s.hold ? 0.0f : dt * s.time;
+    float envSum = 0.0f, fSum = 0.0f, loSum = 0.0f;
+
+    for (int l = 0; l < kLanes; ++l) {
+        const size_t i = size_t(l);
+
+        // playhead
+        float head = head_[i] + step * rate_[i];
+        float t = head + offset;
+        bool inside = dur > 0.0f;
+        if (dur > 0.0f) {
+            if (wrap) {
+                t = std::fmod(t, dur);
+                if (t < 0.0f) t += dur;
+                if (std::fabs(head) > 4.0f * dur) head = std::fmod(head, dur);
+            } else {
+                inside = t >= 0.0f && t <= dur;
+                head = std::clamp(head, -dur - 1.0f, dur + 1.0f);
+            }
+        }
+        head_[i] = head;
+
+        // envelope (ASR on the gate)
+        env_[i] = gate_ ? env_[i] + attackK_ * (1.0f - env_[i]) : env_[i] * decayMul_[i];
+        // pulse envelope (AD: the gate's attack, then its decay); the louder of the two excites
+        if (pulseUp_[i]) {
+            pulseEnv_[i] += attackK_ * (1.05f - pulseEnv_[i]);
+            if (pulseEnv_[i] >= 1.0f) {
+                pulseEnv_[i] = 1.0f;
+                pulseUp_[i] = false;
+            }
+        } else {
+            pulseEnv_[i] *= decayMul_[i];
+        }
+        const float exc = std::max(env_[i], pulseEnv_[i]);
+
+        // speaker position (theta, scale) and its distance; tracked for silent lanes too, so a
+        // lane that comes in gets no Doppler jump
+        const float ox = (px_[i] * ct + py_[i] * st) * s.scale;
+        const float oy = (-px_[i] * st + py_[i] * ct) * s.scale;
+        const float dist = std::sqrt(ox * ox + oy * oy);
+        const float dop = radius_[i] >= 0.0f ? std::clamp(1.0f / (1.0f + (dist - radius_[i]) * invC), 0.5f, 2.0f) : 1.0f;
+        radius_[i] = dist;
+        dop_[i] += dopK_ * (dop - dop_[i]);  // glide: no steps at control rate
+
+        float amp = 0.0f, playFreq = 0.0f, bw = 0.0f;
+        if (l < live) {
+            // map values at t (linear between frames), slewed
+            const float fpos = std::clamp(t, 0.0f, dur) * kMapFrameRate;
+            const int f0 = std::min(int(fpos), map_->frames - 2);
+            const float u = fpos - float(f0);
+            const float f = map_->f(f0, l) + (map_->f(f0 + 1, l) - map_->f(f0, l)) * u;
+            float a = 0.0f, b = 0.0f;
+            if (inside) {
+                a = map_->a(f0, l) + (map_->a(f0 + 1, l) - map_->a(f0, l)) * u;
+                b = map_->b(f0, l) + (map_->b(f0 + 1, l) - map_->b(f0, l)) * u;
+            }
+            if (mf_[i] <= 0.0f) mf_[i] = f;  // first frame: no glide up from 0 Hz
+            mf_[i] += slewK_ * (f - mf_[i]);
+            ma_[i] += slewK_ * (a - ma_[i]);
+            mb_[i] += slewK_ * (b - mb_[i]);
+
+            const float r = std::max(mf_[i], 1e-3f) / fund;  // partial / fundamental
+            const float log2r = fastLog2(r);
+
+            // LPG: vactrol (quick to open, slow tail); high partials close first
+            float gateGain = exc;
+            if (s.lpg) {
+                lpg_[i] += (exc > lpg_[i] ? lpgUp_ : lpgDown_) * (exc - lpg_[i]);
+                const float hi = std::clamp((log2r + log2Fund200) / 7.0f, 0.0f, 1.0f);
+                gateGain = lpg_[i] > 1e-9f ? fastExp2((1.0f + 2.0f * hi) * fastLog2(lpg_[i])) : 0.0f;
+            }
+
+            // spectral shaping: tilt, odd/even
+            float shape = s.tilt != 0.0f ? fastExp2(tiltK * log2r) : 1.0f;
+            const int n = int(r + 0.5f);
+            if (n >= 1 && std::fabs(r - float(n)) < 0.2f) {
+                const bool even = (n & 1) == 0;
+                if (s.oddEven > 0.0f && even) shape *= 1.0f - s.oddEven;
+                if (s.oddEven < 0.0f && !even && n > 1) shape *= 1.0f + s.oddEven;
+            }
+
+            // frequency: pitch, stretch, Doppler
+            const float freq = s.stretch != 0.0f ? fund * pitchMul * fastExp2(stretchK * log2r) : mf_[i] * pitchMul;
+            playFreq = freq * dop_[i];
+
+            const float distGain = 1.0f / (1.0f + distK * dist * dist);
+            const float airGain = s.air > 0.0f ? fastExp2(-airK * dist * playFreq) : 1.0f;
+            amp = ma_[i] * shape * gateGain * distGain * airGain;
+            if (playFreq < 10.0f || playFreq > nyquist || !(amp > 1e-6f)) amp = 0.0f;
+            bw = std::clamp(mb_[i] * s.noise, 0.0f, 1.0f);
+        } else {
+            lpg_[i] = 0.0f;
+            pulseEnv_[i] = 0.0f;
+            pulseUp_[i] = false;
+        }
+
+        // oscillator: rotation per sample, renormalised once per frame
+        modOn_[i] = false;
+        if (amp > 0.0f) {
+            sinCos(kTwoPi * playFreq / sr_, rs_[i], rc_[i]);
+            const float k = 1.5f - 0.5f * (oc_[i] * oc_[i] + os_[i] * os_[i]);
+            oc_[i] *= k;
+            os_[i] *= k;
+            sine_[i] = std::sqrt(1.0f - bw);
+            nz_[i] = std::sqrt(2.0f * bw) * noiseScale_;
+            // modulator at ratio x the partial, if it stays below Nyquist
+            const float modFreq = playFreq * s.modRatio;
+            if (s.modIndex > 0.0f && modFreq < nyquist) {
+                modOn_[i] = true;
+                sinCos(kTwoPi * modFreq / sr_, mrs_[i], mrc_[i]);
+                const float km = 1.5f - 0.5f * (mc_[i] * mc_[i] + ms_[i] * ms_[i]);
+                mc_[i] *= km;
+                ms_[i] *= km;
+            }
+        }
+
+        // speaker gains ramp to their targets over the next control frame
+        float g[kOutputs] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (amp > 0.0f) speakerGains(ox, oy, g);
+        bool on = false;
+        for (int k = 0; k < kOutputs; ++k) {
+            const float target = amp * g[k];
+            dg_[i][size_t(k)] = (target - g_[i][size_t(k)]) / float(kControlBlock);
+            on = on || target > 1e-7f || g_[i][size_t(k)] > 1e-7f;
+        }
+        active_[i] = on;
+
+        view_[i] = {ox, oy, amp, playFreq, bw, pulseEnv_[i]};
+        envSum += amp;
+        fSum += amp * playFreq;
+        if (l < kLanes / 2) loSum += amp;
+    }
+    envOut_ = envSum;
+    loOut_ = loSum;
+    hiOut_ = envSum - loSum;
+    centroid_ = envSum > 1e-6f ? fSum / envSum : 0.0f;
+}
+
+void Engine::render(float* const* out, int n) {
+    const float pre = settings_.level * (1.0f + 4.0f * settings_.drive);  // level 0.5: a full map peaks near 0.8
+    int done = 0;
+    while (done < n) {
+        if (ctrlLeft_ == 0) {
+            control();
+            ctrlLeft_ = kControlBlock;
+        }
+        const int m = std::min(ctrlLeft_, n - done);
+        float* o0 = out[0] + done;
+        float* o1 = out[1] + done;
+        float* o2 = out[2] + done;
+        float* o3 = out[3] + done;
+        std::fill(o0, o0 + m, 0.0f);
+        std::fill(o1, o1 + m, 0.0f);
+        std::fill(o2, o2 + m, 0.0f);
+        std::fill(o3, o3 + m, 0.0f);
+        for (int l = 0; l < kLanes; ++l) {
+            const size_t i = size_t(l);
+            auto& g = g_[i];
+            const auto& dg = dg_[i];
+            if (!active_[i]) continue;  // silent now and at the end of the frame
+            float c = oc_[i], sn = os_[i], lp = noiseLp_[i];
+            uint32_t ns = noiseState_[i];
+            const float cr = rc_[i], sr = rs_[i], sine = sine_[i], nz = nz_[i], a = noiseA_;
+            float g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3];
+            const float d0 = dg[0], d1 = dg[1], d2 = dg[2], d3 = dg[3];
+            if (modOn_[i]) {  // with the modulator (and the noise band)
+                float mc = mc_[i], ms = ms_[i];
+                const float mcr = mrc_[i], msr = mrs_[i];
+                const bool fm = settings_.mod == Mod::Fm;
+                const float index = fm ? 3.0f * settings_.modIndex : settings_.modIndex;
+                for (int j = 0; j < m; ++j) {
+                    const float nc = c * cr - sn * sr;
+                    sn = c * sr + sn * cr;
+                    c = nc;
+                    const float nmc = mc * mcr - ms * msr;
+                    ms = mc * msr + ms * mcr;
+                    mc = nmc;
+                    float car;
+                    if (fm) {  // phase modulation: sin(carrier + index * modulator)
+                        const float x = index * ms, x2 = x * x;
+                        const float sx = x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f * (1.0f - x2 / 110.0f)))));  // |x| <= 3
+                        const float cx = 1.0f - x2 / 2.0f * (1.0f - x2 / 12.0f * (1.0f - x2 / 30.0f * (1.0f - x2 / 56.0f * (1.0f - x2 / 90.0f))));
+                        car = sn * cx + c * sx;
+                    } else {  // amplitude modulation, depth = index
+                        car = sn * (1.0f - 0.5f * index + 0.5f * index * ms);
+                    }
+                    ns ^= ns << 13;
+                    ns ^= ns >> 17;
+                    ns ^= ns << 5;
+                    const float white = float(int32_t(ns)) * 4.6566129e-10f;
+                    lp += a * (white - lp);
+                    const float sig = car * (sine + nz * lp);
+                    o0[j] += sig * g0;
+                    o1[j] += sig * g1;
+                    o2[j] += sig * g2;
+                    o3[j] += sig * g3;
+                    g0 += d0;
+                    g1 += d1;
+                    g2 += d2;
+                    g3 += d3;
+                }
+                mc_[i] = mc;
+                ms_[i] = ms;
+            } else if (nz == 0.0f) {  // pure sines: no noise to run
+                for (int j = 0; j < m; ++j) {
+                    const float nc = c * cr - sn * sr;
+                    sn = c * sr + sn * cr;
+                    c = nc;
+                    const float sig = sn * sine;
+                    o0[j] += sig * g0;
+                    o1[j] += sig * g1;
+                    o2[j] += sig * g2;
+                    o3[j] += sig * g3;
+                    g0 += d0;
+                    g1 += d1;
+                    g2 += d2;
+                    g3 += d3;
+                }
+            } else {
+                for (int j = 0; j < m; ++j) {
+                    const float nc = c * cr - sn * sr;
+                    sn = c * sr + sn * cr;
+                    c = nc;
+                    ns ^= ns << 13;
+                    ns ^= ns >> 17;
+                    ns ^= ns << 5;
+                    const float white = float(int32_t(ns)) * 4.6566129e-10f;
+                    lp += a * (white - lp);
+                    const float sig = sn * (sine + nz * lp);
+                    o0[j] += sig * g0;
+                    o1[j] += sig * g1;
+                    o2[j] += sig * g2;
+                    o3[j] += sig * g3;
+                    g0 += d0;
+                    g1 += d1;
+                    g2 += d2;
+                    g3 += d3;
+                }
+            }
+            oc_[i] = c;
+            os_[i] = sn;
+            noiseLp_[i] = lp;
+            noiseState_[i] = ns;
+            g = {g0, g1, g2, g3};
+        }
+        // lanes that went silent were skipped: their ramps ended at 0 (target 0, see control())
+        for (int j = 0; j < m; ++j) {
+            o0[j] = softClip(o0[j] * pre);
+            o1[j] = softClip(o1[j] * pre);
+            o2[j] = softClip(o2[j] * pre);
+            o3[j] = softClip(o3[j] * pre);
+        }
+        ctrlLeft_ -= m;
+        done += m;
+    }
+}
+
+}  // namespace spore

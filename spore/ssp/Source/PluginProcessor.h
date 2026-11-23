@@ -1,0 +1,253 @@
+// Spore SSP plugin. The engine lives in core/ (plain C++); this file wires it to the SSP:
+// parameters, CV / gate inputs, the quad outputs and CV outputs, MIDI notes, map loading on a
+// worker thread, saved state, the state link to the Pi, and diagnostics.
+//
+// Same structure as Surge and Hypha in this repository.
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#include "StateLink.h"
+#include "ssp/BaseProcessor.h"
+#include "spore/Analyse.h"
+#include "spore/Engine.h"
+
+using namespace juce;
+
+namespace ID {
+#define PARAMETER_ID(str) constexpr const char* str{ #str };
+// play
+PARAMETER_ID(pitch)
+PARAMETER_ID(fine)
+PARAMETER_ID(time)
+PARAMETER_ID(position)
+// spectrum
+PARAMETER_ID(tilt)
+PARAMETER_ID(oddeven)
+PARAMETER_ID(count)
+PARAMETER_ID(stretch)
+// map
+PARAMETER_ID(loop)
+PARAMETER_ID(slew)
+PARAMETER_ID(skew)
+PARAMETER_ID(noise)
+// gate
+PARAMETER_ID(attack)
+PARAMETER_ID(decay)
+PARAMETER_ID(spread)
+PARAMETER_ID(lpg)
+// space
+PARAMETER_ID(field)
+PARAMETER_ID(speed)
+PARAMETER_ID(theta)
+PARAMETER_ID(scale)
+// room
+PARAMETER_ID(home)
+PARAMETER_ID(distance)
+PARAMETER_ID(doppler)
+PARAMETER_ID(air)
+// out
+PARAMETER_ID(level)
+PARAMETER_ID(drive)
+PARAMETER_ID(seed)
+// buttons
+PARAMETER_ID(gatebtn)  // momentary
+PARAMETER_ID(hold)     // toggle
+PARAMETER_ID(reset)    // momentary
+PARAMETER_ID(freeze)   // toggle
+PARAMETER_ID(quad)     // toggle, on = quad
+// milestone 3: pulses, clock, modulator
+PARAMETER_ID(pulse)    // toggle: pulses on
+PARAMETER_ID(pulseamt)
+PARAMETER_ID(center)
+PARAMETER_ID(width)
+PARAMETER_ID(rate)     // pulse every n 16ths of the clock
+PARAMETER_ID(bpm)      // internal clock when nothing else clocks
+PARAMETER_ID(modmode)
+PARAMETER_ID(ratio)
+PARAMETER_ID(index)
+#undef PARAMETER_ID
+}  // namespace ID
+
+class PluginProcessor : public ssp::BaseProcessor {
+public:
+    explicit PluginProcessor();
+    explicit PluginProcessor(const AudioProcessor::BusesProperties& ioLayouts,
+                             AudioProcessorValueTreeState::ParameterLayout layout);
+    ~PluginProcessor() override;
+
+    const String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    void prepareToPlay(double newSampleRate, int estimatedSamplesPerBlock) override;
+    void processBlock(AudioSampleBuffer&, MidiBuffer&) override;
+    AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    // Inputs and outputs share one buffer (SSP API): channel i is input i on the way in and
+    // output i on the way out, so every input of the block is read before any output is written.
+    // New inputs / outputs only ever go at the end (before I_MAX / O_MAX): patches store them by index.
+    // Center and Clock drive the pulses (milestone 3); Pulse is their output.
+    enum { I_GATE, I_VOCT, I_TIME, I_POSITION, I_TILT, I_CENTER, I_SPEED, I_THETA, I_RESET, I_CLOCK, I_MAX };
+    enum { O_OUT1, O_OUT2, O_OUT3, O_OUT4, O_ENV, O_CENTROID, O_PULSE, O_LO, O_HI, O_MAX };
+
+    struct PluginParams {
+        using Parameter = juce::RangedAudioParameter;
+        explicit PluginParams(AudioProcessorValueTreeState&);
+        Parameter &pitch, &fine, &time, &position;
+        Parameter &tilt, &oddEven, &count, &stretch;
+        Parameter &loop, &slew, &skew, &noise;
+        Parameter &attack, &decay, &spread, &lpg;
+        Parameter &field, &speed, &theta, &scale;
+        Parameter &home, &distance, &doppler, &air;
+        Parameter &level, &drive, &seed;
+        Parameter &gateBtn, &hold, &reset, &freeze, &quad;
+        Parameter &pulse, &pulseAmount, &center, &width, &rate, &bpm;
+        Parameter &modMode, &ratio, &index;
+    } params_;
+
+    static BusesProperties getBusesProperties() {
+        BusesProperties props;
+        for (auto i = 0; i < I_MAX; i++) props.addBus(true, getInputBusName(i), AudioChannelSet::mono());
+        for (auto i = 0; i < O_MAX; i++) props.addBus(false, getOutputBusName(i), AudioChannelSet::mono());
+        return props;
+    }
+
+    // ---- maps (any thread but audio) ----
+    static String mapsRoot();                // /media/BOOT/spore/maps on the SSP
+    StringArray mapFiles() const;            // every .utu under mapsRoot(), sorted
+    void loadMapAsync(const String& path);   // empty = the built-in harmonic map
+    struct MapInfo {
+        String name = "harmonic", path, status;
+        int lanes = 0, dropped = 0;
+        float seconds = 0.0f, fundamental = 0.0f;
+        bool loading = false;
+    };
+    MapInfo mapInfo() const;
+
+    // ---- making maps on the module: a WAV from samplesRoot() -> mapsRoot()/<name>.utu, then loaded ----
+    static String samplesRoot();  // /media/BOOT/samples on the SSP
+    struct MakeInfo {
+        bool busy = false;
+        float progress = 0.0f;  // 0..1
+        String status;          // "made <name> ..." or "failed: ..."
+    };
+    MakeInfo makeInfo() const;
+    bool makeMapAsync(const String& wav, const spore::AnalyseSettings& settings);  // false while one runs
+
+    // ---- for the UI ----
+    struct Snapshot {
+        std::array<spore::Engine::Lane, spore::kLanes> lanes{};
+        float playhead = 0.0f, duration = 0.0f, envelope = 0.0f;
+        bool gate = false, quad = true, pulses = false;
+        std::array<float, spore::kLanes> chance{};  // the pulse bell
+        uint32_t pulseCount = 0;                    // rounds that fired something
+    };
+    void uiSnapshot(Snapshot& s);  // latest state, copied under a short lock
+    uint32_t audioBlocks() const { return audioBlocks_.load(std::memory_order_relaxed); }
+    float cpuLoad() const { return cpu_.load(std::memory_order_relaxed); }  // share of the block's time
+    enum ClockSource { CLK_INTERNAL, CLK_INPUT, CLK_MIDI };
+    ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
+    static int rateSteps(int choice);  // the Rate choice in 16ths
+
+protected:
+    AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    void midiNoteInput(unsigned note, unsigned velocity) override;
+    void onMidiClock(double ts) override;
+    void onMidiStart(double ts) override;
+    void customToXml(XmlElement* xml) override;
+    void customFromXml(XmlElement* xml) override;
+    void midiToXml(XmlElement* xml) override;
+    void midiFromXml(XmlElement* xml) override;
+    // SysEx for the state link is taken here, everything else goes to the base class
+    void handleIncomingMidiMessage(MidiInput* source, const MidiMessage& message) override;
+
+private:
+    bool isBusesLayoutSupported(const BusesLayout&) const override { return true; }
+    static const String getInputBusName(int channelIndex);
+    static const String getOutputBusName(int channelIndex);
+    static float val(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
+
+    // Every 100 ms on its own thread: the SSP host runs no JUCE message loop, so juce::Timer
+    // never fires. Releases momentary buttons; every 2 s: diagnostics, MIDI reconnect by name.
+    void housekeeping();
+    void releaseTriggers();
+    void writeDebugState();
+    std::thread house_;
+    std::atomic<bool> quit_{ false };
+
+    // MIDI input by name: ALSA ids ("24-0") change when USB devices come up in another order
+    static String midiInNameFor(const String& id);
+    static String midiInIdFor(const String& name);
+    String midiInName_;
+
+    spore::Engine engine_;
+    float sampleRate_ = 48000.0f;
+
+    // map hand-over: worker -> pendingMap_ -> audio (activeMap_) -> retired_ -> worker frees it
+    void loadMapJob(String path);
+    void applyPendingMap();
+    void makeMapJob(String wav, spore::AnalyseSettings settings);
+    std::thread maker_;
+    std::mutex makerMutex_;
+    mutable std::mutex makeMutex_;
+    MakeInfo make_;
+    std::atomic<float> makeProgress_{ 0.0f };
+    std::atomic<spore::Map*> pendingMap_{ nullptr };
+    std::atomic<spore::Map*> retired_[4] = {};
+    spore::Map* activeMap_ = nullptr;  // audio thread only
+    std::thread loader_;
+    std::mutex loaderMutex_;           // loadMapAsync is called from the UI and the state link
+    mutable std::mutex infoMutex_;
+    MapInfo info_;
+
+    // per-block scratch, sized in the constructor (never allocate on the audio thread)
+    static constexpr int kMaxBlock = 8192;
+    std::array<std::vector<float>, spore::kOutputs> out_;
+    struct BlockEvent {
+        int offset;
+        enum Kind { GATE_ON, GATE_OFF, STEP, RESTART } kind;
+    };
+    static constexpr int kMaxEvents = 512;
+    std::vector<BlockEvent> events_;
+
+    // inputs
+    bool gateHigh_ = false, resetHigh_ = false;
+    bool cvGate_ = false;  // the Gate input's state
+    bool clockHigh_ = false;
+    double internalPhase_ = 0.0;      // internal clock, in 16ths
+    int stepCount_ = 0;               // 16ths since the last restart
+    int samplesSinceMidiClock_ = 1 << 30;
+    int midiTickCount_ = 0;
+    int pulseTrig_ = 0, trigLength_ = 240;
+    std::atomic<uint32_t> pulsesFired_{ 0 };  // pulse rounds that fired something
+
+    // from other threads (MIDI, UI) to the audio thread
+    std::atomic<bool> resetRequest_{ false };
+    std::atomic<int> midiClockTicks_{ 0 };
+    std::atomic<bool> midiStart_{ false };
+    static constexpr int kNoteFifo = 64;
+    std::array<std::atomic<uint32_t>, kNoteFifo> noteFifo_{};  // note << 8 | velocity (0 = off)
+    std::atomic<uint32_t> noteWrite_{ 0 };
+    uint32_t noteRead_ = 0;
+    int midiNote_ = -1;          // the note that holds the gate, -1 = none (audio thread)
+    float midiVelocity_ = 1.0f;
+    std::array<uint8_t, 128> held_{};  // keys down, for last-note priority
+    std::array<uint32_t, 128> heldOrder_{};
+    uint32_t heldCounter_ = 0;
+
+    // to the UI / diagnostics
+    juce::SpinLock snapLock_;
+    Snapshot snap_;
+    std::atomic<uint32_t> audioBlocks_{ 0 };  // the SSP only runs patched modules
+    std::atomic<float> cpu_{ 0.0f };
+    std::atomic<int> activeClock_{ CLK_INTERNAL };
+
+    // made last, stopped first
+    std::unique_ptr<StateLink> stateLink_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
+};

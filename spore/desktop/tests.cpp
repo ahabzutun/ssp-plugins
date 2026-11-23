@@ -1,0 +1,436 @@
+// Engine tests, run natively (scripts/test.sh). Plain asserts: no test framework to install.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "spore/Analyse.h"
+#include "spore/Engine.h"
+
+using namespace spore;
+
+static int failures = 0;
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            std::printf("  FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);    \
+            ++failures;                                                      \
+        }                                                                    \
+    } while (0)
+
+static void test(const char* name, const std::function<void()>& f) {
+    const int before = failures;
+    f();
+    std::printf("%s %s\n", failures == before ? "ok  " : "FAIL", name);
+}
+
+struct Out {
+    std::array<std::vector<float>, 4> ch;
+    float rms(int c, size_t from = 0) const {
+        double sum = 0.0;
+        for (size_t i = from; i < ch[size_t(c)].size(); ++i) sum += double(ch[size_t(c)][i]) * ch[size_t(c)][i];
+        const size_t n = ch[size_t(c)].size() - from;
+        return n ? float(std::sqrt(sum / double(n))) : 0.0f;
+    }
+    float peak() const {
+        float p = 0.0f;
+        for (const auto& c : ch)
+            for (float v : c) p = std::max(p, std::isfinite(v) ? std::abs(v) : 1e9f);
+        return p;
+    }
+};
+
+// renders `samples` in blocks of 100 (not a multiple of the control block on purpose)
+static Out run(Engine& e, int samples) {
+    Out o;
+    for (auto& c : o.ch) c.assign(size_t(samples), 0.0f);
+    for (int pos = 0; pos < samples; pos += 100) {
+        const int n = std::min(100, samples - pos);
+        float* out[4] = {&o.ch[0][size_t(pos)], &o.ch[1][size_t(pos)], &o.ch[2][size_t(pos)], &o.ch[3][size_t(pos)]};
+        e.render(out, n);
+    }
+    return o;
+}
+
+static Settings still() {  // partials stay at home, no Doppler, no air: easy to reason about
+    Settings s;
+    s.speed = 0.0f;
+    s.doppler = 0.0f;
+    s.air = 0.0f;
+    return s;
+}
+
+static Engine make(const Map& m, const Settings& s) {
+    Engine e;
+    e.prepare(48000.0f);
+    e.set(s);
+    e.setMap(&m);
+    return e;
+}
+
+int main() {
+    const Map harmonic = makeHarmonicMap(110.0f, 48, 4.0f);
+
+    test("harmonic map: 48 lanes, low to high, normalised", [&] {
+        CHECK(harmonic.lanes == 48);
+        CHECK(harmonic.frames == 801);
+        CHECK(std::abs(harmonic.f(10, 0) - 110.0f) < 0.01f);
+        CHECK(std::abs(harmonic.f(10, 47) - 48 * 110.0f) < 0.1f);
+        float peak = 0.0f;
+        for (float a : harmonic.amp) peak = std::max(peak, a);
+        CHECK(std::abs(peak - 1.0f) < 1e-5f);
+        CHECK(harmonic.a(10, 48) == 0.0f);
+    });
+
+    test("parse .utu: tracks, fundamental, unknown keys skipped", [] {
+        const std::string text = R"({ "version": 1, "type": "VutuPartials", "fundamental": 220.5,
+            "params": { "tuning": null, "quantize": false, "list": [1, "a", {"x": []}] },
+            "p1": { "time": [0, 1], "amp": [0.5, 0.5], "freq": [440, 440], "bw": [0.2, 0.2], "phase": [0, 0] },
+            "p0": { "time": [0, 0.5, 1], "amp": [0, 2, 0], "freq": [220, 220, 221], "bw": [0, 0, 0], "phase": [0, 0, 0] } })";
+        Map m;
+        std::string err;
+        CHECK(parseUtu(text, "t", m, err));
+        CHECK(err.empty());
+        CHECK(std::abs(m.fundamental - 220.5f) < 1e-4f);
+        CHECK(m.lanes == 2);
+        CHECK(m.frames == 201);
+        CHECK(std::abs(m.f(100, 0) - 220.0f) < 0.01f);  // lowest lane first
+        CHECK(std::abs(m.a(100, 0) - 1.0f) < 1e-5f);    // peak 2 -> 1
+        CHECK(std::abs(m.a(100, 1) - 0.25f) < 1e-5f);
+        CHECK(std::abs(m.b(100, 1) - 0.2f) < 1e-5f);
+    });
+
+    test("parse .utu: errors", [] {
+        Map m;
+        std::string err;
+        CHECK(!parseUtu("{ \"p0\": { \"time\": [0, 1], ", "t", m, err));
+        CHECK(!err.empty());
+        CHECK(!parseUtu("{ \"fundamental\": 100 }", "t", m, err));
+        CHECK(!loadUtu("/nonexistent/x.utu", m, err));
+    });
+
+    test("lanes: tracks one after another share lanes; more than 64 at once are dropped", [] {
+        std::vector<Track> tracks;
+        for (int k = 0; k < 100; ++k) {  // 100 tracks, 10 at a time
+            const float t0 = float(k / 10);
+            tracks.push_back({{t0, t0 + 0.9f}, {100.0f + k, 100.0f + k}, {1, 1}, {0, 0}});
+        }
+        Map m;
+        std::string err;
+        CHECK(buildMap(tracks, 100.0f, "seq", m, err));
+        CHECK(m.lanes == 10);
+        CHECK(m.tracksDropped == 0);
+        tracks.clear();
+        for (int k = 0; k < 70; ++k) tracks.push_back({{0, 1}, {100.0f + k, 100.0f + k}, {1, 1}, {0, 0}});
+        CHECK(buildMap(tracks, 100.0f, "many", m, err));
+        CHECK(m.lanes == 64);
+        CHECK(m.tracksDropped == 6);
+    });
+
+    test("silent without a gate, and without a map", [&] {
+        Engine e = make(harmonic, still());
+        CHECK(run(e, 9600).peak() == 0.0f);
+        Engine f = make(harmonic, still());
+        f.setMap(nullptr);
+        f.gate(true);
+        CHECK(run(f, 9600).peak() == 0.0f);
+    });
+
+    test("gate plays, release fades to silence, no clipping or NaN", [&] {
+        Settings s = still();
+        s.decay = 0.3f;
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        const Out on = run(e, 48000);
+        CHECK(on.rms(0, 9600) > 0.01f);
+        CHECK(on.peak() <= 1.0f);
+        e.gate(false);
+        run(e, 48000);
+        CHECK(run(e, 4800).peak() < 1e-4f);
+    });
+
+    test("deterministic: same settings, same output", [&] {
+        Settings s;
+        s.field = Field::Drift;
+        s.speed = 0.5f;
+        Engine a = make(harmonic, s), b = make(harmonic, s);
+        a.gate(true);
+        b.gate(true);
+        const Out x = run(a, 24000), y = run(b, 24000);
+        CHECK(x.ch[2] == y.ch[2]);
+    });
+
+    test("pitch: +12 semitones doubles every partial", [&] {
+        Settings s = still();
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 960);
+        const float f0 = e.lanes()[0].freq, f5 = e.lanes()[5].freq;
+        s.pitch = 12.0f;
+        e.set(s);
+        run(e, 960);
+        CHECK(std::abs(e.lanes()[0].freq / f0 - 2.0f) < 1e-3f);
+        CHECK(std::abs(e.lanes()[5].freq / f5 - 2.0f) < 1e-3f);
+        e.setVoct(-12.0f);
+        run(e, 960);
+        CHECK(std::abs(e.lanes()[0].freq / f0 - 1.0f) < 1e-3f);
+    });
+
+    test("count 1 plays only the lowest lane; tilt down lowers the centroid", [&] {
+        Settings s = still();
+        s.count = 1;
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 9600);
+        CHECK(std::abs(e.centroid() - 110.0f) < 1.0f);
+        CHECK(e.lanes()[1].amp == 0.0f);
+        s.count = kLanes;
+        e.set(s);
+        run(e, 9600);
+        const float flat = e.centroid();
+        s.tilt = -12.0f;
+        e.set(s);
+        run(e, 9600);
+        CHECK(e.centroid() < 0.6f * flat);
+    });
+
+    test("odd/even: +1 removes even harmonics", [&] {
+        Settings s = still();
+        s.oddEven = 1.0f;
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 9600);
+        CHECK(e.lanes()[0].amp > 0.0f);   // 1st
+        CHECK(e.lanes()[1].amp == 0.0f);  // 2nd
+        CHECK(e.lanes()[2].amp > 0.0f);   // 3rd
+    });
+
+    test("quad: lane 0 at home sits in front; theta 90 deg turns it to the right", [&] {
+        Settings s = still();
+        s.count = 1;
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        Out o = run(e, 24000);
+        CHECK(o.rms(0, 9600) > 0.01f);
+        CHECK(std::abs(o.rms(0, 9600) - o.rms(1, 9600)) < 0.05f * o.rms(0, 9600));
+        CHECK(o.rms(2, 9600) < 0.01f * o.rms(0, 9600));
+        s.theta = 1.5707963f;
+        e.set(s);
+        o = run(e, 24000);
+        CHECK(o.rms(1, 9600) > 10.0f * o.rms(0, 9600));
+        CHECK(o.rms(3, 9600) > 10.0f * o.rms(2, 9600));
+        CHECK(std::abs(o.rms(1, 9600) - o.rms(3, 9600)) < 0.05f * o.rms(1, 9600));
+    });
+
+    test("stereo: outputs 3 and 4 stay silent", [&] {
+        Settings s = still();
+        s.quad = false;
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        const Out o = run(e, 24000);
+        CHECK(o.rms(0) > 0.01f && o.rms(1) > 0.01f);
+        CHECK(o.rms(2) == 0.0f && o.rms(3) == 0.0f);
+    });
+
+    test("rotate field moves partials; reset brings them home", [&] {
+        Settings s = still();
+        s.speed = 0.25f;  // a quarter turn per second
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 48000);
+        CHECK(e.lanes()[0].x > 0.6f);  // front -> right after 1 s, clockwise
+        e.resetSpace();
+        s.speed = 0.0f;
+        e.set(s);
+        run(e, 64);
+        CHECK(std::abs(e.lanes()[0].x) < 0.01f && e.lanes()[0].y > 0.69f);
+    });
+
+    test("loop off: the map plays once, then silence with the gate still high", [&] {
+        Settings s = still();
+        s.loop = Loop::Off;
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 48000 * 3);
+        CHECK(e.envelope() > 0.0f);
+        run(e, 48000 * 2);  // past 4 s
+        CHECK(e.envelope() == 0.0f);
+        e.gate(false);
+        e.gate(true);  // a new gate starts it again
+        run(e, 4800);
+        CHECK(e.envelope() > 0.0f);
+    });
+
+    test("doppler: moving partials change pitch, still ones don't", [&] {
+        Settings s = still();
+        s.field = Field::Wave;
+        s.speed = 1.0f;
+        s.doppler = 1.0f;
+        s.count = 1;
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        float lo = 1e9f, hi = 0.0f;
+        for (int k = 0; k < 100; ++k) {
+            run(e, 480);
+            lo = std::min(lo, e.lanes()[0].freq);
+            hi = std::max(hi, e.lanes()[0].freq);
+        }
+        CHECK(hi / lo > 1.05f);
+        s.speed = 0.0f;
+        e.set(s);
+        run(e, 48000);  // the Doppler ratio glides back
+        CHECK(std::abs(e.lanes()[0].freq - 110.0f) < 0.01f);
+    });
+
+    test("every home and field stays finite and inside the room", [&] {
+        for (int h = 0; h < int(Home::Count); ++h)
+            for (int f = 0; f < int(Field::Count); ++f) {
+                Settings s;
+                s.home = Home(h);
+                s.field = Field(f);
+                s.speed = 1.0f;
+                s.drive = 1.0f;
+                s.level = 1.0f;
+                Engine e = make(harmonic, s);
+                e.gate(true);
+                const Out o = run(e, 48000);
+                CHECK(o.peak() <= 1.0f);
+                for (const auto& l : e.lanes()) CHECK(std::hypot(l.x, l.y) <= 1.61f);
+            }
+    });
+
+    test("pulses: off does nothing; on, lanes fire by the bell and sound without a gate", [&] {
+        Settings s = still();
+        Engine e = make(harmonic, s);
+        CHECK(e.pulse() == 0);  // pulses off
+        s.pulses = true;
+        s.pulseAmount = 1.0f;
+        s.pulseCenter = 0.0f;
+        s.pulseWidth = 0.1f;
+        e.set(s);
+        CHECK(e.pulseChance(0) > 0.99f);
+        CHECK(e.pulseChance(63) < 1e-6f);
+        CHECK(e.pulseChance(10) < e.pulseChance(1));
+        int fired = 0;
+        for (int k = 0; k < 20; ++k) fired += e.pulse();
+        CHECK(fired >= 20);  // lane 0 fires every time
+        const Out o = run(e, 9600);
+        CHECK(o.rms(0) > 0.001f);
+        CHECK(e.lanes()[0].pulse > 0.0f);
+        CHECK(e.lanes()[40].amp == 0.0f);  // far from the bell: never fired
+        run(e, 48000 * 3);                 // the pulses decay (no gate held)
+        CHECK(e.envelope() < 1e-3f);
+    });
+
+    test("pulses: same seed, same pulses", [&] {
+        Settings s;
+        s.pulses = true;
+        Engine a = make(harmonic, s), b = make(harmonic, s);
+        for (int k = 0; k < 50; ++k) CHECK(a.pulse() == b.pulse());
+    });
+
+    test("modulator: index 0 is bit-identical to no modulator; FM and AM change the sound", [&] {
+        Settings s = still();
+        s.count = 1;
+        Engine plain = make(harmonic, s);
+        s.modRatio = 1.5f;
+        Engine zero = make(harmonic, s);
+        plain.gate(true);
+        zero.gate(true);
+        const Out a = run(plain, 9600), b = run(zero, 9600);
+        CHECK(a.ch[0] == b.ch[0]);
+        for (Mod mode : {Mod::Fm, Mod::Am}) {
+            s.mod = mode;
+            s.modIndex = 0.7f;
+            Engine m = make(harmonic, s);
+            m.gate(true);
+            const Out c = run(m, 9600);
+            CHECK(c.peak() <= 1.0f && c.rms(0) > 0.01f);
+            double diff = 0.0;
+            for (size_t k = 4800; k < 9600; ++k) diff += std::abs(c.ch[0][k] - a.ch[0][k]);
+            CHECK(diff > 10.0);
+        }
+    });
+
+    // ---- analysis ----
+    auto tone = [](std::vector<std::pair<float, float>> partials, float seconds, float noise) {
+        std::vector<float> x(size_t(48000 * seconds));
+        kette::Rng r;
+        for (size_t i = 0; i < x.size(); ++i) {
+            const double t = double(i) / 48000.0;
+            float v = 0.0f;
+            for (const auto& [f, a] : partials) v += a * float(std::sin(2.0 * 3.14159265358979 * f * t));
+            x[i] = v + noise * (2.0f * r.uniform() - 1.0f);
+        }
+        return x;
+    };
+    auto trackNear = [](const Analysis& an, float freq, float& meanAmp, float& meanBw) {
+        for (const auto& t : an.tracks) {
+            const float mid = t.freq[t.freq.size() / 2];
+            if (std::abs(mid - freq) < 3.0f && t.time.back() - t.time.front() > 0.5f) {
+                double a = 0, b = 0;
+                for (size_t i = 2; i + 2 < t.amp.size(); ++i) {
+                    a += t.amp[i];
+                    b += t.bw[i];
+                }
+                meanAmp = float(a / double(t.amp.size() - 4));
+                meanBw = float(b / double(t.amp.size() - 4));
+                return true;
+            }
+        }
+        return false;
+    };
+
+    test("analyse: three sines come back with their pitch, level and no noise", [&] {
+        const auto x = tone({{220.0f, 0.5f}, {440.0f, 0.25f}, {660.0f, 0.125f}}, 1.5f, 0.0f);
+        Analysis an;
+        std::string err;
+        CHECK(analyse(x.data(), x.size(), 48000.0f, AnalyseSettings{}, an, err));
+        float a = 0, b = 0;
+        CHECK(trackNear(an, 220.0f, a, b) && std::abs(a - 0.5f) < 0.03f && b < 0.1f);
+        CHECK(trackNear(an, 440.0f, a, b) && std::abs(a - 0.25f) < 0.02f && b < 0.1f);
+        CHECK(trackNear(an, 660.0f, a, b) && std::abs(a - 0.125f) < 0.01f && b < 0.1f);
+        CHECK(std::abs(an.fundamental - 220.0f) < 1.0f);
+        CHECK(an.tracks.size() <= 6);  // no junk tracks
+    });
+
+    test("analyse: noise reads as noisy", [&] {
+        const auto x = tone({{440.0f, 0.02f}}, 1.0f, 0.3f);
+        Analysis an;
+        std::string err;
+        AnalyseSettings s;
+        s.floorDb = -30.0f;
+        CHECK(analyse(x.data(), x.size(), 48000.0f, s, an, err));
+        double bw = 0;
+        size_t n = 0;
+        for (const auto& t : an.tracks)
+            for (float v : t.bw) {
+                bw += v;
+                ++n;
+            }
+        CHECK(n > 0 && bw / double(n) > 0.3);
+    });
+
+    test("analyse: silence and empty input fail cleanly; .utu round trip", [&] {
+        Analysis an;
+        std::string err;
+        std::vector<float> zero(48000, 0.0f);
+        CHECK(!analyse(zero.data(), zero.size(), 48000.0f, AnalyseSettings{}, an, err));
+        CHECK(!analyse(nullptr, 0, 48000.0f, AnalyseSettings{}, an, err));
+        const auto x = tone({{110.0f, 0.4f}, {330.0f, 0.2f}}, 1.0f, 0.0f);
+        CHECK(analyse(x.data(), x.size(), 48000.0f, AnalyseSettings{}, an, err));
+        Map m;
+        CHECK(parseUtu(utuText(an, "two \"sines\"", AnalyseSettings{}), "rt", m, err));
+        CHECK(m.lanes >= 2 && m.tracksDropped == 0);
+        CHECK(std::abs(m.fundamental - 110.0f) < 1.0f);
+        CHECK(std::abs(m.f(100, 0) - 110.0f) < 1.0f && std::abs(m.f(100, 1) - 330.0f) < 1.0f);
+        CHECK(std::abs(m.a(100, 1) / m.a(100, 0) - 0.5f) < 0.05f);
+    });
+
+    std::printf(failures ? "\n%d check(s) failed\n" : "\nall tests passed\n", failures);
+    return failures ? 1 : 0;
+}

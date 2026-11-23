@@ -1,0 +1,155 @@
+// Spore engine: one voice of up to 64 partials that move through a room around 4 (or 2) speakers.
+// Plain C++17: no JUCE, no SSP code, so the same engine runs on the SSP, in the desktop tests and in
+// the offline renderer. Design: the Spore spec (project doc), inspired by Madrona Labs' Sumu.
+//
+// Per voice: map -> playheads (one per lane) -> spectral shaping -> gate envelopes -> LPGs ->
+// bandwidth-enhanced oscillators (sine + noise band) -> Space (positions, Doppler, air, panning) ->
+// soft clip -> outputs.
+//
+// Everything that moves runs at control rate (every kControlBlock samples); per sample only the
+// oscillators, the noise and the gain ramps run. Real-time rules as in Surge and Hypha: no
+// allocation, no locks, no I/O after prepare(). The map is owned elsewhere and must outlive its use.
+#pragma once
+
+#include <array>
+#include <cstdint>
+
+#include "kette/Engine.h"  // kette::Rng, Surge's deterministic xorshift dice
+#include "spore/Map.h"
+
+namespace spore {
+
+constexpr int kControlBlock = 32;  // samples per control frame
+constexpr int kOutputs = 4;        // FL, FR, RL, RR (stereo uses FL, FR)
+
+enum class Loop : int { Off = 0, On, Gate };
+enum class Home : int { Ring = 0, Line, Grid, Cluster, Random, Count };
+enum class Field : int { Rotate = 0, Orbit, Drift, Wave, Gyre, Count };
+enum class Mod : int { Fm = 0, Am };
+
+struct Settings {
+    // play
+    float pitch = 0.0f;     // semitones, added to V/Oct (0 = the map's own pitch)
+    float fine = 0.0f;      // cents
+    float time = 1.0f;      // playhead rate, -4..4 (1 = as recorded, 0 = frozen, < 0 backwards)
+    float position = 0.0f;  // 0..1, offset into the map
+    // spectrum
+    float tilt = 0.0f;     // dB per octave above the fundamental, -12..12
+    float oddEven = 0.0f;  // -1 (odd harmonics removed) .. 0 .. 1 (even harmonics removed)
+    int count = kLanes;    // lanes that sound, 1..64 (from the lowest)
+    float stretch = 0.0f;  // -1..1, inharmonic stretch of partial frequencies
+    // map
+    Loop loop = Loop::On;
+    bool hold = false;   // playheads stop where they are (HOLD button)
+    float slew = 0.0f;   // 0..1, smooths frame steps
+    float skew = 0.0f;   // -1..1, high lanes run slower (<0) or faster (>0) than low ones
+    float noise = 1.0f;  // 0..2, scales the map's bandwidth
+    // gate
+    float attack = 0.01f;  // seconds
+    float decay = 0.8f;    // seconds to -60 dB after the gate falls
+    float spread = 0.0f;   // -1..1, high partials decay faster (<0) or slower (>0)
+    bool lpg = true;       // vactrol-style gates; closing dulls the partial
+    // pulses: on each pulse() every lane fires by chance; the chance is a bell over the lanes
+    bool pulses = false;
+    float pulseAmount = 0.5f;  // 0..1, the chance at the top of the bell
+    float pulseCenter = 0.3f;  // 0..1, lowest .. highest lane
+    float pulseWidth = 0.3f;   // 0.02..1, width of the bell (1 = nearly flat)
+    // modulator per partial (milestone 3): FM (phase modulation) or AM, ratio to the partial
+    Mod mod = Mod::Fm;
+    float modRatio = 2.0f;  // 0.25..8
+    float modIndex = 0.0f;  // 0..1 (0 = off: no cost)
+    // space
+    Field field = Field::Rotate;
+    bool freeze = false; // the field stops; partials keep their places (FREEZE button)
+    float speed = 0.1f;  // field speed, -1..1 (rotate: turns per second)
+    float theta = 0.0f;  // radians, turns the whole field
+    float scale = 1.0f;  // 0..2, spreads (>1) or gathers (<1) partials around the listener
+    Home home = Home::Ring;
+    float distance = 0.3f;  // 0..1, how strongly distance quietens
+    float doppler = 0.3f;   // 0..1
+    float air = 0.3f;       // 0..1, extra loss on high partials far away
+    // out
+    float level = 0.5f;
+    float drive = 0.0f;  // 0..1, soft clip
+    bool quad = true;    // false: stereo on outputs 1-2
+    uint32_t seed = 1;
+};
+
+class Engine {
+public:
+    void prepare(float sampleRate);
+    void set(const Settings& s);  // once per block, audio thread
+    void setMap(const Map* map);  // audio thread; nullptr = silence
+    void setVoct(float semitones) { voct_ = semitones; }  // from the V/Oct input or MIDI
+    void gate(bool on);           // rising edge restarts the playheads
+    void resetSpace();            // partials back home
+    int pulse();                  // one pulse round (on the pulse clock): returns how many lanes fired
+    float pulseChance(int lane) const;  // the bell, 0..1 (for the screen and tests)
+
+    // Writes n samples into out[0..3] (replaces what is there). Stereo mode writes 0 to 2 and 3.
+    void render(float* const* out, int n);
+
+    // state for the screen and the CV outputs
+    struct Lane {
+        float x = 0, y = 0;  // room position: listener at 0,0, speakers at (+-1, +-1), +y = front
+        float amp = 0;       // current loudness
+        float freq = 0;      // Hz as played
+        float noise = 0;     // 0..1
+        float pulse = 0;     // 0..1, the lane's pulse envelope (for a flash on screen)
+    };
+    const std::array<Lane, kLanes>& lanes() const { return view_; }
+    float envelope() const { return envOut_; }   // summed lane amplitude
+    float centroid() const { return centroid_; } // amplitude-weighted frequency, Hz (0 when silent)
+    float lower() const { return loOut_; }       // summed amplitude of lanes 1-32
+    float upper() const { return hiOut_; }       // summed amplitude of lanes 33-64
+    float fundamental() const { return map_ ? map_->fundamental : 0.0f; }
+    float playhead() const { return head_[0]; }  // seconds since the gate (lane 0)
+    bool gateHigh() const { return gate_; }
+
+private:
+    void control();  // one control frame
+    void homes();    // home positions for settings_.home
+    void speakerGains(float x, float y, float* g) const;
+
+    float sr_ = 48000.0f;
+    Settings settings_;
+    const Map* map_ = nullptr;
+    float voct_ = 0.0f;
+    bool gate_ = false, gateRise_ = false;
+    int ctrlLeft_ = 0;
+    uint32_t homeSeed_ = 0;
+    int homeShape_ = -1;
+    kette::Rng rng_;
+
+    // per lane (structure of arrays)
+    std::array<float, kLanes> head_{};                  // playhead, seconds since the gate
+    std::array<float, kLanes> mf_{}, ma_{}, mb_{};      // slewed map values
+    std::array<float, kLanes> env_{}, lpg_{};           // envelope, LPG level
+    std::array<float, kLanes> oc_{}, os_{}, rc_{}, rs_{};  // oscillator state + rotation per sample
+    std::array<float, kLanes> sine_{}, nz_{};           // sine / noise share of the lane
+    std::array<uint32_t, kLanes> noiseState_{};
+    std::array<float, kLanes> noiseLp_{};
+    std::array<float, kLanes> px_{}, py_{}, hx_{}, hy_{}, vx_{}, vy_{};  // position, home, velocity
+    std::array<float, kLanes> radius_{};                // distance to the listener (Doppler)
+    std::array<float, kLanes> phase_{};                 // per-lane field phase (orbit, wave)
+    std::array<float, kLanes> dop_{};                   // smoothed Doppler ratio
+    std::array<float, kLanes> fx_{}, fy_{};             // drift: smoothed random force
+    std::array<float, kLanes> pulseEnv_{};              // pulse envelope
+    std::array<bool, kLanes> pulseUp_{};                // pulse envelope still rising
+    std::array<float, kLanes> mc_{}, ms_{}, mrc_{}, mrs_{};  // modulator state + rotation
+    std::array<bool, kLanes> modOn_{};                  // modulator runs for this lane
+    std::array<std::array<float, kOutputs>, kLanes> g_{}, dg_{};  // gain per speaker + ramp step
+    std::array<bool, kLanes> active_{};
+    float fieldTime_ = 0.0f;
+    // cached from the settings (set()): per lane and per frame constants
+    std::array<float, kLanes> rate_{}, decayMul_{}, orbitC_{}, orbitS_{};
+    float attackK_ = 1.0f, slewK_ = 1.0f, dopK_ = 1.0f, lpgUp_ = 1.0f, lpgDown_ = 1.0f;
+    float rotC_ = 1.0f, rotS_ = 0.0f;
+    void cache(const Settings& old, bool all);
+    float noiseA_ = 0.0f, noiseScale_ = 1.0f;
+
+    std::array<Lane, kLanes> view_{};
+    float envOut_ = 0.0f, centroid_ = 0.0f, loOut_ = 0.0f, hiOut_ = 0.0f;
+};
+
+}  // namespace spore

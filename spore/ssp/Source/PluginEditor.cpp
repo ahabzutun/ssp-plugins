@@ -1,0 +1,284 @@
+#include "PluginEditor.h"
+
+#include "ssp/controls/ParamButton.h"
+#include "ssp/controls/ParamControl.h"
+
+using pcontrol_type = ssp::LineParamControl;
+using bcontrol_type = ssp::ParamButton;
+
+namespace {
+
+const char* kPageNames[] = { "PLAY", "SPECTRUM", "MAP", "GATE", "PULSE", "SPACE", "ROOM", "MOD", "OUT" };
+constexpr int kPages = 9;
+const char* kClockNames[] = { "INT", "CLOCK IN", "MIDI" };
+const char* kRateLabels[] = { "1/16", "1/8", "1/8.", "1/4", "1/4.", "1/2", "1/2.", "1/1" };
+const char* kFieldNames[] = { "ROTATE", "ORBIT", "DRIFT", "WAVE", "GYRE" };
+
+// drawing area: under the SSP's title line, above the parameter row (y 379), left of the
+// SSP's menu column (x 1530). The screen is 1600 x 480.
+constexpr int kFx = 14, kFy = 40, kFw = 1500, kFh = 334;
+// the room (left) and the partial bars (right)
+constexpr int kRoomW = 1000, kBarsX = kFx + kRoomW + 20, kBarsW = kFx + kFw - kBarsX;
+constexpr float kRoomExtent = 1.6f;  // room units shown from the centre to each edge
+
+const Colour kColour(0xffd8c070);  // spore ochre; keep in step with the descriptor colour in SSPApi.cpp
+const Colour kAccent(0xffff9a1f);
+const Colour kText(0xfffafbfb);
+const Colour kDim(0xff60656a);
+const Colour kGrid(0xff26292c);
+
+Font mono(float size) {
+    return Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain));
+}
+
+}  // namespace
+
+// ---- main view ----
+
+MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p) {
+    auto& pr = processor_.params_;
+    auto c = [](RangedAudioParameter& param, float coarse, float fine) {
+        return std::make_shared<pcontrol_type>(param, coarse, fine, kColour);
+    };
+    // one page per row of four encoders; order must match kPageNames
+    addParamPage(c(pr.pitch, 1.0f, 1.0f), c(pr.fine, 5.0f, 1.0f), c(pr.time, 0.05f, 0.01f), c(pr.position, 0.02f, 0.002f));
+    addParamPage(c(pr.tilt, 0.5f, 0.1f), c(pr.oddEven, 0.05f, 0.01f), c(pr.count, 1.0f, 1.0f), c(pr.stretch, 0.05f, 0.01f));
+    addParamPage(c(pr.loop, 1.0f, 1.0f), c(pr.slew, 0.05f, 0.01f), c(pr.skew, 0.05f, 0.01f), c(pr.noise, 0.05f, 0.01f));
+    addParamPage(c(pr.attack, 0.05f, 0.005f), c(pr.decay, 0.1f, 0.01f), c(pr.spread, 0.05f, 0.01f), c(pr.lpg, 1.0f, 1.0f));
+    addParamPage(c(pr.pulseAmount, 0.05f, 0.01f), c(pr.center, 0.02f, 0.005f), c(pr.width, 0.02f, 0.005f), c(pr.rate, 1.0f, 1.0f));
+    addParamPage(c(pr.field, 1.0f, 1.0f), c(pr.speed, 0.02f, 0.002f), c(pr.theta, 5.0f, 1.0f), c(pr.scale, 0.05f, 0.01f));
+    addParamPage(c(pr.home, 1.0f, 1.0f), c(pr.distance, 0.05f, 0.01f), c(pr.doppler, 0.05f, 0.01f), c(pr.air, 0.05f, 0.01f));
+    addParamPage(c(pr.modMode, 1.0f, 1.0f), c(pr.ratio, 0.25f, 0.01f), c(pr.index, 0.02f, 0.005f), nullptr);
+    addParamPage(c(pr.level, 0.05f, 0.01f), c(pr.drive, 0.05f, 0.01f), c(pr.seed, 1.0f, 1.0f), c(pr.bpm, 1.0f, 0.1f));
+
+    auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
+        return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);
+    };
+    addButtonPage(b(pr.gateBtn, kColour, true), b(pr.hold, kAccent, false), b(pr.reset, kColour, true),
+                  b(pr.freeze, kAccent, false), b(pr.quad, kAccent, false), b(pr.pulse, kAccent, false), nullptr, nullptr);
+}
+
+void MainView::drawView(Graphics& g) {
+    ssp::LineParamEditor::drawView(g);
+    processor_.uiSnapshot(snap_);
+    const auto map = processor_.mapInfo();
+
+    // ---- room: listener in the middle, speakers at (+-1, +-1), front at the top ----
+    const float cx = kFx + kRoomW * 0.5f, cy = kFy + kFh * 0.5f;
+    const float sx = kRoomW * 0.5f / kRoomExtent, sy = kFh * 0.5f / kRoomExtent;
+    g.setColour(kGrid);
+    g.drawRect(float(kFx), float(kFy), float(kRoomW), float(kFh), 1.0f);
+    g.drawLine(cx - 10, cy, cx + 10, cy, 1.5f);
+    g.drawLine(cx, cy - 10, cx, cy + 10, 1.5f);
+    for (int k = 0; k < 4; ++k) {
+        if (!snap_.quad && k >= 2) continue;
+        const float x = (k & 1) ? 1.0f : -1.0f, y = (k & 2) ? -1.0f : 1.0f;
+        const float px = cx + x * sx, py = cy - y * sy;
+        g.setColour(kDim);
+        g.fillRect(px - 7, py - 7, 14.0f, 14.0f);
+        g.setFont(mono(18.0f));
+        g.drawText(String(k + 1), int(px) + (x < 0 ? -34 : 14), int(py) - 10, 20, 20, Justification::centred);
+    }
+    float maxAmp = 1e-4f;
+    for (const auto& l : snap_.lanes) maxAmp = std::max(maxAmp, l.amp);
+    trailHead_ = (trailHead_ + 1) % kTrail;
+    for (int i = 0; i < spore::kLanes; ++i) {
+        const auto& l = snap_.lanes[size_t(i)];
+        const float px = cx + jlimit(-kRoomExtent, kRoomExtent, l.x) * sx;
+        const float py = cy - jlimit(-kRoomExtent, kRoomExtent, l.y) * sy;
+        auto& tr = trail_[size_t(i)];
+        if (!trailOn_[size_t(i)]) tr.fill({ px, py });  // first sight: no streak from the corner
+        tr[size_t(trailHead_)] = { px, py };
+        const bool sounding = l.amp > 1e-5f;
+        trailOn_[size_t(i)] = sounding;
+        if (!sounding) continue;
+        const float a = std::sqrt(l.amp / maxAmp);  // 0..1
+        const Colour col = kColour.interpolatedWith(kText, jlimit(0.0f, 1.0f, l.noise));
+        // trail: oldest faintest
+        for (int k = 1; k < kTrail; ++k) {
+            const auto& p0 = tr[size_t((trailHead_ + k) % kTrail)];
+            const auto& p1 = tr[size_t((trailHead_ + k + 1) % kTrail)];
+            g.setColour(col.withAlpha(0.25f * a * float(k) / kTrail));
+            g.drawLine(p0.x, p0.y, p1.x, p1.y, 1.0f + 2.0f * a);
+        }
+        const float r = 3.0f + 9.0f * a;
+        g.setColour(col.withAlpha(0.35f + 0.65f * a));
+        g.fillEllipse(px - r, py - r, 2 * r, 2 * r);
+        if (l.pulse > 0.05f) {  // a pulse: a ring that widens as it fades
+            const float rr = r + 4.0f + 18.0f * (1.0f - l.pulse);
+            g.setColour(kAccent.withAlpha(l.pulse));
+            g.drawEllipse(px - rr, py - rr, 2 * rr, 2 * rr, 2.0f);
+        }
+    }
+
+    // ---- partial bars: lane 1 left .. 64 right; playhead along the bottom ----
+    const float bw = float(kBarsW) / spore::kLanes;
+    const float barsTop = float(kFy + 40), barsH = float(kFh - 90);
+    for (int i = 0; i < spore::kLanes; ++i) {
+        const auto& l = snap_.lanes[size_t(i)];
+        const float a = jlimit(0.0f, 1.0f, std::sqrt(l.amp / maxAmp));
+        const float h = a * barsH;
+        g.setColour(l.pulse > 0.05f ? kColour.interpolatedWith(kAccent, l.pulse)
+                                    : kColour.interpolatedWith(kText, jlimit(0.0f, 1.0f, l.noise)));
+        if (h > 0.5f) g.fillRect(kBarsX + i * bw + 1.0f, barsTop + barsH - h, std::max(1.0f, bw - 2.0f), h);
+    }
+    if (snap_.pulses) {  // the pulse probability bell over the bars
+        Path bell;
+        for (int i = 0; i < spore::kLanes; ++i) {
+            const float x = kBarsX + (i + 0.5f) * bw, y = barsTop + barsH - snap_.chance[size_t(i)] * barsH;
+            if (i == 0) bell.startNewSubPath(x, y);
+            else bell.lineTo(x, y);
+        }
+        g.setColour(kAccent.withAlpha(0.8f));
+        g.strokePath(bell, PathStrokeType(2.0f));
+    }
+    g.setColour(kGrid);
+    g.drawLine(float(kBarsX), barsTop + barsH + 1.0f, float(kBarsX + kBarsW), barsTop + barsH + 1.0f, 1.0f);
+    if (snap_.duration > 0.0f) {
+        const float u = std::fmod(std::max(0.0f, snap_.playhead), snap_.duration) / snap_.duration;
+        g.setColour(snap_.gate ? kAccent : kDim);
+        g.fillRect(kBarsX + u * (kBarsW - 4), barsTop + barsH + 6.0f, 4.0f, 10.0f);
+    }
+
+    // ---- text: page, map, field / outputs, CPU ----
+    g.setFont(mono(24.0f));
+    g.setColour(kText);
+    const int page = jlimit(0, kPages - 1, int(paramPage_));
+    g.drawText(String(kPageNames[page]) + " " + String(page + 1) + "/" + String(kPages), kFx + 10, kFy + 6, 300, 28,
+               Justification::left);
+    const int field = jlimit(0, 4, int(processor_.params_.field.convertFrom0to1(processor_.params_.field.getValue()) + 0.5f));
+    g.drawText(String(kFieldNames[field]) + (snap_.quad ? "  QUAD" : "  STEREO"), kFx + kRoomW - 410, kFy + 6, 400, 28,
+               Justification::right);
+    if (snap_.pulses) {
+        auto& rp = processor_.params_.rate;
+        const int rate = jlimit(0, 7, int(rp.convertFrom0to1(rp.getValue()) + 0.5f));
+        g.setColour(kAccent);
+        g.drawText("PULSE " + String(kRateLabels[rate]) + "  " + kClockNames[int(processor_.activeClock())], kBarsX,
+                   kFy + 6, kBarsW, 28, Justification::left);
+    }
+    g.setColour(kColour);
+    g.drawText(map.name.toUpperCase() + "  " + String(map.lanes) + " partials  " + String(map.seconds, 1) + " s",
+               kBarsX, kFy + kFh - 34, kBarsW, 28, Justification::left);
+    g.setColour(kDim.brighter(0.5f));
+    g.setFont(mono(20.0f));
+    const String status = map.loading ? map.status : map.status.isNotEmpty() ? map.status : "cpu " + String(processor_.cpuLoad() * 100.0f, 0) + "%";
+    g.drawText(status, kFx + 10, kFy + kFh - 32, kRoomW - 20, 26, Justification::left);
+
+    // the SSP only runs modules that are patched: say so instead of looking broken
+    const uint32_t blocks = processor_.audioBlocks();
+    const double now = Time::getMillisecondCounterHiRes();
+    if (blocks != lastBlocks_) {
+        lastBlocks_ = blocks;
+        lastBlocksChange_ = now;
+    }
+    if (now - lastBlocksChange_ > 500.0) {
+        g.setColour(kAccent);
+        g.setFont(mono(34.0f));
+        g.drawText("not running - patch Out 1 / Out 2", kFx, kFy + 60, kRoomW, 40, Justification::centred);
+    }
+}
+
+// ---- about view ----
+
+AboutView::AboutView(PluginProcessor& p) : ssp::BaseEditor(&p) {
+}
+
+void AboutView::drawView(Graphics& g) {
+    ssp::BaseEditor::drawView(g);
+    g.setColour(kText);
+    g.setFont(mono(30.0f));
+    g.drawText("spore", kFx, kFy + 20, kFw, 40, Justification::left);
+    g.setFont(mono(22.0f));
+    g.setColour(kDim.brighter(0.6f));
+    g.drawMultiLineText(
+        "spectral-spatial voice: 64 partials moving through a quad room\n\n"
+        "inspired by Sumu by Madrona Labs (madronalabs.com) - an original design, no Sumu code\n"
+        "maps: .utu files (e.g. from Vutu) in " + PluginProcessor::mapsRoot() + "\n\n"
+        "ahabzutun/ssp-plugins - AGPL-3.0\nbuilt on TheTechnobear's SSP framework",
+        kFx, kFy + 100, kFw);
+}
+
+// ---- editor ----
+
+PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
+    main_ = std::make_shared<MainView>(p);
+    maps_ = std::make_shared<MapBrowser>(p, [this] { setView(V_MAIN); }, [this] { setView(V_MAKE); });
+    make_ = std::make_shared<MakeView>(p, [this] { setView(V_MAIN); });
+    about_ = std::make_shared<AboutView>(p);
+    addView(main_);  // order = V_MAIN, V_MAPS, V_MAKE, V_ABOUT
+    addView(maps_);
+    addView(make_);
+    addView(about_);
+
+    leftBtn_.setVisible(false);
+    rightBtn_.setVisible(false);
+    addAndMakeVisible(rightShiftBtn_);
+    addAndMakeVisible(leftShiftBtn_);
+
+    setView(V_MAIN);
+    setSize(1600, 480);
+}
+
+void PluginEditor::setView(unsigned newView) {
+    base_type::setView(newView);
+    switch (newView) {
+        case V_MAIN:
+            rightShiftBtn_.label("MAPS");
+            leftShiftBtn_.label("ABOUT");
+            break;
+        case V_MAPS:
+            rightShiftBtn_.label("LOAD");
+            leftShiftBtn_.label("BACK");
+            break;
+        case V_MAKE:
+            rightShiftBtn_.label("MAKE");
+            leftShiftBtn_.label("BACK");
+            break;
+        default:
+            rightShiftBtn_.label("BACK");
+            leftShiftBtn_.label("");
+            break;
+    }
+    leftShiftBtn_.setVisible(newView != V_ABOUT);
+    rightShiftBtn_.toFront(false);
+    leftShiftBtn_.toFront(false);
+    repaint();
+}
+
+// True on a release that should act: its press was seen here not long ago, and the other shift
+// button was not held at any point in between (both together open / close MIDI learn).
+bool PluginEditor::shiftAct(double& mine, double other, bool v) {
+    const double now = Time::getMillisecondCounterHiRes() / 1000.0;
+    const bool otherHeld = other > 0.0 && now - other < kShiftHoldS;
+    if (v) {
+        shiftCombo_ = otherHeld;
+        mine = now;
+        return false;
+    }
+    const bool act = mine > 0.0 && now - mine < kShiftHoldS && !shiftCombo_ && !otherHeld;
+    mine = 0.0;
+    if (!otherHeld) shiftCombo_ = false;
+    return act;
+}
+
+void PluginEditor::onRightShiftButton(bool v) {
+    ssp::BaseEditor::onRightShiftButton(v);  // button highlight only
+    if (!shiftAct(rsAt_, lsAt_, v)) return;  // act on a lone release
+    switch (view_) {
+        case V_MAIN: setView(V_MAPS); break;
+        case V_MAPS: maps_->loadSelected(); break;  // goes back to main (or on to the maker)
+        case V_MAKE: make_->make(); break;          // goes back to main once the map is made
+        default: setView(V_MAIN); break;
+    }
+}
+
+void PluginEditor::onLeftShiftButton(bool v) {
+    ssp::BaseEditor::onLeftShiftButton(v);
+    if (!shiftAct(lsAt_, rsAt_, v)) return;
+    switch (view_) {
+        case V_MAIN: setView(V_ABOUT); break;
+        case V_MAPS: setView(V_MAIN); break;
+        case V_MAKE: setView(V_MAPS); break;
+        default: break;
+    }
+}
