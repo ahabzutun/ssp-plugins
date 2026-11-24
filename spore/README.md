@@ -325,8 +325,14 @@ clearest maps; noisy and percussive sounds make cloudier ones, which can be beau
 ## CPU
 
 All 64 partials cost the most; *Count* is the quickest way down. FM (Index above 0) adds about a
-quarter; Ring and Shimmer cost next to nothing. Stereo saves little. The screen shows the load, bottom left
-(*cpu N %*, the share of each audio block's time).
+tenth; Ring and Shimmer cost next to nothing. Stereo saves little. The status line bottom left shows
+the average load (*cpu N %*, the share of each audio block's time over the last second).
+
+The title line shows this module's own CPU load on the right: *CPU 3.2%* is the average over the
+last second, *peak 9%* the slowest single audio block of the last two seconds (orange from 50%, red
+from 80%), and *CPU idle* when the module gets no audio (not patched). 100% would mean a block took
+as long as the audio it made. The SSP's own meter shows the whole patch block by block, so it jumps;
+these numbers are for this module alone, and steadier.
 
 ---
 

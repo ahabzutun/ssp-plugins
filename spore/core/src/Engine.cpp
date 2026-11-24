@@ -4,6 +4,11 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define SPORE_NEON 1
+#endif
+
 namespace spore {
 
 namespace {
@@ -568,7 +573,7 @@ void Engine::control() {
             // 0.35 ms late (0.7 ms apart at Image 1), as a phase offset of half of it each way
             const float side = dist > 1e-4f ? (ox / dist) * std::min(dist / 0.4f, 1.0f) : 0.0f;
             float half = kPi * playFreq * s.image * 0.0007f * side;  // = 2 pi f dt / 2
-            half = std::remainder(half, kTwoPi);                     // -pi .. pi
+            half = half - kTwoPi * std::floor(half * (1.0f / kTwoPi) + 0.5f);  // -pi .. pi (std::remainder is slow on the SSP)
             float hs, hc;
             sinCos(std::fabs(half), hs, hc);
             pc_[i] = hc;
@@ -603,6 +608,36 @@ void Engine::control() {
     }
 }
 
+#if SPORE_NEON
+// Four samples of one lane at a time (the SSP's Cortex-A17 and Apple's chips): the oscillator is
+// rotated by 1, 2, 3 and 4 steps from the last sample, so the four outputs come in one vector.
+struct Rot4 {
+    float32x4_t c, s;  // cos / sin of 1..4 steps
+    Rot4(float rc, float rs) {
+        const float c2 = rc * rc - rs * rs, s2 = 2.0f * rc * rs;
+        const float c3 = c2 * rc - s2 * rs, s3 = c2 * rs + s2 * rc;
+        const float c4 = c2 * c2 - s2 * s2, s4 = 2.0f * c2 * s2;
+        const float cv[4] = { rc, c2, c3, c4 }, sv[4] = { rs, s2, s3, s4 };
+        c = vld1q_f32(cv);
+        s = vld1q_f32(sv);
+    }
+};
+// the next four (cos, sin) after (vc, vs) (all lanes the last sample); returns them in C, S
+inline void step4(const Rot4& r, float32x4_t vc, float32x4_t vs, float32x4_t& C, float32x4_t& S) {
+    C = vmlsq_f32(vmulq_f32(vc, r.c), vs, r.s);
+    S = vmlaq_f32(vmulq_f32(vc, r.s), vs, r.c);
+}
+inline float32x4_t lastAll(float32x4_t v) { return vdupq_lane_f32(vget_high_f32(v), 1); }
+inline float32x4_t ramp4(float g, float d) {
+    const float v[4] = { g, g + d, g + 2.0f * d, g + 3.0f * d };
+    return vld1q_f32(v);
+}
+inline void mix4(float* o, float32x4_t x, float32x4_t& g, float32x4_t d) {
+    vst1q_f32(o, vmlaq_f32(vld1q_f32(o), x, g));
+    g = vaddq_f32(g, d);
+}
+#endif
+
 void Engine::render(float* const* out, int n) {
     const float pre = settings_.level * (1.0f + 4.0f * settings_.drive);  // level 0.5: a full map peaks near 0.8
     int done = 0;
@@ -631,11 +666,74 @@ void Engine::render(float* const* out, int n) {
             const float pc = pc_[i], ps = ps_[i];
             float g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3];
             const float d0 = dg[0], d1 = dg[1], d2 = dg[2], d3 = dg[3];
+            int j = 0;
+#if SPORE_NEON
+            const int m4 = m & ~3;
+            const Rot4 rot(cr, sr);
+            float32x4_t vc = vdupq_n_f32(c), vs = vdupq_n_f32(sn);
+            float32x4_t G0 = ramp4(g0, d0), G1 = ramp4(g1, d1), G2 = ramp4(g2, d2), G3 = ramp4(g3, d3);
+            const float32x4_t D0 = vdupq_n_f32(4.0f * d0), D1 = vdupq_n_f32(4.0f * d1), D2 = vdupq_n_f32(4.0f * d2),
+                              D3 = vdupq_n_f32(4.0f * d3);
+            // L / R: the lane's left (late) and right (early) signals for four samples, into the outputs
+            auto out4 = [&](float32x4_t L, float32x4_t R) {
+                mix4(o0 + j, L, G0, D0);
+                mix4(o1 + j, R, G1, D1);
+                mix4(o2 + j, L, G2, D2);
+                mix4(o3 + j, R, G3, D3);
+            };
+            auto back = [&] {  // the vector state back into the scalars, for the last samples
+                c = vgetq_lane_f32(vc, 3);
+                sn = vgetq_lane_f32(vs, 3);
+                g0 = vgetq_lane_f32(G0, 0);
+                g1 = vgetq_lane_f32(G1, 0);
+                g2 = vgetq_lane_f32(G2, 0);
+                g3 = vgetq_lane_f32(G3, 0);
+            };
+#endif
             if (modOn_[i]) {  // with the modulator (and the noise band)
                 float mc = mc_[i], ms = ms_[i];
                 const float mcr = mrc_[i], msr = mrs_[i];
                 const float index = 3.0f * settings_.modIndex;
-                for (int j = 0; j < m; ++j) {
+#if SPORE_NEON
+                {
+                    const Rot4 mrot(mcr, msr);
+                    float32x4_t vmc = vdupq_n_f32(mc), vms = vdupq_n_f32(ms);
+                    const float32x4_t one = vdupq_n_f32(1.0f);
+                    for (; j < m4; j += 4) {
+                        float ev[4];
+                        for (int k = 0; k < 4; ++k) {
+                            ns ^= ns << 13;
+                            ns ^= ns >> 17;
+                            ns ^= ns << 5;
+                            lp += a * (float(int32_t(ns)) * 4.6566129e-10f - lp);
+                            ev[k] = sine + nz * lp;
+                        }
+                        float32x4_t C, S, MC, MS;
+                        step4(rot, vc, vs, C, S);
+                        step4(mrot, vmc, vms, MC, MS);
+                        vc = lastAll(C), vs = lastAll(S), vmc = lastAll(MC), vms = lastAll(MS);
+                        const float32x4_t x = vmulq_n_f32(MS, index), x2 = vmulq_f32(x, x);
+                        float32x4_t t = vmlsq_n_f32(one, x2, 1.0f / 110.0f);  // the series as in the scalar loop
+                        t = vmlsq_f32(one, vmulq_n_f32(x2, 1.0f / 72.0f), t);
+                        t = vmlsq_f32(one, vmulq_n_f32(x2, 1.0f / 42.0f), t);
+                        t = vmlsq_f32(one, vmulq_n_f32(x2, 1.0f / 20.0f), t);
+                        t = vmlsq_f32(one, vmulq_n_f32(x2, 1.0f / 6.0f), t);
+                        const float32x4_t sx = vmulq_f32(x, t);
+                        float32x4_t u = vmlsq_n_f32(one, x2, 1.0f / 90.0f);
+                        u = vmlsq_f32(one, vmulq_n_f32(x2, 1.0f / 56.0f), u);
+                        u = vmlsq_f32(one, vmulq_n_f32(x2, 1.0f / 30.0f), u);
+                        u = vmlsq_f32(one, vmulq_n_f32(x2, 1.0f / 12.0f), u);
+                        const float32x4_t cx = vmlsq_f32(one, vmulq_n_f32(x2, 0.5f), u);
+                        const float32x4_t car = vmlaq_f32(vmulq_f32(S, cx), C, sx), carC = vmlsq_f32(vmulq_f32(C, cx), S, sx);
+                        const float32x4_t E = vld1q_f32(ev), cp = vmulq_n_f32(car, pc);
+                        out4(vmulq_f32(vmlsq_n_f32(cp, carC, ps), E), vmulq_f32(vmlaq_n_f32(cp, carC, ps), E));
+                    }
+                    mc = vgetq_lane_f32(vmc, 3);
+                    ms = vgetq_lane_f32(vms, 3);
+                    back();
+                }
+#endif
+                for (; j < m; ++j) {
                     const float nc = c * cr - sn * sr;
                     sn = c * sr + sn * cr;
                     c = nc;
@@ -666,7 +764,17 @@ void Engine::render(float* const* out, int n) {
                 mc_[i] = mc;
                 ms_[i] = ms;
             } else if (nz == 0.0f) {  // pure sines: no noise to run
-                for (int j = 0; j < m; ++j) {
+#if SPORE_NEON
+                for (; j < m4; j += 4) {
+                    float32x4_t C, S;
+                    step4(rot, vc, vs, C, S);
+                    vc = lastAll(C), vs = lastAll(S);
+                    const float32x4_t sp = vmulq_n_f32(S, pc);
+                    out4(vmulq_n_f32(vmlsq_n_f32(sp, C, ps), sine), vmulq_n_f32(vmlaq_n_f32(sp, C, ps), sine));
+                }
+                back();
+#endif
+                for (; j < m; ++j) {
                     const float nc = c * cr - sn * sr;
                     sn = c * sr + sn * cr;
                     c = nc;
@@ -681,7 +789,25 @@ void Engine::render(float* const* out, int n) {
                     g3 += d3;
                 }
             } else {
-                for (int j = 0; j < m; ++j) {
+#if SPORE_NEON
+                for (; j < m4; j += 4) {
+                    float ev[4];
+                    for (int k = 0; k < 4; ++k) {
+                        ns ^= ns << 13;
+                        ns ^= ns >> 17;
+                        ns ^= ns << 5;
+                        lp += a * (float(int32_t(ns)) * 4.6566129e-10f - lp);
+                        ev[k] = sine + nz * lp;
+                    }
+                    float32x4_t C, S;
+                    step4(rot, vc, vs, C, S);
+                    vc = lastAll(C), vs = lastAll(S);
+                    const float32x4_t E = vld1q_f32(ev), sp = vmulq_n_f32(S, pc);
+                    out4(vmulq_f32(vmlsq_n_f32(sp, C, ps), E), vmulq_f32(vmlaq_n_f32(sp, C, ps), E));
+                }
+                back();
+#endif
+                for (; j < m; ++j) {
                     const float nc = c * cr - sn * sr;
                     sn = c * sr + sn * cr;
                     c = nc;

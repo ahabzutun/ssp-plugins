@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "StateLink.h"
+#include "CpuMeter.h"
 #include "ssp/BaseProcessor.h"
 #include "spore/Analyse.h"
 #include "spore/Engine.h"
@@ -86,6 +87,12 @@ PARAMETER_ID(notes)    // what a MIDI note does: gate + pitch / pitch / off
 }  // namespace ID
 
 class PluginProcessor : public ssp::BaseProcessor {
+public:
+    const CpuMeter& cpuMeter() const { return cpuMeter_; }  // this module's audio time (CpuMeter.h)
+
+private:
+    CpuMeter cpuMeter_;
+
 public:
     explicit PluginProcessor();
     explicit PluginProcessor(const AudioProcessor::BusesProperties& ioLayouts,
@@ -173,7 +180,7 @@ public:
     };
     void uiSnapshot(Snapshot& s);  // latest state, copied under a short lock
     uint32_t audioBlocks() const { return audioBlocks_.load(std::memory_order_relaxed); }
-    float cpuLoad() const { return cpu_.load(std::memory_order_relaxed); }  // share of the block's time
+    float cpuLoad() const { return cpuMeter_.average(); }  // share of the block's time, last second
     enum ClockSource { CLK_INTERNAL, CLK_INPUT, CLK_MIDI };
     ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
     bool midiStopped() const { return midiStopped_.load(std::memory_order_relaxed); }
@@ -286,7 +293,6 @@ private:
     juce::SpinLock snapLock_;
     Snapshot snap_;
     std::atomic<uint32_t> audioBlocks_{ 0 };  // the SSP only runs patched modules
-    std::atomic<float> cpu_{ 0.0f };
     std::atomic<int> activeClock_{ CLK_INTERNAL };
 
     // made last, stopped first

@@ -262,6 +262,7 @@ int PluginProcessor::rateTicks(int choice) {
 
 void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPerBlock) {
     BaseProcessor::prepareToPlay(newSampleRate, estimatedSamplesPerBlock);
+    cpuMeter_.prepare(newSampleRate);
     sampleRate_ = float(newSampleRate);
     engine_.prepare(sampleRate_);
     trigLength_ = std::max(1, int(sampleRate_ * 0.005f));  // 5 ms trigger pulses
@@ -643,7 +644,7 @@ void PluginProcessor::uiSnapshot(Snapshot& s) {
 // ---- audio ----
 
 void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMessages) {
-    const auto started = std::chrono::steady_clock::now();
+    CpuMeter::Scope cpuScope(cpuMeter_, buffer.getNumSamples());
     BaseProcessor::processBlock(buffer, midiMessages);
     audioBlocks_.fetch_add(1, std::memory_order_relaxed);
     const int sz = std::min(buffer.getNumSamples(), kMaxBlock);
@@ -884,10 +885,6 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             snap_.pulseCount = pulsesFired_.load(std::memory_order_relaxed);
         }
     }
-
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    const float load = float(took * sampleRate_ / std::max(1, sz));
-    cpu_.store(0.9f * cpu_.load(std::memory_order_relaxed) + 0.1f * load, std::memory_order_relaxed);
 }
 
 AudioProcessorEditor* PluginProcessor::createEditor() {
