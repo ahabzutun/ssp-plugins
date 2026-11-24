@@ -204,17 +204,40 @@ int Engine::pulse() {
     return fired;
 }
 
-// The partials as they sound now (map values after slew), normalised so the loudest is 1.
+// The partials as they sound now (map values after slew). Their loudness (sqrt of the summed
+// squares) is set to 1, as maps are normalised (Map.cpp), but by at most x4 / at least x1/4, so a
+// quiet moment comes up to the map's level without a dense one going over it.
 void Engine::capture() {
-    float peak = 0.0f;
-    for (int l = 0; l < kLanes; ++l) peak = std::max(peak, ma_[size_t(l)]);
-    fzEmpty_ = peak <= 1e-6f;
-    const float norm = fzEmpty_ ? 1.0f : 1.0f / peak;
+    double e = 0.0;
+    for (int l = 0; l < kLanes; ++l) e += double(ma_[size_t(l)]) * ma_[size_t(l)];
+    const float loud = float(std::sqrt(e));
+    fzEmpty_ = loud <= 1e-5f;
+    const float norm = fzEmpty_ ? 1.0f : std::clamp(1.0f / loud, 0.25f, 4.0f);
     for (int l = 0; l < kLanes; ++l) {
         fzF_[size_t(l)] = mf_[size_t(l)];
         fzA_[size_t(l)] = ma_[size_t(l)] * norm;
         fzB_[size_t(l)] = mb_[size_t(l)];
     }
+}
+
+void Engine::frozenSpectrum(float* f, float* a, float* b) const {
+    for (int l = 0; l < kLanes; ++l) {
+        f[l] = fzF_[size_t(l)];
+        a[l] = fzEmpty_ ? 0.0f : fzA_[size_t(l)];
+        b[l] = fzB_[size_t(l)];
+    }
+}
+
+void Engine::restoreFrozen(const float* f, const float* a, const float* b) {
+    float loud = 0.0f;
+    for (int l = 0; l < kLanes; ++l) {
+        fzF_[size_t(l)] = f[l];
+        fzA_[size_t(l)] = a[l];
+        fzB_[size_t(l)] = b[l];
+        loud += a[l];
+    }
+    fzEmpty_ = loud <= 0.0f;
+    frozen_ = !fzEmpty_;  // FREEZE stays on only if the setting says so (next control frame)
 }
 
 void Engine::homes() {

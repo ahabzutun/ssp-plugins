@@ -58,7 +58,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
         return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);
     };
     addButtonPage(b(pr.gateBtn, kColour, true), b(pr.hold, kAccent, false), b(pr.reset, kColour, true),
-                  b(pr.freeze, kAccent, false), b(pr.quad, kAccent, false), b(pr.pulse, kAccent, false), nullptr, nullptr);
+                  b(pr.freeze, kAccent, false), b(pr.quad, kAccent, false), b(pr.pulse, kAccent, false), b(pr.saveBtn, kColour, true), nullptr);
 }
 
 void MainView::drawView(Graphics& g) {
@@ -132,6 +132,15 @@ void MainView::drawView(Graphics& g) {
                                     : kColour.interpolatedWith(kText, jlimit(0.0f, 1.0f, l.noise)));
         if (h > 0.5f) g.fillRect(kBarsX + i * bw + 1.0f, barsTop + barsH - h, std::max(1.0f, bw - 2.0f), h);
     }
+    if (snap_.frozen) {  // the frozen spectrum: still outlines; the filled bars show how it sounds now
+        float fzMax = 1e-6f;
+        for (float a : snap_.fzA) fzMax = std::max(fzMax, a);
+        g.setColour(kText.withAlpha(0.5f));
+        for (int i = 0; i < spore::kLanes; ++i) {
+            const float h = std::sqrt(snap_.fzA[size_t(i)] / fzMax) * barsH;
+            if (h > 0.5f) g.drawRect(kBarsX + i * bw + 1.0f, barsTop + barsH - h, std::max(1.0f, bw - 2.0f), h, 1.0f);
+        }
+    }
     if (snap_.pulses) {  // the pulse probability bell over the bars
         Path bell;
         for (int i = 0; i < spore::kLanes; ++i) {
@@ -187,7 +196,8 @@ void MainView::drawView(Graphics& g) {
                kBarsX, kFy + kFh - 34, kBarsW, 28, Justification::left);
     g.setColour(kDim.brighter(0.5f));
     g.setFont(mono(20.0f));
-    const String status = map.loading ? map.status : map.status.isNotEmpty() ? map.status : "cpu " + String(processor_.cpuLoad() * 100.0f, 0) + "%";
+    const String saved = processor_.saveStatus();
+    const String status = saved.isNotEmpty() ? saved : map.loading ? map.status : map.status.isNotEmpty() ? map.status : "cpu " + String(processor_.cpuLoad() * 100.0f, 0) + "%";
     g.drawText(status, kFx + 10, kFy + kFh - 32, kRoomW - 20, 26, Justification::left);
 
     // the SSP only runs modules that are patched: say so instead of looking broken

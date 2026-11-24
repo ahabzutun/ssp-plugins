@@ -14,6 +14,7 @@ constexpr float kTrigHysteresis = 0.1f;  // falls below this to re-arm
 const char* kMidiInTag = "MIDI_IN";           // written by ssp::BaseProcessor
 const char* kMidiInNameTag = "MIDI_IN_NAME";  // added here: reconnect by name
 const char* kMapTag = "SPORE_MAP";            // path of the loaded .utu ("" = built-in)
+const char* kFrozenTag = "SPORE_FROZEN";        // the frozen spectrum: 64 freqs, 64 amps, 64 bandwidths
 
 bool edge(float v, bool& high) {
     if (!high && v > kTrigThreshold) {
@@ -82,7 +83,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
         sendMidiMessagesNow(b);
     };
     hooks.processor = this;
-    hooks.skip = { "gatebtn", "reset" };  // momentary buttons are not part of a snapshot
+    hooks.skip = { "gatebtn", "reset", "savebtn" };  // momentary buttons are not part of a snapshot
     stateLink_ = std::make_unique<StateLink>("spore", std::move(hooks));
 }
 
@@ -93,6 +94,10 @@ PluginProcessor::~PluginProcessor() {
     {
         std::lock_guard<std::mutex> guard(makerMutex_);
         if (maker_.joinable()) maker_.join();  // the analysis sees quit_ and stops
+    }
+    {
+        std::lock_guard<std::mutex> guard(saverMutex_);
+        if (saver_.joinable()) saver_.join();
     }
     {
         std::lock_guard<std::mutex> guard(loaderMutex_);
@@ -151,7 +156,8 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       filtMode(*apvt.getParameter(ID::filtmode)),
       cutoff(*apvt.getParameter(ID::cutoff)),
       slope(*apvt.getParameter(ID::slope)),
-      reso(*apvt.getParameter(ID::reso)) {
+      reso(*apvt.getParameter(ID::reso)),
+      saveBtn(*apvt.getParameter(ID::savebtn)) {
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -224,6 +230,9 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     f(ID::cutoff, "Cutoff oct", -2.0f, 8.0f, 4.0f, 0.01f);
     f(ID::slope, "Slope dB", 6.0f, 48.0f, 24.0f, 6.0f);
     f(ID::reso, "Reso", 0.0f, 1.0f, 0.0f, 0.01f);
+    params.add(std::make_unique<BaseBoolParameter>(ID::savebtn, "Save", false, [this](const String&, bool on) {
+        if (on) saveFrozenAsync();
+    }));
     // Parameters added after the first release go HERE, at the end: the SSP stores MIDI mappings
     // by parameter position, so inserting one earlier moves every mapping after it.
     return params;
@@ -434,14 +443,103 @@ void PluginProcessor::makeMapJob(String wav, spore::AnalyseSettings settings) {
     make_.status = status;
 }
 
+// ---- saving a freeze ----
+
+String PluginProcessor::saveStatus() const {
+    std::lock_guard<std::mutex> l(saveMutex_);
+    if (saving_.load()) return saveStatus_;
+    return Time::getMillisecondCounterHiRes() - saveStatusAt_ < 8000.0 ? saveStatus_ : String();
+}
+
+void PluginProcessor::saveFrozenAsync() {
+    Snapshot snap;
+    uiSnapshot(snap);
+    auto say = [this](const String& text) {
+        std::lock_guard<std::mutex> l(saveMutex_);
+        saveStatus_ = text;
+        saveStatusAt_ = Time::getMillisecondCounterHiRes();
+    };
+    bool any = false;
+    for (float a : snap.fzA) any = any || a > 0.0f;
+    if (!snap.frozen || !any) {
+        say("nothing frozen - press FREEZE while it sounds, then SAVE");
+        return;
+    }
+    std::lock_guard<std::mutex> guard(saverMutex_);
+    if (saving_.exchange(true)) return;  // one at a time
+    say("saving ...");
+    if (saver_.joinable()) saver_.join();
+    saver_ = std::thread([this, snap, name = mapInfo().name] { saveFrozenJob(snap, name); });
+}
+
+// <maps>/frozen/<map>-frozen-<n>.utu (load it from MAPS: a steady sound) and
+// <samples>/spore/<map>-frozen-<n>.wav (4 s with the gate held, then the decay; stereo, 24 bit)
+void PluginProcessor::saveFrozenJob(Snapshot snap, String mapName) {
+    String status;
+    const File mapsDir = File(mapsRoot()).getChildFile("frozen");
+    const File wavDir = File(samplesRoot()).getChildFile("spore");
+    mapsDir.createDirectory();
+    wavDir.createDirectory();
+    String base = File::createLegalFileName(mapName.isEmpty() ? String("spore") : mapName).replaceCharacter(' ', '-');
+    int k = 1;
+    while (k < 10000 && (mapsDir.getChildFile(base + "-frozen-" + String(k) + ".utu").exists() ||
+                         wavDir.getChildFile(base + "-frozen-" + String(k) + ".wav").exists()))
+        ++k;
+    const String name = base + "-frozen-" + String(k);
+
+    spore::Analysis an;
+    an.tracks = spore::frozenTracks(snap.fzF.data(), snap.fzA.data(), snap.fzB.data(), 2.0f);
+    an.fundamental = snap.fundamental;
+    an.seconds = 2.0f;
+    std::string err;
+    const File utu = mapsDir.getChildFile(name + ".utu");
+    const File wav = wavDir.getChildFile(name + ".wav");
+    spore::Map map;
+    if (!spore::writeUtu(utu.getFullPathName().toStdString(), an, name.toStdString(), spore::AnalyseSettings{}, err) ||
+        !spore::buildMap(an.tracks, an.fundamental, name.toStdString(), map, err)) {
+        status = "save failed: " + String(err);
+    } else {
+        std::vector<float> l, r;
+        spore::renderSteady(map, snap.settings, 4.0f, jlimit(0.2f, 4.0f, snap.settings.decay), sampleRate_, l, r);
+        if (spore::writeWav24(wav.getFullPathName().toStdString(), l, r, sampleRate_, err))
+            status = "saved " + name + ": map in MAPS > frozen, WAV in " + wavDir.getFullPathName();
+        else
+            status = "map saved (" + name + "), WAV failed: " + String(err);
+    }
+    fprintf(stderr, "spore: %s\n", status.toRawUTF8());
+    std::lock_guard<std::mutex> l(saveMutex_);
+    saveStatus_ = status;
+    saveStatusAt_ = Time::getMillisecondCounterHiRes();
+    saving_.store(false);
+}
+
 // ---- state ----
 
 void PluginProcessor::customToXml(XmlElement* xml) {
     xml->setAttribute(kMapTag, mapInfo().path);
+    // the frozen spectrum, so a saved patch comes back with the same freeze
+    Snapshot snap;
+    uiSnapshot(snap);
+    if (snap.frozen) {
+        String text;
+        for (const auto* arr : { &snap.fzF, &snap.fzA, &snap.fzB })
+            for (float v : *arr) text << String(v, 6) << " ";
+        xml->setAttribute(kFrozenTag, text.trim());
+    }
 }
 
 void PluginProcessor::customFromXml(XmlElement* xml) {
     loadMapAsync(xml->getStringAttribute(kMapTag));
+    StringArray parts;
+    parts.addTokens(xml->getStringAttribute(kFrozenTag), " ", "");
+    if (parts.size() == 3 * spore::kLanes) {
+        for (int l = 0; l < spore::kLanes; ++l) {
+            restoreF_[size_t(l)] = parts[l].getFloatValue();
+            restoreA_[size_t(l)] = parts[spore::kLanes + l].getFloatValue();
+            restoreB_[size_t(l)] = parts[2 * spore::kLanes + l].getFloatValue();
+        }
+        restorePending_.store(true);
+    }
 }
 
 String PluginProcessor::midiInNameFor(const String& id) {
@@ -519,6 +617,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     audioBlocks_.fetch_add(1, std::memory_order_relaxed);
     const int sz = std::min(buffer.getNumSamples(), kMaxBlock);
     applyPendingMap();
+    if (restorePending_.exchange(false)) engine_.restoreFrozen(restoreF_.data(), restoreA_.data(), restoreB_.data());
 
     // MIDI notes (last-note priority), at the start of the block
     const uint32_t w = noteWrite_.load(std::memory_order_acquire);
@@ -736,6 +835,9 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             snap_.frozen = engine_.frozen();
             snap_.filter = int(s.filter);
             snap_.cutoffHz = cutoffHz;
+            engine_.frozenSpectrum(snap_.fzF.data(), snap_.fzA.data(), snap_.fzB.data());
+            snap_.fundamental = engine_.fundamental();
+            snap_.settings = s;
             for (int l = 0; l < spore::kLanes; ++l) snap_.chance[size_t(l)] = s.pulses ? engine_.pulseChance(l) : 0.0f;
             snap_.pulseCount = pulsesFired_.load(std::memory_order_relaxed);
         }

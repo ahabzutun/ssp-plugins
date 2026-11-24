@@ -52,7 +52,7 @@ writes, so maps made with Vutu work here too.
 | cpu 18%                                                | RECORDS 61 partials 10 s |
 +--------------------------------------------------------+--------------------------+
  [ Pitch ] [ Fine ct ] [ Time ] [ Position ]        [GATE][FREEZE][RESET][STILL]
-                                                    [QUAD][PULSE]
+                                                    [QUAD][PULSE][SAVE]
 ```
 
 **The room** (left; it zooms out when Scale is above 1), seen from above with the front at the top: the listener in the middle, the
@@ -184,16 +184,34 @@ A lowpass at 2–4 octaves is the quickest cure for harsh highs, especially on b
 - *Seed*: the dice for random homes, drift and pulses: the same seed gives the same behaviour.
 
 **Buttons**: **GATE** (held = gate high), **FREEZE** (see below), **RESET** (partials home), **STILL** (the partials stop moving in the room), **QUAD** (on =
-four outputs, off = stereo on Out 1 and 2), **PULSE** (pulses on). FREEZE and STILL show in orange
+four outputs, off = stereo on Out 1 and 2), **PULSE** (pulses on), **SAVE** (the frozen spectrum as a map
+and a WAV, see below). FREEZE and STILL show in orange
 at the top of the screen while they are on.
 
-**FREEZE** captures the partials as they sound at that moment (pitch, level, noise; the loudest set
-to full level) and makes that snapshot the sound: a new instrument. Gates, MIDI notes and pulses
+**FREEZE** captures the partials as they sound at that moment (pitch, level, noise; brought to the
+same loudness as the map plays at, so a quiet moment comes up and a dense one does not get louder)
+and makes that snapshot the sound: a new instrument. Gates, MIDI notes and pulses
 play it; V/Oct, MIDI notes and Pitch transpose it; the filter, tilt, space and modulation shape it.
 Time, Position and Loop no longer matter, and a new gate does not restart anything. Switch FREEZE
 off and on again (or send a new rising edge into the **Freeze** input) for a new snapshot. Freeze
 while the map sounds: if it is silent at that moment, Spore keeps listening and captures as soon
 as something sounds.
+
+What stays still and what moves: the snapshot fixes *which* partials there are and their balance.
+How loud each one sounds right now still moves with gates and pulses, the LPG, its distance from
+you as the field moves it (Distance, Air) and the filter. The bars show the live level; while
+frozen, the snapshot itself is drawn as still outlines behind them. For a fully still sound: STILL
+on (or Speed 0), PULSE off, a held gate.
+
+**SAVE** (soft button 7, while frozen) keeps the snapshot two ways:
+- as a map, `/media/BOOT/spore/maps/frozen/<map>-frozen-<n>.utu`: load it from MAPS (folder
+  *frozen*) to play that spectrum again any time, also with FREEZE off;
+- as a sample, `/media/BOOT/samples/spore/<map>-frozen-<n>.wav`: 4 s with the gate held plus the
+  decay, as it sounds now (space, filter, modulation; pulses left out), stereo, 24 bit, normalised
+  to −1 dBFS. Use it in Hypha's pack maker, Surge's kit maker, GRID, or Spore's own map maker.
+
+The bottom of the screen says what was saved. A saved patch also keeps the freeze: it comes back
+frozen with the same snapshot.
 
 **Shift buttons**: right shift **MAPS**, left shift **ABOUT**. Both together open the SSP's system
 screen (MIDI settings and MIDI learn).

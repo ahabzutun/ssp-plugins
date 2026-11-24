@@ -240,7 +240,26 @@ bool buildMap(const std::vector<Track>& tracksIn, float fundamental, const std::
         error = "no audible partials";
         return false;
     }
-    for (float& a : m.amp) a /= peak;
+    // loudness, not peak: the energy of all partials together (sqrt of the summed squares) averaged
+    // over the frames that sound, set to 1. So every map, and every frozen moment of a map, plays
+    // at about the same level whatever its number of partials.
+    double sum = 0.0;
+    int counted = 0;
+    std::vector<float> frameLoud(size_t(m.frames), 0.0f);
+    float loudest = 0.0f;
+    for (int fr = 0; fr < m.frames; ++fr) {
+        double e = 0.0;
+        for (int l = 0; l < kLanes; ++l) e += double(m.a(fr, l)) * m.a(fr, l);
+        frameLoud[size_t(fr)] = float(std::sqrt(e));
+        loudest = std::max(loudest, frameLoud[size_t(fr)]);
+    }
+    for (float v : frameLoud)
+        if (v > 0.1f * loudest) {
+            sum += v;
+            ++counted;
+        }
+    const float norm = counted > 0 && sum > 0.0 ? float(double(counted) / sum) : 1.0f / peak;
+    for (float& a : m.amp) a *= norm;
 
     // lanes low to high by amplitude-weighted mean pitch; empty lanes last
     std::vector<int> order(kLanes);

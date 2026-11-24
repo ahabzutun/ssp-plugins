@@ -15,6 +15,7 @@
 #include "ssp/BaseProcessor.h"
 #include "spore/Analyse.h"
 #include "spore/Engine.h"
+#include "spore/Freeze.h"
 
 using namespace juce;
 
@@ -78,6 +79,7 @@ PARAMETER_ID(filtmode)
 PARAMETER_ID(cutoff)   // octaves above the played fundamental
 PARAMETER_ID(slope)
 PARAMETER_ID(reso)
+PARAMETER_ID(savebtn)  // momentary: save the frozen spectrum as a map and a WAV
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -118,6 +120,7 @@ public:
         Parameter &modMode, &ratio, &index;
         Parameter &shimmer, &midiClk, &clockIn;
         Parameter &filtMode, &cutoff, &slope, &reso;
+        Parameter &saveBtn;
     } params_;
 
     static BusesProperties getBusesProperties() {
@@ -149,6 +152,10 @@ public:
     MakeInfo makeInfo() const;
     bool makeMapAsync(const String& wav, const spore::AnalyseSettings& settings);  // false while one runs
 
+    // ---- saving a freeze: <maps>/frozen/<name>.utu and <samples>/spore/<name>.wav ----
+    void saveFrozenAsync();
+    String saveStatus() const;  // what the last save did ("" after a while)
+
     // ---- for the UI ----
     struct Snapshot {
         std::array<spore::Engine::Lane, spore::kLanes> lanes{};
@@ -156,6 +163,9 @@ public:
         bool gate = false, quad = true, pulses = false, frozen = false;
         int filter = 0;        // spore::Filter
         float cutoffHz = 0.0f;
+        std::array<float, spore::kLanes> fzF{}, fzA{}, fzB{};  // the frozen spectrum (amp 0 = none)
+        float fundamental = 110.0f;
+        spore::Settings settings;
         std::array<float, spore::kLanes> chance{};  // the pulse bell
         uint32_t pulseCount = 0;                    // rounds that fired something
     };
@@ -204,6 +214,16 @@ private:
     void loadMapJob(String path);
     void applyPendingMap();
     void makeMapJob(String wav, spore::AnalyseSettings settings);
+    void saveFrozenJob(Snapshot snap, String mapName);
+    std::thread saver_;
+    std::mutex saverMutex_;
+    mutable std::mutex saveMutex_;
+    String saveStatus_;
+    double saveStatusAt_ = 0.0;
+    std::atomic<bool> saving_{ false };
+    // a capture from a saved patch, put back on the audio thread
+    std::array<float, spore::kLanes> restoreF_{}, restoreA_{}, restoreB_{};
+    std::atomic<bool> restorePending_{ false };
     std::thread maker_;
     std::mutex makerMutex_;
     mutable std::mutex makeMutex_;

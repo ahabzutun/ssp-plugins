@@ -118,6 +118,10 @@ public:
     float playhead() const { return head_[0]; }  // seconds since the gate (lane 0)
     bool gateHigh() const { return gate_; }
     bool frozen() const { return frozen_; }
+    // the captured partials (64 each; amplitude 0 = none), and putting a saved capture back (audio
+    // thread; FREEZE must be on in the settings for it to play)
+    void frozenSpectrum(float* freq, float* amp, float* bw) const;
+    void restoreFrozen(const float* freq, const float* amp, const float* bw);
 
 private:
     void control();  // one control frame

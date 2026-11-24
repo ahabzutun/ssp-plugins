@@ -10,6 +10,8 @@
 
 #include "spore/Analyse.h"
 #include "spore/Engine.h"
+#include "spore/Freeze.h"
+#include "kette/Kit.h"
 
 using namespace spore;
 
@@ -75,14 +77,18 @@ static Engine make(const Map& m, const Settings& s) {
 int main() {
     const Map harmonic = makeHarmonicMap(110.0f, 48, 4.0f);
 
-    test("harmonic map: 48 lanes, low to high, normalised", [&] {
+    test("harmonic map: 48 lanes, low to high, loudness normalised", [&] {
         CHECK(harmonic.lanes == 48);
         CHECK(harmonic.frames == 801);
         CHECK(std::abs(harmonic.f(10, 0) - 110.0f) < 0.01f);
         CHECK(std::abs(harmonic.f(10, 47) - 48 * 110.0f) < 0.1f);
-        float peak = 0.0f;
-        for (float a : harmonic.amp) peak = std::max(peak, a);
-        CHECK(std::abs(peak - 1.0f) < 1e-5f);
+        double mean = 0.0;  // sqrt of the summed squares per frame, averaged: 1
+        for (int fr = 0; fr < harmonic.frames; ++fr) {
+            double e = 0.0;
+            for (int l = 0; l < kLanes; ++l) e += double(harmonic.a(fr, l)) * harmonic.a(fr, l);
+            mean += std::sqrt(e);
+        }
+        CHECK(std::abs(mean / harmonic.frames - 1.0) < 0.02);
         CHECK(harmonic.a(10, 48) == 0.0f);
     });
 
@@ -99,8 +105,7 @@ int main() {
         CHECK(m.lanes == 2);
         CHECK(m.frames == 201);
         CHECK(std::abs(m.f(100, 0) - 220.0f) < 0.01f);  // lowest lane first
-        CHECK(std::abs(m.a(100, 0) - 1.0f) < 1e-5f);    // peak 2 -> 1
-        CHECK(std::abs(m.a(100, 1) - 0.25f) < 1e-5f);
+        CHECK(std::abs(m.a(100, 1) / m.a(100, 0) - 0.25f) < 1e-4f);  // 0.5 against 2: balance kept
         CHECK(std::abs(m.b(100, 1) - 0.2f) < 1e-5f);
     });
 
@@ -420,6 +425,44 @@ int main() {
         const float a0 = e.lanes()[0].amp;
         run(e, 48000 * 2);  // and then it holds
         CHECK(std::abs(e.lanes()[0].amp - a0) < 1e-4f);
+    });
+
+    test("save a freeze: steady tracks -> a map that plays the same partials -> a 24-bit WAV", [&] {
+        Settings s = still();
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 24000);
+        s.hold = true;
+        e.set(s);
+        run(e, 64);
+        float f[kLanes], a[kLanes], b[kLanes];
+        e.frozenSpectrum(f, a, b);
+        double loud = 0.0;
+        for (float v : a) loud += double(v) * v;
+        CHECK(std::abs(std::sqrt(loud) - 1.0) < 0.01);  // loudness 1, like a map
+        const auto tracks = frozenTracks(f, a, b, 2.0f);
+        CHECK(tracks.size() == 48);
+        Map m;
+        std::string err;
+        CHECK(buildMap(tracks, harmonic.fundamental, "frozen", m, err));
+        CHECK(std::abs(m.f(50, 3) - f[3]) < 0.01f && std::abs(m.a(50, 3) / m.a(50, 0) - a[3] / a[0]) < 1e-3f);
+        std::vector<float> l, r;
+        renderSteady(m, s, 1.0f, 0.5f, 48000.0f, l, r);
+        float peak = 0.0f;
+        for (size_t i = 0; i < l.size(); ++i) peak = std::max({peak, std::abs(l[i]), std::abs(r[i])});
+        CHECK(l.size() == 72000 && std::abs(peak - 0.89f) < 1e-3f);
+        const std::string path = "/tmp/spore-test-freeze.wav";
+        CHECK(writeWav24(path, l, r, 48000.0f, err));
+        kette::Sample back;
+        CHECK(kette::loadWav(path, back, err));
+        CHECK(back.data.size() == 72000 && back.sampleRate == 48000.0f);
+        std::remove(path.c_str());
+        // a restored capture plays without a new capture
+        Engine g = make(harmonic, s);  // FREEZE on from the start
+        g.restoreFrozen(f, a, b);
+        g.gate(true);
+        run(g, 9600);
+        CHECK(std::abs(g.lanes()[3].freq - f[3]) < 0.01f && g.lanes()[3].amp > 0.0f);
     });
 
     test("filter: lowpass, highpass and bandpass by octaves above the fundamental, following pitch", [&] {
