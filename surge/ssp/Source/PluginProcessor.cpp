@@ -276,6 +276,7 @@ const String PluginProcessor::getOutputBusName(int i) {
 
 void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPerBlock) {
     BaseProcessor::prepareToPlay(newSampleRate, estimatedSamplesPerBlock);
+    cpuMeter_.prepare(newSampleRate);
     sampleRate_ = float(newSampleRate);
     perf_.setSampleRate(sampleRate_);
     const size_t takeSize = size_t(sampleRate_) * kTakeMaxSeconds;
@@ -740,6 +741,7 @@ void PluginProcessor::doStep(float densityCv, float chaosCv) {
 }
 
 void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMessages) {
+    CpuMeter::Scope cpuScope(cpuMeter_, buffer.getNumSamples());
     BaseProcessor::processBlock(buffer, midiMessages);
     applyPendingGraph();
     applyPendingKit();

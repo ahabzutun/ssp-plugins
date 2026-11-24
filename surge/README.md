@@ -92,6 +92,14 @@ Switch on clock (and transport, for start) input in the plugin's MIDI settings; 
 matter for clock.
 MIDI notes fire boxes; each box has its own note (default General MIDI drums: 36-42 and 46). Turn on note input in the plugin's MIDI settings.
 
+## CPU meter
+
+The title line shows this module's own CPU load on the right: *CPU 3.2%* is the average over the
+last second, *peak 9%* the slowest single audio block of the last two seconds (orange from 50%, red
+from 80%), and *CPU idle* when the module gets no audio (not patched). 100% would mean a block took
+as long as the audio it made. The SSP's own meter shows the whole patch block by block, so it jumps;
+these numbers are for this module alone, and steadier.
+
 ## Kits
 
 A kit is a folder of WAVs in `/media/BOOT/surge/kits/<kit name>/` on the SSP card.

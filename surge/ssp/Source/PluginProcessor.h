@@ -10,6 +10,7 @@
 #include "kette/Kit.h"
 #include "kette/Performer.h"
 #include "StateLink.h"
+#include "CpuMeter.h"
 #include "ssp/BaseProcessor.h"
 
 using namespace juce;
@@ -64,6 +65,12 @@ PARAMETER_ID(send)
 }  // namespace ID
 
 class PluginProcessor : public ssp::BaseProcessor {
+public:
+    const CpuMeter& cpuMeter() const { return cpuMeter_; }  // this module's audio time (CpuMeter.h)
+
+private:
+    CpuMeter cpuMeter_;
+
 public:
     explicit PluginProcessor();
     explicit PluginProcessor(const AudioProcessor::BusesProperties& ioLayouts,
