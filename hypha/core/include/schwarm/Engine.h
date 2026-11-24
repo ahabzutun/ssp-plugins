@@ -262,7 +262,7 @@ private:
     // chunk / control
     void chunkStart();
     void controlTick();
-    void updateLinks();
+    void updateLinks(int from = 0, int to = -1);  // particles from .. to-1 (-1: all)
     void updateAuto(float dt);
     void stepMotion(float dt);
     // network
@@ -270,7 +270,7 @@ private:
     void fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse, bool pass = true);
     int pickPath(float velocity);
     void pickAutoPattern();
-    void decayMemory();
+    void decayMemory(int from = 0, int to = -1);  // rows from .. to-1 (-1: all)
     void schedule(int i, float s, int hops, uint64_t at, float pitch);
     // voices
     void startVoice(int frag, float vel, float pitchOffset, bool reverse);

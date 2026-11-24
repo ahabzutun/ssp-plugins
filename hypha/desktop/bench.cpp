@@ -3,7 +3,7 @@
 // Renders in 128-sample blocks (the SSP's block size) and reports, per setting:
 // load = render time / audio time (100 % = one full core), the slowest block, and voices.
 #include <algorithm>
-#include <chrono>
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -12,7 +12,12 @@
 #include "schwarm/Engine.h"
 
 using namespace schwarm;
-using Clock = std::chrono::steady_clock;
+// this thread's CPU time: other programs on the same core don't count
+double cpuNow() {
+    timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return double(t.tv_sec) + 1e-9 * double(t.tv_nsec);
+}
 
 namespace {
 
@@ -49,9 +54,9 @@ void run(const Pack& pack, const Setting& s, float seconds) {
     for (int b = 0; b < blocks; ++b) {
         if (b % stepEvery == 0) e.clockStep();
         if (touchEvery && b % touchEvery == 0) e.touch(rng.uniform(), rng.uniform(), 0.9f);
-        const auto t0 = Clock::now();
+        const double t0 = cpuNow();
         e.process(L.data(), R.data(), block);
-        const double dt = std::chrono::duration<double>(Clock::now() - t0).count();
+        const double dt = cpuNow() - t0;
         e.clearHits();
         total += dt;
         worst = std::max(worst, dt);

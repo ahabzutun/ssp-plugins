@@ -336,6 +336,14 @@ contrasting sources (a loop, a pad, a voice) gives the most interesting swarms.
 
 ---
 
+## CPU meter
+
+The title line shows this module's own CPU load on the right: *CPU 3.2%* is the average over the
+last second, *peak 9%* the slowest single audio block of the last two seconds (orange from 50%, red
+from 80%), and *CPU idle* when the module gets no audio (not patched). 100% would mean a block took
+as long as the audio it made. The SSP's own meter shows the whole patch block by block, so it jumps;
+these numbers are for this module alone, and steadier.
+
 ## When something seems wrong
 
 - **"not running – patch Mix L / Mix R"**: the SSP does not run unpatched modules.

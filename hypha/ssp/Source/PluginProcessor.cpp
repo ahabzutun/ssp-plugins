@@ -246,6 +246,7 @@ const String PluginProcessor::getOutputBusName(int i) {
 
 void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPerBlock) {
     BaseProcessor::prepareToPlay(newSampleRate, estimatedSamplesPerBlock);
+    cpuMeter_.prepare(newSampleRate);
     sampleRate_ = float(newSampleRate);
     engine_.prepare(sampleRate_);
     follower_.prepare(sampleRate_);
@@ -612,6 +613,7 @@ void PluginProcessor::applyParams(float motionCv, float stretchCv, float borrowC
 }
 
 void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMessages) {
+    CpuMeter::Scope cpuScope(cpuMeter_, buffer.getNumSamples());
     BaseProcessor::processBlock(buffer, midiMessages);
     audioBlocks_.fetch_add(1, std::memory_order_relaxed);
     applyPendingPack();

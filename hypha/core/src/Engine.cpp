@@ -934,19 +934,21 @@ void Engine::fire(int i, float s, int hops, bool forced, float pitchOffset, bool
 }
 
 // Remembered routes fade: with Memory 1 over about a minute, with Memory 0 within a second.
-void Engine::decayMemory() {
+void Engine::decayMemory(int from, int to) {
     const float tau = 1.0f + 59.0f * clampf(params.memory, 0.0f, 1.0f);
     const float k = std::exp(-0.25f / tau);
-    for (int i = 0; i < n_; ++i)
+    if (to < 0 || to > n_) to = n_;
+    for (int i = from; i < to; ++i)
         for (int j = 0; j < n_; ++j) mem_[size_t(i)][size_t(j)] *= k;
 }
 
-void Engine::updateLinks() {
+void Engine::updateLinks(int from, int to) {
     const int k = std::min(std::clamp(params.reach, 2, kMaxLinks), n_ - 1);
     const float like = clampf(params.likeness, 0.0f, 1.0f);
     const float depth = clampf(params.depth, 0.0f, 1.0f);
     const float memory = clampf(params.memory, 0.0f, 1.0f);
-    for (int i = 0; i < n_; ++i) {
+    if (to < 0 || to > n_) to = n_;
+    for (int i = from; i < to; ++i) {
         Particle& P = p_[i];
         P.nLinks = 0;
         if (k <= 0) continue;
@@ -998,8 +1000,14 @@ void Engine::controlTick() {
     }
     tokens_ = std::min(float(kMaxHitsPerSecond), tokens_ + float(kMaxHitsPerSecond) * dt);
     stepMotion(dt);
-    if (++ctlCount_ % 4 == 0) updateLinks();
-    if (ctlCount_ % 30 == 0) decayMemory();
+    // links: each particle every 4th tick (30 a second) and memory: each row every 30th tick
+    // (every 0.25 s), as before, but a share on every tick: no tick (audio block) does it all at once
+    {
+        ctlCount_ = (ctlCount_ + 1) % 60;  // 60: a multiple of 4 and 30
+        const int q = ctlCount_ % 4, r = ctlCount_ % 30;
+        updateLinks(q * n_ / 4, (q + 1) * n_ / 4);
+        decayMemory(r * n_ / 30, (r + 1) * n_ / 30);
+    }
 
     const float actDecay = std::exp(-dt / 0.25f), chargeLeak = std::exp(-dt / 0.4f);
     const float sizeCoef = 1.0f - std::exp(-dt / 0.08f), borrowDecay = std::exp(-dt / 0.15f);
