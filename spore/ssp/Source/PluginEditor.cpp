@@ -48,7 +48,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     addParamPage(c(pr.loop, 1.0f, 1.0f), c(pr.slew, 0.05f, 0.01f), c(pr.skew, 0.05f, 0.01f), c(pr.noise, 0.05f, 0.01f));
     addParamPage(c(pr.attack, 0.05f, 0.005f), c(pr.decay, 0.1f, 0.01f), c(pr.spread, 0.05f, 0.01f), c(pr.lpg, 1.0f, 1.0f));
     addParamPage(c(pr.pulseAmount, 0.05f, 0.01f), c(pr.center, 0.02f, 0.01f), c(pr.width, 0.02f, 0.01f), c(pr.rate, 1.0f, 1.0f));
-    addParamPage(c(pr.bpm, 5.0f, 1.0f), c(pr.midiClk, 1.0f, 1.0f), c(pr.clockIn, 1.0f, 1.0f), nullptr);
+    addParamPage(c(pr.bpm, 5.0f, 1.0f), c(pr.midiClk, 1.0f, 1.0f), c(pr.clockIn, 1.0f, 1.0f), c(pr.notes, 1.0f, 1.0f));
     addParamPage(c(pr.field, 1.0f, 1.0f), c(pr.speed, 0.02f, 0.002f), c(pr.theta, 5.0f, 1.0f), c(pr.scale, 0.05f, 0.01f));
     addParamPage(c(pr.home, 1.0f, 1.0f), c(pr.distance, 0.05f, 0.01f), c(pr.doppler, 0.05f, 0.01f), c(pr.air, 0.05f, 0.01f));
     addParamPage(c(pr.modMode, 1.0f, 1.0f), c(pr.ratio, 0.25f, 0.01f), c(pr.index, 0.02f, 0.01f), c(pr.shimmer, 0.05f, 0.01f));

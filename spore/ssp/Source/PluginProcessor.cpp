@@ -30,6 +30,7 @@ const StringArray kOffOn{ "off", "on" };
 const StringArray kFieldNames{ "rotate", "orbit", "drift", "wave", "gyre" };
 const StringArray kHomeNames{ "ring", "line", "grid", "cluster", "random" };
 const StringArray kModNames{ "FM", "Ring" };
+const StringArray kNotesModes{ "gate+pitch", "pitch", "off" };
 const StringArray kFilterNames{ "off", "lowpass", "highpass", "bandpass" };
 // pulse every n clock ticks (24 per quarter note): labels in note values, T = triplet
 const StringArray kRateNames{ "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2", "1/1", "2/1" };
@@ -158,7 +159,8 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       slope(*apvt.getParameter(ID::slope)),
       reso(*apvt.getParameter(ID::reso)),
       saveBtn(*apvt.getParameter(ID::savebtn)),
-      image(*apvt.getParameter(ID::image)) {
+      image(*apvt.getParameter(ID::image)),
+      notes(*apvt.getParameter(ID::notes)) {
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -235,6 +237,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
         if (on) saveFrozenAsync();
     }));
     f(ID::image, "Image", 0.0f, 1.0f, 0.5f, 0.01f);
+    choice(ID::notes, "Notes", kNotesModes, 0);
     // Parameters added after the first release go HERE, at the end: the SSP stores MIDI mappings
     // by parameter position, so inserting one earlier moves every mapping after it.
     return params;
@@ -269,10 +272,18 @@ void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPe
 void PluginProcessor::handleIncomingMidiMessage(MidiInput* source, const MidiMessage& message) {
     if (quit_.load()) return;
     if (stateLink_ && stateLink_->handleMidi(message)) return;
-    BaseProcessor::handleIncomingMidiMessage(source, message);
+    // notes are read here, on Spore's channel (0 = all), whatever the system menu's "note input"
+    // says (the base class only passes them on when that is on, and it is off by default)
+    if (message.isNoteOnOrOff() && (midiChannel() == 0 || message.getChannel() == int(midiChannel())))
+        pushNote(unsigned(message.getNoteNumber()), message.isNoteOn() ? unsigned(message.getVelocity()) : 0u);
+    BaseProcessor::handleIncomingMidiMessage(source, message);  // MIDI learn, clock, transport
 }
 
-void PluginProcessor::midiNoteInput(unsigned note, unsigned velocity) {  // velocity 0 = note off
+void PluginProcessor::midiNoteInput(unsigned, unsigned) {
+    // notes are taken in handleIncomingMidiMessage; this would count them twice
+}
+
+void PluginProcessor::pushNote(unsigned note, unsigned velocity) {  // velocity 0 = note off
     const uint32_t w = noteWrite_.load(std::memory_order_relaxed);
     noteFifo_[w % kNoteFifo].store(((note & 0x7f) << 8) | (velocity & 0x7f), std::memory_order_relaxed);
     noteWrite_.store(w + 1, std::memory_order_release);
@@ -619,6 +630,7 @@ void PluginProcessor::writeDebugState() {
         t << "gate " << (sn.gate ? "high" : "low") << "  pulses " << (sn.pulses ? "on" : "off") << " every " << kRateNames[rate]
           << "  frozen " << (sn.frozen ? "yes" : "no") << "  MIDI transport " << (midiStopped() ? "stopped" : "running (or never stopped)")
           << "\n";
+        t << "notes " << kNotesModes[jlimit(0, 2, int(val(params_.notes) + 0.5f))] << "  last note " << pitchNote_ << " (60 = the map's own pitch)\n";
     }
     File("/tmp/spore-state.txt").replaceWithText(t);
 }
@@ -638,12 +650,22 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     applyPendingMap();
     if (restorePending_.exchange(false)) engine_.restoreFrozen(restoreF_.data(), restoreA_.data(), restoreB_.data());
 
-    // MIDI notes (last-note priority), at the start of the block
+    // MIDI notes, at the start of the block. gate + pitch: last-note priority, the held note opens
+    // the gate; pitch: a note only sets the pitch; off: ignored. The pitch stays after release.
+    const int mode = jlimit(0, 2, int(val(params_.notes) + 0.5f));
+    if (mode != notesMode_) {
+        held_.fill(0);
+        midiNote_ = -1;
+        notesMode_ = mode;
+    }
     const uint32_t w = noteWrite_.load(std::memory_order_acquire);
     if (w - noteRead_ > uint32_t(kNoteFifo)) noteRead_ = w - kNoteFifo;
     for (; noteRead_ != w; ++noteRead_) {
         const uint32_t v = noteFifo_[noteRead_ % kNoteFifo].load(std::memory_order_relaxed);
         const int note = int(v >> 8), vel = int(v & 0x7f);
+        if (mode == 2) continue;
+        if (vel > 0) pitchNote_ = note;
+        if (mode == 1) continue;
         if (vel > 0) {
             held_[size_t(note)] = 1;
             heldOrder_[size_t(note)] = ++heldCounter_;
@@ -722,10 +744,10 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     // the filter's cutoff in Hz, for the screen (CV read now: the outputs overwrite the buffer later)
     const float cutoffHz = engine_.fundamental() *
                            std::exp2((s.pitch + 0.01f * s.fine) / 12.0f + cv(I_VOCT) * 5.0f +
-                                     (midiNote_ >= 0 ? float(midiNote_ - 60) / 12.0f : 0.0f) +
+                                     (pitchNote_ >= 0 && notesMode_ != 2 ? float(pitchNote_ - 60) / 12.0f : 0.0f) +
                                      jlimit(-2.0f, 8.0f, s.cutoff) + cv(I_CUTOFF) * 5.0f);
     engine_.set(s);
-    engine_.setVoct(cv(I_VOCT) * 60.0f + (midiNote_ >= 0 ? float(midiNote_ - 60) : 0.0f));  // 1 V/oct, C4 = as set
+    engine_.setVoct(cv(I_VOCT) * 60.0f + (pitchNote_ >= 0 && mode != 2 ? float(pitchNote_ - 60) : 0.0f));  // 1 V/oct, C4 = as set
 
     events_.clear();
     auto addEvent = [this](int offset, BlockEvent::Kind kind, int n = 1) {

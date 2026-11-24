@@ -81,6 +81,7 @@ PARAMETER_ID(slope)
 PARAMETER_ID(reso)
 PARAMETER_ID(savebtn)  // momentary: save the frozen spectrum as a map and a WAV
 PARAMETER_ID(image)    // left/right timing cue
+PARAMETER_ID(notes)    // what a MIDI note does: gate + pitch / pitch / off
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -121,7 +122,7 @@ public:
         Parameter &modMode, &ratio, &index;
         Parameter &shimmer, &midiClk, &clockIn;
         Parameter &filtMode, &cutoff, &slope, &reso;
-        Parameter &saveBtn, &image;
+        Parameter &saveBtn, &image, &notes;
     } params_;
 
     static BusesProperties getBusesProperties() {
@@ -181,6 +182,7 @@ public:
 protected:
     AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void midiNoteInput(unsigned note, unsigned velocity) override;
+    void pushNote(unsigned note, unsigned velocity);
     void onMidiClock(double ts) override;
     void onMidiStart(double ts) override;
     void onMidiStop(double ts) override;
@@ -273,6 +275,8 @@ private:
     std::atomic<uint32_t> noteWrite_{ 0 };
     uint32_t noteRead_ = 0;
     int midiNote_ = -1;          // the note that holds the gate, -1 = none (audio thread)
+    int pitchNote_ = -1;         // the last note played: sets the pitch, kept after release (-1 = none yet)
+    int notesMode_ = 0;          // 0 gate + pitch, 1 pitch, 2 off (audio thread)
     float midiVelocity_ = 1.0f;
     std::array<uint8_t, 128> held_{};  // keys down, for last-note priority
     std::array<uint32_t, 128> heldOrder_{};

@@ -83,7 +83,7 @@ encoder while turning for fine steps.
 | MAP      | Loop           | Slew         | Skew        | Noise      |
 | GATE     | Attack s       | Decay s      | Spread      | LPG        |
 | PULSE    | Amount         | Center       | Width       | Rate       |
-| CLOCK    | Int BPM        | MIDI clk     | Clock in    |            |
+| CLOCK    | Int BPM        | MIDI clk     | Clock in    | Notes      |
 | SPACE    | Field          | Speed        | Theta deg   | Scale      |
 | ROOM     | Home           | Distance     | Doppler     | Air        |
 | MOD      | Mod            | Ratio        | Index       | Shimmer    |
@@ -145,6 +145,10 @@ A lowpass at 2–4 octaves is the quickest cure for harsh highs, especially on b
 - *Clock in*: the same for a trigger at the Clock input (default **16ths**).
 - MIDI Stop pauses the pulses even if the clock keeps running (many setups send clock all the
   time); MIDI Start or Continue lets them run again. The screen then shows *MIDI STOPPED*.
+- *Notes*: what a MIDI note does. **gate+pitch**: opens the gate while held and sets the pitch
+  (as a keyboard). **pitch**: only sets the pitch, until the next note; the sound is played by
+  pulses, the Gate input or GATE. **off**: notes are ignored. In every mode the pitch of the last
+  note stays after its release, so a decaying sound does not jump back.
 - A coarse clock cannot be divided finer than it ticks: with Clock in at *quarters*, Rate 1/16
   still pulses once per trigger.
 
@@ -267,9 +271,12 @@ Set MIDI on Spore's page of the SSP's system screen (both shifts).
 1. **MIDI in**: your controller or sequencer. Spore remembers it by name and reconnects when USB
    devices come up in another order.
 2. **Channel**: give Spore its **own channel** (not "all").
-3. **Notes**: a note opens the gate and sets the pitch; C4 (note 60) = the map's own pitch.
-   The last key held wins; releasing it falls back to a key still down. Velocity sets the level
-   (20 % … 100 %).
+3. **Notes**: Spore reads notes on its own channel itself (the system menu's *note input* does
+   not need to be on). C4 (note 60) = the map's own pitch. With *Notes* = **gate+pitch** (CLOCK
+   page) a note opens the gate and sets the pitch: the last key held wins, releasing it falls back
+   to a key still down, velocity sets the level (20 % … 100 %). With **pitch** notes only set the
+   pitch: for example Teletype's clock (`I2M.CLK`) drives the pulses and `I2M.N` notes choose the
+   pitch they play at.
 4. **Clock**: MIDI clock drives the pulses when no Clock input is patched. Standard MIDI clock is
    24 per quarter note; for sources that send one message per step set *MIDI clk* (CLOCK page).
    MIDI Start restarts the count.
