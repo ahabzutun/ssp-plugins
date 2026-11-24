@@ -72,6 +72,7 @@ static bool apply(spore::Settings& s, double& gateSeconds, double& pulseRate, co
     else if (key == "ratio") s.modRatio = v;
     else if (key == "index") s.modIndex = v;
     else if (key == "shimmer") s.shimmer = v;
+    else if (key == "image") s.image = v;
     else if (key == "filter") s.filter = Filter(int(v));
     else if (key == "cutoff") s.cutoff = v;
     else if (key == "slope") s.slope = v;

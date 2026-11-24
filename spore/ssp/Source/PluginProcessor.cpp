@@ -157,7 +157,8 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       cutoff(*apvt.getParameter(ID::cutoff)),
       slope(*apvt.getParameter(ID::slope)),
       reso(*apvt.getParameter(ID::reso)),
-      saveBtn(*apvt.getParameter(ID::savebtn)) {
+      saveBtn(*apvt.getParameter(ID::savebtn)),
+      image(*apvt.getParameter(ID::image)) {
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -233,6 +234,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseBoolParameter>(ID::savebtn, "Save", false, [this](const String&, bool on) {
         if (on) saveFrozenAsync();
     }));
+    f(ID::image, "Image", 0.0f, 1.0f, 0.5f, 0.01f);
     // Parameters added after the first release go HERE, at the end: the SSP stores MIDI mappings
     // by parameter position, so inserting one earlier moves every mapping after it.
     return params;
@@ -694,6 +696,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     s.modRatio = val(params_.ratio);
     s.modIndex = val(params_.index);
     s.shimmer = val(params_.shimmer);
+    s.image = val(params_.image);
     s.filter = spore::Filter(jlimit(0, int(spore::Filter::Count) - 1, int(val(params_.filtMode) + 0.5f)));
     s.cutoff = val(params_.cutoff);
     s.slope = val(params_.slope);

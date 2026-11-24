@@ -87,7 +87,7 @@ encoder while turning for fine steps.
 | SPACE    | Field          | Speed        | Theta deg   | Scale      |
 | ROOM     | Home           | Distance     | Doppler     | Air        |
 | MOD      | Mod            | Ratio        | Index       | Shimmer    |
-| OUT      | Level          | Drive        | Seed        |            |
+| OUT      | Level          | Drive        | Seed        | Image      |
 
 **PLAY**: what plays and how fast.
 - *Pitch* (±48 semitones) and *Fine* (±100 cents): added to V/Oct and MIDI notes. 0 = the map's own
@@ -166,6 +166,12 @@ A lowpass at 2–4 octaves is the quickest cure for harsh highs, especially on b
   sound (a room is too small to hear it), 1 = a slow-motion world where it is obvious.
 - *Air*: far partials lose their highs.
 
+In **stereo** there are no speakers behind you, so partials behind are drawn a little quieter and
+darker (up to about −4 dB and a gentle high cut straight behind): a partial turning around you
+still sounds like it moves. For clear left–right movement in stereo, *Home* **cluster** or **line**
+moves the sound as one body; **ring** spreads the partials all around, so the whole sound stays
+wide and only shifts its balance as it turns.
+
 **MOD**: colouring the partials.
 - *Mod*:
   - **FM**: phase modulation of each of the lowest 16 partials by a sine at *Ratio* × the
@@ -182,6 +188,9 @@ A lowpass at 2–4 octaves is the quickest cure for harsh highs, especially on b
 - *Level*: output level. A full map peaks around 0.8 at 0.5; above ±0.5 a soft clipper rounds it off.
 - *Drive*: pushes into the soft clipper.
 - *Seed*: the dice for random homes, drift and pulses: the same seed gives the same behaviour.
+- *Image*: how strongly timing places partials left and right. Besides being louder on the side it
+  sits, a partial reaches that side earlier: up to 0.7 ms between left and right at 1, as between
+  two ears. That is what makes positions and movement clear, in stereo especially. 0 = level only.
 
 **Buttons**: **GATE** (held = gate high), **FREEZE** (see below), **RESET** (partials home), **STILL** (the partials stop moving in the room), **QUAD** (on =
 four outputs, off = stereo on Out 1 and 2), **PULSE** (pulses on), **SAVE** (the frozen spectrum as a map

@@ -85,6 +85,8 @@ void Engine::prepare(float sampleRate) {
         fx_[i] = fy_[i] = 0.0f;
         pulseEnv_[i] = 0.0f;
         pulseUp_[i] = false;
+        pc_[i] = 1.0f;
+        ps_[i] = 0.0f;
         mc_[i] = 1.0f;
         ms_[i] = 0.0f;
         mrc_[i] = 1.0f;
@@ -131,6 +133,7 @@ void Engine::set(const Settings& in) {
     s.modRatio = std::clamp(s.modRatio, 0.25f, 8.0f);
     s.modIndex = std::clamp(s.modIndex, 0.0f, 1.0f);
     s.shimmer = std::clamp(s.shimmer, 0.0f, 1.0f);
+    s.image = std::clamp(s.image, 0.0f, 1.0f);
     s.cutoff = std::clamp(s.cutoff, -2.0f, 8.0f);
     s.slope = std::clamp(s.slope, 6.0f, 48.0f);
     s.resonance = std::clamp(s.resonance, 0.0f, 1.0f);
@@ -521,7 +524,14 @@ void Engine::control() {
 
             const float distGain = 1.0f / (1.0f + distK * dist * dist);
             const float airGain = s.air > 0.0f ? fastExp2(-airK * dist * playFreq) : 1.0f;
-            amp = ma_[i] * shape * gateGain * distGain * airGain * filterGain;
+            // stereo has no speakers behind: partials there get quieter and darker, so turning
+            // around you still reads as movement
+            float rearGain = 1.0f;
+            if (!s.quad && dist > 1e-4f) {
+                const float rear = std::clamp(-oy / dist, 0.0f, 1.0f) * std::min(dist / 0.4f, 1.0f);
+                if (rear > 0.0f) rearGain = (1.0f - 0.35f * rear) * fastExp2(-rear * playFreq / 3000.0f);
+            }
+            amp = ma_[i] * shape * gateGain * distGain * airGain * filterGain * rearGain;
             if (playFreq < 10.0f || playFreq > nyquist || !(amp > 1e-6f)) amp = 0.0f;
             bw = std::clamp(mb_[i] * s.noise, 0.0f, 1.0f);
         } else {
@@ -552,7 +562,18 @@ void Engine::control() {
 
         // speaker gains ramp to their targets over the next control frame
         float g[kOutputs] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (amp > 0.0f) speakerGains(ox, oy, g);
+        if (amp > 0.0f) {
+            speakerGains(ox, oy, g);
+            // timing cue: the right side hears the partial up to 0.35 ms early, the left up to
+            // 0.35 ms late (0.7 ms apart at Image 1), as a phase offset of half of it each way
+            const float side = dist > 1e-4f ? (ox / dist) * std::min(dist / 0.4f, 1.0f) : 0.0f;
+            float half = kPi * playFreq * s.image * 0.0007f * side;  // = 2 pi f dt / 2
+            half = std::remainder(half, kTwoPi);                     // -pi .. pi
+            float hs, hc;
+            sinCos(std::fabs(half), hs, hc);
+            pc_[i] = hc;
+            ps_[i] = half < 0.0f ? -hs : hs;
+        }
         bool on = false;
         for (int k = 0; k < kOutputs; ++k) {
             const float target = amp * g[k];
@@ -607,6 +628,7 @@ void Engine::render(float* const* out, int n) {
             float c = oc_[i], sn = os_[i], lp = noiseLp_[i];
             uint32_t ns = noiseState_[i];
             const float cr = rc_[i], sr = rs_[i], sine = sine_[i], nz = nz_[i], a = noiseA_;
+            const float pc = pc_[i], ps = ps_[i];
             float g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3];
             const float d0 = dg[0], d1 = dg[1], d2 = dg[2], d3 = dg[3];
             if (modOn_[i]) {  // with the modulator (and the noise band)
@@ -624,17 +646,18 @@ void Engine::render(float* const* out, int n) {
                     const float x = index * ms, x2 = x * x;
                     const float sx = x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f * (1.0f - x2 / 110.0f)))));  // |x| <= 3
                     const float cx = 1.0f - x2 / 2.0f * (1.0f - x2 / 12.0f * (1.0f - x2 / 30.0f * (1.0f - x2 / 56.0f * (1.0f - x2 / 90.0f))));
-                    const float car = sn * cx + c * sx;
+                    const float car = sn * cx + c * sx, carC = c * cx - sn * sx;  // sin / cos of (carrier + x)
                     ns ^= ns << 13;
                     ns ^= ns >> 17;
                     ns ^= ns << 5;
                     const float white = float(int32_t(ns)) * 4.6566129e-10f;
                     lp += a * (white - lp);
-                    const float sig = car * (sine + nz * lp);
-                    o0[j] += sig * g0;
-                    o1[j] += sig * g1;
-                    o2[j] += sig * g2;
-                    o3[j] += sig * g3;
+                    const float env = sine + nz * lp;
+                    const float sl = (car * pc - carC * ps) * env, sr2 = (car * pc + carC * ps) * env;
+                    o0[j] += sl * g0;
+                    o1[j] += sr2 * g1;
+                    o2[j] += sl * g2;
+                    o3[j] += sr2 * g3;
                     g0 += d0;
                     g1 += d1;
                     g2 += d2;
@@ -647,11 +670,11 @@ void Engine::render(float* const* out, int n) {
                     const float nc = c * cr - sn * sr;
                     sn = c * sr + sn * cr;
                     c = nc;
-                    const float sig = sn * sine;
-                    o0[j] += sig * g0;
-                    o1[j] += sig * g1;
-                    o2[j] += sig * g2;
-                    o3[j] += sig * g3;
+                    const float sl = (sn * pc - c * ps) * sine, sr2 = (sn * pc + c * ps) * sine;  // left late, right early
+                    o0[j] += sl * g0;
+                    o1[j] += sr2 * g1;
+                    o2[j] += sl * g2;
+                    o3[j] += sr2 * g3;
                     g0 += d0;
                     g1 += d1;
                     g2 += d2;
@@ -667,11 +690,12 @@ void Engine::render(float* const* out, int n) {
                     ns ^= ns << 5;
                     const float white = float(int32_t(ns)) * 4.6566129e-10f;
                     lp += a * (white - lp);
-                    const float sig = sn * (sine + nz * lp);
-                    o0[j] += sig * g0;
-                    o1[j] += sig * g1;
-                    o2[j] += sig * g2;
-                    o3[j] += sig * g3;
+                    const float env = sine + nz * lp;
+                    const float sl = (sn * pc - c * ps) * env, sr2 = (sn * pc + c * ps) * env;
+                    o0[j] += sl * g0;
+                    o1[j] += sr2 * g1;
+                    o2[j] += sl * g2;
+                    o3[j] += sr2 * g3;
                     g0 += d0;
                     g1 += d1;
                     g2 += d2;

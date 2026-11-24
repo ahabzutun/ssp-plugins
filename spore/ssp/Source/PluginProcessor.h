@@ -80,6 +80,7 @@ PARAMETER_ID(cutoff)   // octaves above the played fundamental
 PARAMETER_ID(slope)
 PARAMETER_ID(reso)
 PARAMETER_ID(savebtn)  // momentary: save the frozen spectrum as a map and a WAV
+PARAMETER_ID(image)    // left/right timing cue
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -120,7 +121,7 @@ public:
         Parameter &modMode, &ratio, &index;
         Parameter &shimmer, &midiClk, &clockIn;
         Parameter &filtMode, &cutoff, &slope, &reso;
-        Parameter &saveBtn;
+        Parameter &saveBtn, &image;
     } params_;
 
     static BusesProperties getBusesProperties() {

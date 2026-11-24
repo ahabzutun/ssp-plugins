@@ -52,7 +52,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     addParamPage(c(pr.field, 1.0f, 1.0f), c(pr.speed, 0.02f, 0.002f), c(pr.theta, 5.0f, 1.0f), c(pr.scale, 0.05f, 0.01f));
     addParamPage(c(pr.home, 1.0f, 1.0f), c(pr.distance, 0.05f, 0.01f), c(pr.doppler, 0.05f, 0.01f), c(pr.air, 0.05f, 0.01f));
     addParamPage(c(pr.modMode, 1.0f, 1.0f), c(pr.ratio, 0.25f, 0.01f), c(pr.index, 0.02f, 0.01f), c(pr.shimmer, 0.05f, 0.01f));
-    addParamPage(c(pr.level, 0.05f, 0.01f), c(pr.drive, 0.05f, 0.01f), c(pr.seed, 1.0f, 1.0f), nullptr);
+    addParamPage(c(pr.level, 0.05f, 0.01f), c(pr.drive, 0.05f, 0.01f), c(pr.seed, 1.0f, 1.0f), c(pr.image, 0.05f, 0.01f));
 
     auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
         return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);

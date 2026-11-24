@@ -231,6 +231,45 @@ int main() {
         CHECK(std::abs(o.rms(1, 9600) - o.rms(3, 9600)) < 0.05f * o.rms(1, 9600));
     });
 
+    test("image: a partial to the right reaches the right side first; behind is quieter in stereo", [&] {
+        auto lag = [&](float image) {  // samples by which R leads L, lane 0 turned 60 deg right
+            Settings s = still();
+            s.count = 1;
+            s.quad = false;
+            s.image = image;
+            s.theta = 1.0471976f;
+            Engine e = make(harmonic, s);
+            e.gate(true);
+            const Out o = run(e, 24000);
+            int best = 0;
+            double bestV = -1e30;
+            for (int d = -40; d <= 40; ++d) {  // R[t] against L[t + d]
+                double v = 0.0;
+                for (size_t t = 9600; t < 19200; ++t) v += double(o.ch[1][t]) * o.ch[0][t + size_t(d + 40) - 40];
+                if (v > bestV) {
+                    bestV = v;
+                    best = d;
+                }
+            }
+            return best;
+        };
+        CHECK(lag(0.0f) == 0);
+        const int l1 = lag(1.0f);  // 0.7 ms x sin 60 deg = 0.61 ms = 29 samples
+        CHECK(l1 >= 25 && l1 <= 33);
+        Settings s = still();
+        s.count = 1;
+        s.quad = false;
+        Engine front = make(harmonic, s);
+        s.theta = 3.1415927f;  // lane 0 behind
+        Engine back = make(harmonic, s);
+        front.gate(true);
+        back.gate(true);
+        run(front, 9600);
+        run(back, 9600);
+        const float ratio = back.lanes()[0].amp / front.lanes()[0].amp;
+        CHECK(ratio > 0.55f && ratio < 0.7f);
+    });
+
     test("stereo: outputs 3 and 4 stay silent", [&] {
         Settings s = still();
         s.quad = false;

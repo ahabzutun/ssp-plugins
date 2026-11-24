@@ -83,6 +83,7 @@ struct Settings {
     float level = 0.5f;
     float drive = 0.0f;  // 0..1, soft clip
     bool quad = true;    // false: stereo on outputs 1-2
+    float image = 0.5f;  // 0..1: left/right timing cue, the far side hears a partial up to 0.7 ms later
     uint32_t seed = 1;
 };
 
@@ -164,6 +165,7 @@ private:
     bool fzEmpty_ = true;  // nothing was sounding at the capture: keep reading the map, try again
     void capture();
     std::array<std::array<float, kOutputs>, kLanes> g_{}, dg_{};  // gain per speaker + ramp step
+    std::array<float, kLanes> pc_{}, ps_{};             // timing cue: phase offset per side, cos / sin of half of it
     std::array<bool, kLanes> active_{};
     float fieldTime_ = 0.0f;
     // cached from the settings (set()): per lane and per frame constants
