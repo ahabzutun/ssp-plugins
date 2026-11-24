@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "FrondGL.h"
 
 #include "PluginEditor.h"
 #include "PluginMiniEditor.h"
@@ -579,6 +580,7 @@ const String PluginProcessor::getOutputBusName(int i) {
 
 void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPerBlock) {
     BaseProcessor::prepareToPlay(newSampleRate, estimatedSamplesPerBlock);
+    cpuMeter_.prepare(newSampleRate);
     sampleRate_ = float(newSampleRate);
     engine_.prepare(sampleRate_);
     trigLength_ = std::max(1, int(sampleRate_ * 0.005f));  // 5 ms trigger pulses
@@ -776,6 +778,7 @@ void PluginProcessor::midiFromXml(XmlElement* xml) {
 
 // every 2 s: diagnostics; if the MIDI input's id has gone (USB re-enumerated), reconnect by name
 void PluginProcessor::housekeeping() {
+    noGl_.store(File("/tmp/frond-nogl").exists(), std::memory_order_relaxed);
     if (File("/tmp/frond-debug").exists()) writeDebugState();
     const String id(getMidiInId());
     if (id.isEmpty()) return;
@@ -802,6 +805,14 @@ void PluginProcessor::writeDebugState() {
       << String(u.speed, 2) << "\n";
     t << "gate " << int(u.gate) << "  bursts on " << int(u.fractalOn) << "  voices " << u.voices
       << "  room " << String(u.rotation, 3) << " turn\n";
+    t << "screen: " << int(uiFrames_.exchange(0) / 2) << " frames/s, " << (uiGpu_.load() ? "GPU" : "CPU") << ", "
+      << String(uiDrawMs_.load(), 2) << " ms Frond, " << String(uiRenderMs_.load(), 2) << " ms whole repaint\n";
+    {
+        auto& f = frameStats();
+        t << "host per 2 s: renderToImage " << f.calls.exchange(0) << " (painted " << f.painted.exchange(0)
+          << ", forced " << f.forced.exchange(0) << ")  visibilityChanged " << f.visCalls.exchange(0)
+          << "  draw " << f.draws.exchange(0) << " (to Frond " << f.passed.exchange(0) << ")\n";
+    }
     t << "hits total: kick " << int(u.kicks) << " snare " << int(u.snares) << " fractal " << int(u.fractal) << "\n";
     t << "inputs patched:";
     for (int i = 0; i < I_MAX; ++i)
@@ -887,6 +898,7 @@ frond::Settings PluginProcessor::buildSettings(float speedCv, float branchCv, fl
 }
 
 void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMessages) {
+    CpuMeter::Scope cpuScope(cpuMeter_, buffer.getNumSamples());
     BaseProcessor::processBlock(buffer, midiMessages);
     audioBlocks_.fetch_add(1, std::memory_order_relaxed);
     const int sz = std::min(buffer.getNumSamples(), kMaxBlock);

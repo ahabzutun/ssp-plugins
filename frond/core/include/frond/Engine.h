@@ -313,6 +313,7 @@ private:
     int hitCount_ = 0;
     uint64_t totals_[3] = { 0, 0, 0 };
     int lastBurstSize_ = 0;
+    bool sounded_ = false;  // a voice rendered during this render() call
 };
 
 // Mixes integers into one well-spread 32-bit dice key.

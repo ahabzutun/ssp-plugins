@@ -9,5 +9,7 @@ target_compile_features(frond_core PUBLIC cxx_std_17)
 target_link_libraries(frond_core PUBLIC kette_core)
 set_target_properties(frond_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if (NOT MSVC)
-    target_compile_options(frond_core PRIVATE -Wall -Wextra)
+    # -ffast-math: on 32-bit ARM, clang only vectorises float loops (NEON) when denormals may be
+    # flushed; the engine relies on no NaN / Inf tests, and flushed denormals are welcome in audio.
+    target_compile_options(frond_core PRIVATE -Wall -Wextra -ffast-math)
 endif ()

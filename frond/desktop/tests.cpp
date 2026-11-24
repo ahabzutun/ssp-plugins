@@ -5,10 +5,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <string>
 #include <tuple>
 #include <vector>
 
 #include <chrono>
+#include <ctime>
 
 #include "frond/Engine.h"
 #include "frond/Mutate.h"
@@ -96,7 +98,95 @@ static double energy(const std::vector<float>& v) {
     return e;
 }
 
-int main() {
+// frond-tests bench: real-time cost of a few scenarios (run it on the SSP: % of one core), and
+// the slowest single block of the SSP's 128 samples (% of that block's time)
+static double cpuNow() {  // this thread's CPU time: on a busy SSP other threads take turns
+    timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return double(t.tv_sec) + 1e-9 * double(t.tv_nsec);
+}
+
+static double benchOne(const Settings& s, bool running, int seconds, double* voices, double* slowest) {
+    constexpr int kSspBlock = 128;
+    Engine e;
+    e.prepare(float(kSr));
+    e.set(s);
+    e.setSamplesPerStep(kStep);
+    if (running) e.setRunning(true);
+    std::array<std::vector<float>, OUT_COUNT> buf;
+    float* ptrs[OUT_COUNT];
+    for (int o = 0; o < OUT_COUNT; ++o) {
+        buf[size_t(o)].resize(kSspBlock);
+        ptrs[o] = buf[size_t(o)].data();
+    }
+    const int blocks = seconds * kSr / kSspBlock;
+    long v = 0;
+    double total = 0.0, worst = 0.0;
+    for (int b = 0; b < blocks; ++b) {
+        const double t0 = cpuNow();
+        e.render(ptrs, kSspBlock);
+        const double dt = cpuNow() - t0;
+        total += dt;
+        worst = std::max(worst, dt);
+        v += e.activeFractalVoices();
+    }
+    if (voices) *voices = double(v) / blocks;
+    if (slowest) *slowest = 100.0 * worst / (double(kSspBlock) / kSr);
+    return 100.0 * total / seconds;
+}
+
+static int bench() {
+    struct Case {
+        const char* name;
+        Settings s;
+        bool running;
+    };
+    std::vector<Case> cases;
+    cases.push_back({ "stopped, nothing sounding", Settings{}, false });
+    {
+        Settings s;
+        s.kick.hits = 0;
+        s.snare.hits = 0;
+        cases.push_back({ "running, no hits", s, true });
+    }
+    cases.push_back({ "default settings", Settings{}, true });
+    Settings worst;
+    worst.kick = { 16, 0, 1.0f, false, 0.0f, 0.0f, 16 };
+    worst.snare = { 16, 0, 1.0f, false, 0.0f, 0.0f, 16 };
+    worst.depth = 6;
+    worst.branch = 1.0f;
+    worst.decay = 1.0f;
+    for (int i = kFirstFractalSlot; i < kSlots; ++i) {
+        worst.slots[size_t(i)].source = SRC_WEIER;
+        worst.slots[size_t(i)].ctrl = 0.0f;
+        worst.slots[size_t(i)].decay = 1.0f;
+    }
+    Settings dry = worst;
+    dry.crush = dry.decimate = dry.drive = dry.filter = 0.0f;
+    dry.throwChance = 0.0f;
+    cases.push_back({ "16 Weier voices, no effects", dry, true });
+    Settings wet = worst;
+    wet.crush = wet.decimate = wet.drive = wet.filter = 1.0f;
+    wet.crushChance = wet.decimateChance = wet.driveChance = wet.filterChance = wet.throwChance = 1.0f;
+    cases.push_back({ "16 Weier voices, every effect", wet, true });
+    for (Source src : { SRC_CHAOS, SRC_CANTOR, SRC_FOLD }) {
+        Settings s = dry;
+        for (int i = kFirstFractalSlot; i < kSlots; ++i) s.slots[size_t(i)].source = src;
+        static std::string names[3];
+        const int k = src == SRC_CHAOS ? 0 : src == SRC_CANTOR ? 1 : 2;
+        names[k] = std::string("16 ") + sourceName(src) + " voices, no effects";
+        cases.push_back({ names[k].c_str(), s, true });
+    }
+    for (const auto& c : cases) {
+        double v = 0, worst = 0;
+        const double pct = benchOne(c.s, c.running, 10, &v, &worst);
+        std::printf("%6.2f %% of one core, slowest block %5.1f %%   %-32s (%.1f voices)\n", pct, worst, c.name, v);
+    }
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "bench") return bench();
     test("silent while stopped", [] {
         const Rec r = play(Settings{}, kSr, false);
         CHECK(r.hits.empty());

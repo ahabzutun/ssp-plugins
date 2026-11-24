@@ -53,7 +53,8 @@ def main():
 
     visible = sum(1 for h in hits if h["kind"] == 2 and -0.5 <= now - h["pos"] <= 16)
     line_alpha = 0.45 * min(1.0, 120.0 / max(visible, 1))
-    for h in hits:
+    shown = [h for h in hits if h["pos"] <= now + 0.5][-320:]  # the newest 320, as MainView
+    for h in shown:
         age = now - h["pos"]
         if age < -0.5 or age > 16:
             continue
@@ -68,7 +69,7 @@ def main():
         lvl = int(h["level"])
         c = fx_colour(int(h["fx"]))
         xp, xn = x_of(h["parentPos"]), x_of(h["nodePos"])
-        if xn >= xp - 1 and h["nodePos"] - h["parentPos"] < 16:
+        if age < 8 and xn >= xp - 1 and h["nodePos"] - h["parentPos"] < 16:
             d.line([(xp, level_y(lvl - 1)), (xn, level_y(lvl))], fill=mix(c, a * line_alpha), width=2)
         r = 2.5 + 5 * h["velocity"] * (1.6 if age < 0.25 else 1.0)
         y = level_y(lvl)

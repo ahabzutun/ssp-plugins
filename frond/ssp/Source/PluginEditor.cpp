@@ -1,3 +1,4 @@
+#include <map>
 #include "PluginEditor.h"
 
 #include "ssp/controls/ParamButton.h"
@@ -23,8 +24,14 @@ const Colour kAccent(0xffff9a1f);
 const Colour kText(0xfffafbfb);
 const Colour kDim(0xff60656a);
 
-Font mono(float size) {
-    return Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain));
+// Fonts are made once per size and kept: building one looks up the typeface, every frame adds up.
+const Font& mono(float size) {
+    static std::map<int, Font> fonts;
+    const int key = int(size * 4.0f);
+    auto it = fonts.find(key);
+    if (it == fonts.end())
+        it = fonts.emplace(key, Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain))).first;
+    return it->second;
 }
 
 }  // namespace
@@ -69,6 +76,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
 //   room (lower right) the room from above, each fractal hit flashing where it sounded
 
 namespace {
+constexpr int kDrawHits = 400;  // the newest hits drawn
 constexpr int kBarX = kFx, kBarW = 1060, kBaseY = 300, kRowH = 40, kTopY = kFy + 6;
 constexpr float kRoomCx = 1440.0f, kRoomCy = 296.0f, kRoomHalf = 66.0f;
 
@@ -85,11 +93,25 @@ float levelY(int level) { return float(kBaseY - 8 - level * kRowH); }
 
 void MainView::drawView(Graphics& g) {
     ssp::LineParamEditor::drawView(g);
+    const double t0 = Time::getMillisecondCounterHiRes();
     const auto u = processor_.uiState();
-    const int n = processor_.copyUiHits(hits_.data(), 640);
-    drawBar(g, u, n);
+
+    // The bar view and the room are built as lines and triangles, at most every 45 ms, and drawn
+    // by the GPU in the host's draw() pass (drawGL). Once that pass has been seen it is relied on
+    // for good (a gap in it only skips a frame); before it, or with /tmp/frond-nogl on the SSP,
+    // the same geometry is painted here in software.
+    const bool gpu = glSeen_ && !gl_.failed() && !processor_.cpuDrawing();
+    if (t0 - lastBuild_ >= 45.0 || gpu != builtForGpu_) {
+        const int n = processor_.copyUiHits(hits_.data(), kDrawHits);
+        geo_.clear();
+        buildBar(u, n);
+        buildRoom(u, n);
+        lastBuild_ = t0;
+        builtForGpu_ = gpu;
+    }
+    if (!gpu) paintGeometry(g);
+    drawLabels(g);
     drawStatus(g, u);
-    drawRoom(g, u, n);
 
     // page
     g.setFont(mono(24.0f));
@@ -100,46 +122,74 @@ void MainView::drawView(Graphics& g) {
 
     // the SSP only runs modules that are patched: say so instead of looking broken
     const uint32_t blocks = processor_.audioBlocks();
-    const double now = Time::getMillisecondCounterHiRes();
     if (blocks != lastBlocks_) {
         lastBlocks_ = blocks;
-        lastBlocksChange_ = now;
+        lastBlocksChange_ = t0;
     }
-    if (now - lastBlocksChange_ > 500.0) {
+    if (t0 - lastBlocksChange_ > 500.0) {
         g.setColour(Colours::black.withAlpha(0.7f));
         g.fillRect(kBarX, kFy + 120, kBarW, 70);
         g.setColour(kAccent);
         g.setFont(mono(34.0f));
         g.drawText("not running - patch Mix FL / Mix FR", kBarX, kFy + 135, kBarW, 40, Justification::centred);
     }
+    processor_.reportDrawing(gpu, float(Time::getMillisecondCounterHiRes() - t0));
 }
 
-void MainView::drawBar(Graphics& g, const PluginProcessor::UiState& u, int n) {
+void MainView::drawGL(int width, int height) {
+    lastGL_ = Time::getMillisecondCounterHiRes();
+    glSeen_ = true;
+    // the editor is 1600 x 480; draw between the title line and the parameter row, left of the
+    // SSP's menu column
+    static const int clip[4] = { 0, 38, 1528, 376 - 38 };
+    if (builtForGpu_) gl_.draw(geo_, 1600, 480, clip, width, height);
+}
+
+// Software fallback: the GPU geometry, painted with JUCE (only when there is no GPU pass). The
+// triangles of one shape share a colour, so runs of the same colour are filled as one path.
+void MainView::paintGeometry(Graphics& g) {
+    auto colour = [](const float* v) { return Colour::fromFloatRGBA(v[2], v[3], v[4], v[5]); };
+    const auto& t = geo_.tris;
+    Path p;
+    Colour run;
+    auto flush = [&] {
+        if (p.isEmpty()) return;
+        g.setColour(run);
+        g.fillPath(p);
+        p.clear();
+    };
+    for (size_t i = 0; i + 18 <= t.size(); i += 18) {
+        const Colour c = colour(&t[i]);
+        if (c != run) {
+            flush();
+            run = c;
+        }
+        p.addTriangle(t[i], t[i + 1], t[i + 6], t[i + 7], t[i + 12], t[i + 13]);
+    }
+    flush();
+    const auto& l = geo_.lines;
+    for (size_t i = 0; i + 12 <= l.size(); i += 12) {
+        g.setColour(colour(&l[i]));
+        g.drawLine(l[i], l[i + 1], l[i + 6], l[i + 7], 1.0f);
+    }
+}
+
+void MainView::buildBar(const PluginProcessor::UiState& u, int n) {
     constexpr double bar = frond::kStepsPerBar;
     auto xOf = [](double pos) {
         double p = std::fmod(pos, bar);
         if (p < 0.0) p += bar;
         return float(kBarX + p / bar * kBarW);
     };
+    auto& G = geo_;
 
-    // grid: 16 steps, beats brighter; level rows faint
+    // grid: 16 steps, beats brighter; level rows faint; the base line
     for (int k = 0; k <= frond::kStepsPerBar; ++k) {
-        g.setColour(k % 4 == 0 ? kDim.withAlpha(0.7f) : kDim.withAlpha(0.25f));
         const float x = float(kBarX + k * kBarW / frond::kStepsPerBar);
-        g.drawLine(x, float(kTopY), x, float(kBaseY + 30), 1.0f);
+        G.rect(x, float(kTopY), 1.0f, float(kBaseY + 30 - kTopY), kDim, k % 4 == 0 ? 0.7f : 0.25f);
     }
-    for (int l = 1; l <= frond::kMaxDepth; ++l) {
-        g.setColour(kDim.withAlpha(0.12f));
-        g.drawLine(float(kBarX), levelY(l), float(kBarX + kBarW), levelY(l), 1.0f);
-    }
-    g.setColour(kDim.withAlpha(0.6f));
-    g.drawLine(float(kBarX), float(kBaseY), float(kBarX + kBarW), float(kBaseY), 1.0f);
-
-    // lane labels
-    g.setFont(mono(14.0f));
-    g.setColour(kDim.brighter(0.3f));
-    g.drawText("K", kBarX + kBarW + 4, kBaseY + 2, 14, 13, Justification::left);
-    g.drawText("S", kBarX + kBarW + 4, kBaseY + 16, 14, 13, Justification::left);
+    for (int l = 1; l <= frond::kMaxDepth; ++l) G.rect(float(kBarX), levelY(l), float(kBarW), 1.0f, kDim, 0.12f);
+    G.rect(float(kBarX), float(kBaseY), float(kBarW), 1.0f, kDim, 0.6f);
 
     // busy bars: fainter tree lines, so the hits stay readable
     int visible = 0;
@@ -160,48 +210,65 @@ void MainView::drawBar(Graphics& g, const PluginProcessor::UiState& u, int n) {
             // own lanes under the base line: kick on top, snare below (they share anchor steps)
             const bool kick = h.kind == frond::HIT_KICK;
             const float w = 4.0f + 8.0f * h.velocity;
-            g.setColour((kick ? kText : kColour.brighter(0.3f)).withAlpha(alpha));
-            g.fillRect(x - w * 0.5f, float(kBaseY + (kick ? 3 : 17)), w, 11.0f);
+            G.rect(x - w * 0.5f, float(kBaseY + (kick ? 3 : 17)), w, 11.0f, kick ? kText : kColour.brighter(0.3f), alpha);
             continue;
         }
         const int level = jlimit(1, frond::kMaxDepth, int(h.level));
         const Colour c = fxColour(h.fx);
-        // the line to its parent's part, unless it wraps across the bar line
         const float xp = xOf(h.parentPos), xn = xOf(h.nodePos);
-        if (xn >= xp - 1.0f && h.nodePos - h.parentPos < bar) {
-            g.setColour(c.withAlpha(alpha * lineAlpha));
-            g.drawLine(xp, levelY(level - 1), xn, levelY(level), 1.5f);
-        }
+        if (age < bar * 0.5 && xn >= xp - 1.0f && h.nodePos - h.parentPos < bar)  // lines: the last half bar
+            G.line(xp, levelY(level - 1), xn, levelY(level), c, alpha * lineAlpha);
         const float r = 2.5f + 5.0f * h.velocity * (age < 0.25 ? 1.6f : 1.0f);
-        g.setColour(c.withAlpha(alpha));
-        g.fillEllipse(x - r, levelY(level) - r, 2 * r, 2 * r);
-        if (h.fx & frond::FX_THROW) {
-            g.setColour(kText.withAlpha(alpha * 0.8f));
-            g.drawEllipse(x - r - 3, levelY(level) - r - 3, 2 * r + 6, 2 * r + 6, 1.2f);
-        }
+        G.disc(x, levelY(level), r, c, alpha);
+        if (h.fx & frond::FX_THROW) G.ring(x, levelY(level), r + 3.0f, kText, alpha * 0.8f);
     }
 
     // playhead
-    const float px = xOf(u.pos);
-    g.setColour((u.running ? kAccent : kDim).withAlpha(0.9f));
-    g.drawLine(px, float(kTopY), px, float(kBaseY + 30), 2.0f);
+    G.rect(xOf(u.pos) - 1.0f, float(kTopY), 2.0f, float(kBaseY + 30 - kTopY), u.running ? kAccent : kDim, 0.9f);
 
-    // legend
-    g.setFont(mono(18.0f));
-    const struct {
-        const char* name;
-        Colour c;
-    } legend[] = { { "clean", kColour }, { "filter", fxColour(frond::FX_FILTER) },
-                   { "crush", fxColour(frond::FX_CRUSH) }, { "decim", fxColour(frond::FX_DECIMATE) },
-                   { "drive", fxColour(frond::FX_DRIVE) } };
-    int lx = kBarX + kBarW - 5 * 100;
-    for (const auto& e : legend) {
-        g.setColour(e.c);
-        g.fillEllipse(float(lx), float(kFy + kFh - 22), 10.0f, 10.0f);
-        g.setColour(kDim.brighter(0.5f));
-        g.drawText(e.name, lx + 14, kFy + kFh - 28, 80, 22, Justification::left);
-        lx += 100;
+    // legend dots (their names are text, see drawLabels)
+    const Colour legend[] = { kColour, fxColour(frond::FX_FILTER), fxColour(frond::FX_CRUSH),
+                              fxColour(frond::FX_DECIMATE), fxColour(frond::FX_DRIVE) };
+    for (int k = 0; k < 5; ++k) G.disc(float(kBarX + kBarW - 500 + 100 * k + 5), float(kFy + kFh - 17), 5.0f, legend[k]);
+}
+
+void MainView::buildRoom(const PluginProcessor::UiState& u, int n) {
+    const float cx = kRoomCx, cy = kRoomCy, half = kRoomHalf;
+    auto& G = geo_;
+    G.frame(cx - half, cy - half, 2 * half, 2 * half, kDim);
+    // hits fade over 1.2 s where they sounded (fractal hits only: kick and snare sit in the middle)
+    for (int i = 0; i < n; ++i) {
+        const auto& h = hits_[size_t(i)];
+        if (h.kind != frond::HIT_FRACTAL) continue;
+        const double age = u.seconds - h.t;
+        if (age < 0.0 || age > 1.2) continue;
+        const float a = 6.2831853f * h.angle, alpha = float(1.0 - age / 1.2);
+        G.disc(cx + std::sin(a) * h.dist * half, cy - std::cos(a) * h.dist * half, 2.0f + 4.0f * h.velocity,
+               fxColour(h.fx), alpha);
     }
+    // the room's rotation: 0 = facing front (up)
+    const float a = 6.2831853f * u.rotation;
+    G.line(cx, cy, cx + std::sin(a) * half * 0.85f, cy - std::cos(a) * half * 0.85f, kColour, 0.8f);
+    G.disc(cx, cy, 4.0f, kColour, 0.8f);
+}
+
+// the text parts of the bar view and the room (fonts are software, cached)
+void MainView::drawLabels(Graphics& g) {
+    g.setFont(mono(14.0f));
+    g.setColour(kDim.brighter(0.3f));
+    g.drawText("K", kBarX + kBarW + 4, kBaseY + 2, 14, 13, Justification::left);
+    g.drawText("S", kBarX + kBarW + 4, kBaseY + 16, 14, 13, Justification::left);
+    const float cx = kRoomCx, cy = kRoomCy, half = kRoomHalf;
+    g.setColour(kDim.brighter(0.4f));
+    g.drawText("FL", int(cx - half) + 3, int(cy - half) + 2, 24, 14, Justification::left);
+    g.drawText("FR", int(cx + half) - 27, int(cy - half) + 2, 24, 14, Justification::right);
+    g.drawText("RL", int(cx - half) + 3, int(cy + half) - 16, 24, 14, Justification::left);
+    g.drawText("RR", int(cx + half) - 27, int(cy + half) - 16, 24, 14, Justification::right);
+    static const char* names[] = { "clean", "filter", "crush", "decim", "drive" };
+    g.setFont(mono(18.0f));
+    g.setColour(kDim.brighter(0.5f));
+    for (int k = 0; k < 5; ++k)
+        g.drawText(names[k], kBarX + kBarW - 500 + 100 * k + 14, kFy + kFh - 28, 80, 22, Justification::left);
 }
 
 void MainView::drawStatus(Graphics& g, const PluginProcessor::UiState& u) {
@@ -240,37 +307,6 @@ void MainView::drawStatus(Graphics& g, const PluginProcessor::UiState& u) {
     g.setColour(kit.path.isEmpty() ? kDim.brighter(0.5f) : kColour);
     g.drawText("kit " + (kit.loading ? String("loading ...") : kit.name), x, kFy + 162, int(kRoomCx - kRoomHalf) - 8 - x,
                26, Justification::left, true);
-}
-
-void MainView::drawRoom(Graphics& g, const PluginProcessor::UiState& u, int n) {
-    const float cx = kRoomCx, cy = kRoomCy, half = kRoomHalf;
-    g.setColour(kDim);
-    g.drawRect(Rectangle<float>(cx - half, cy - half, 2 * half, 2 * half), 1.5f);
-    g.setFont(mono(14.0f));  // corner labels inside the square
-    g.setColour(kDim.brighter(0.4f));
-    g.drawText("FL", int(cx - half) + 3, int(cy - half) + 2, 24, 14, Justification::left);
-    g.drawText("FR", int(cx + half) - 27, int(cy - half) + 2, 24, 14, Justification::right);
-    g.drawText("RL", int(cx - half) + 3, int(cy + half) - 16, 24, 14, Justification::left);
-    g.drawText("RR", int(cx + half) - 27, int(cy + half) - 16, 24, 14, Justification::right);
-
-    // hits fade over 1.2 s where they sounded (fractal hits only: kick and snare sit in the middle)
-    for (int i = 0; i < n; ++i) {
-        const auto& h = hits_[size_t(i)];
-        if (h.kind != frond::HIT_FRACTAL) continue;
-        const double age = u.seconds - h.t;
-        if (age < 0.0 || age > 1.2) continue;
-        const float a = 6.2831853f * h.angle, alpha = float(1.0 - age / 1.2);
-        const float x = cx + std::sin(a) * h.dist * half, y = cy - std::cos(a) * h.dist * half;
-        const float r = 2.0f + 4.0f * h.velocity;
-        g.setColour(fxColour(h.fx).withAlpha(alpha));
-        g.fillEllipse(x - r, y - r, 2 * r, 2 * r);
-    }
-
-    // the room's rotation: 0 = facing front (up)
-    const float a = 6.2831853f * u.rotation;
-    g.setColour(kColour.withAlpha(0.8f));
-    g.drawLine(cx, cy, cx + std::sin(a) * half * 0.85f, cy - std::cos(a) * half * 0.85f, 2.0f);
-    g.fillEllipse(cx - 4, cy - 4, 8, 8);
 }
 
 // ---- setup view ----
@@ -541,6 +577,20 @@ void PluginEditor::onLeftShiftButton(bool v) {
         case V_MAKE: setView(V_KITS); break;
         default: setView(V_MAIN); break;
     }
+}
+
+bool PluginEditor::changedSinceLastPaint() {
+    // a cheap fingerprint of every parameter value and the view (a few hundred floats)
+    double key = double(view_) * 7919.0;
+    int i = 1;
+    for (auto* prm : processor_.getParameters()) key += double(prm->getValue()) * double(i++ * 31 + 7);
+    if (key == paintedKey_) return false;
+    paintedKey_ = key;  // the caller paints now
+    return true;
+}
+
+void PluginEditor::drawGL(int width, int height) {
+    if (view_ == V_MAIN) main_->drawGL(width, height);
 }
 
 void PluginEditor::onRightButton(bool v) {

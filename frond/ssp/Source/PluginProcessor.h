@@ -15,6 +15,7 @@
 #include "kette/KitMaker.h"
 
 #include <mutex>
+#include "CpuMeter.h"
 #include "ssp/BaseProcessor.h"
 
 using namespace juce;
@@ -113,6 +114,12 @@ PARAMETER_ID(snote)
 }  // namespace ID
 
 class PluginProcessor : public ssp::BaseProcessor {
+public:
+    const CpuMeter& cpuMeter() const { return cpuMeter_; }  // this module's audio time (CpuMeter.h)
+
+private:
+    CpuMeter cpuMeter_;
+
 public:
     explicit PluginProcessor();
     explicit PluginProcessor(const AudioProcessor::BusesProperties& ioLayouts,
@@ -231,6 +238,16 @@ public:
     MakeInfo makeInfo();
     void audition(int slot) { auditionSlot_.store(slot + 1); }  // plays a slot on its own
     void stop() { stopRequest_.store(true); }  // STOP (left arrow): stops dead
+    // screen: touch /tmp/frond-nogl on the SSP to draw without the GPU (checked every 2 s)
+    bool cpuDrawing() const { return noGl_.load(std::memory_order_relaxed); }
+    void reportRender(float ms) {  // the whole software repaint, framework included
+        uiRenderMs_.store(uiRenderMs_.load(std::memory_order_relaxed) * 0.9f + ms * 0.1f, std::memory_order_relaxed);
+    }
+    void reportDrawing(bool gpu, float ms) {
+        uiGpu_.store(gpu, std::memory_order_relaxed);
+        uiDrawMs_.store(uiDrawMs_.load(std::memory_order_relaxed) * 0.9f + ms * 0.1f, std::memory_order_relaxed);
+        uiFrames_.fetch_add(1, std::memory_order_relaxed);
+    }
 
 protected:
     AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -353,6 +370,9 @@ private:
     // to the UI / diagnostics
     std::atomic<bool> uiRunning_{ false }, uiWantRun_{ false }, uiFractalOn_{ true }, uiGate_{ false };
     std::atomic<bool> uiWaiting_{ false }, uiLocked_{ false };
+    std::atomic<bool> noGl_{ false }, uiGpu_{ false };
+    std::atomic<float> uiDrawMs_{ 0.0f }, uiRenderMs_{ 0.0f };
+    std::atomic<uint32_t> uiFrames_{ 0 };
     std::atomic<double> uiPos_{ 0.0 };
     std::atomic<float> uiRotation_{ 0.0f }, uiSpeed_{ 1.0f }, uiBpm_{ 120.0f };
     std::atomic<int> uiVoices_{ 0 }, activeClock_{ CLK_INTERNAL };

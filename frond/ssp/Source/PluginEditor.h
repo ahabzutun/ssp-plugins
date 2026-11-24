@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FrondGL.h"
 #include "KitBrowser.h"
 #include "MakeView.h"
 #include "PluginProcessor.h"
@@ -15,11 +16,18 @@ class MainView : public ssp::LineParamEditor {
 public:
     explicit MainView(PluginProcessor& p);
     void drawView(Graphics& g) override;
+    void drawGL(int width, int height);  // the host's OpenGL pass (UI thread, after drawView)
 
 private:
-    void drawBar(Graphics& g, const PluginProcessor::UiState& u, int n);
+    void buildBar(const PluginProcessor::UiState& u, int n);   // into geo_
+    void buildRoom(const PluginProcessor::UiState& u, int n);  // into geo_
+    void paintGeometry(Graphics& g);                           // software fallback
+    void drawLabels(Graphics& g);
     void drawStatus(Graphics& g, const PluginProcessor::UiState& u);
-    void drawRoom(Graphics& g, const PluginProcessor::UiState& u, int n);
+    FrondGL gl_;
+    GLGeometry geo_;
+    double lastGL_ = 0.0, lastBuild_ = 0.0;
+    bool builtForGpu_ = false, glSeen_ = false;
     PluginProcessor& processor_;
     std::vector<PluginProcessor::UiHit> hits_ = std::vector<PluginProcessor::UiHit>(PluginProcessor::kUiHits);
     uint32_t lastBlocks_ = 0;
@@ -63,13 +71,21 @@ private:
 //   kits : right shift LOAD, left shift BACK      maker: right shift MAKE, left shift BACK (to kits)
 //   setup, sound: left shift BACK
 //   both shifts together: the host's system (MIDI learn) screen
-class PluginEditor : public ssp::BaseViewEditor {
+class PluginEditor : public ssp::BaseViewEditor, public GLDrawer {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
+    void drawGL(int width, int height) override;
+    void reportRender(float ms) override { processor_.reportRender(ms); }
+    bool changedSinceLastPaint() override;
 
 protected:
     using base_type = ssp::BaseViewEditor;
+    // the CPU meter in the title line, over every view
+    void paintOverChildren(Graphics& g) override { drawCpuMeter(g, processor_.cpuMeter()); }
+    // BaseViewEditor::drawView draws the current view, and JUCE paints it again as a visible child:
+    // every view was drawn twice per frame. Here only the child paint draws it.
+    void drawView(Graphics& g) override { ssp::BaseEditor::drawView(g); }
     void setView(unsigned newView) override;
     void onRightShiftButton(bool v) override;
     void onLeftShiftButton(bool v) override;
@@ -78,6 +94,7 @@ protected:
 
 private:
     enum { V_MAIN, V_SETUP, V_KITS, V_MAKE, V_SOUND };
+    double paintedKey_ = -1.0;  // parameters + view at the last software paint
     PluginProcessor& processor_;
     std::shared_ptr<MainView> main_;
     std::shared_ptr<SetupView> setup_;

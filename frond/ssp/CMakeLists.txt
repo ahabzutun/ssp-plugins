@@ -75,6 +75,7 @@ target_sources(FROND
         PUBLIC
         Source/SSPApi.cpp
         PRIVATE
+        Source/FrondGL.cpp
         Source/KitBrowser.cpp
         Source/MakeView.cpp
         Source/PluginEditor.cpp
@@ -91,6 +92,7 @@ target_compile_definitions(FROND
 
 target_link_libraries(FROND PRIVATE
         frond_core
+        epoxy
         juce::juce_audio_utils)
 
 set_target_properties(FROND_VST3 PROPERTIES PREFIX "")

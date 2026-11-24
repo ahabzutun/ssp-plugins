@@ -1,5 +1,10 @@
 #include "frond/Engine.h"
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define FROND_NEON 1
+#endif
+
 #include <algorithm>
 #include <cmath>
 
@@ -396,6 +401,13 @@ void Engine::grow(double t, float angleTurns, float velocity, uint32_t key) {
     const float ex = std::exp2(s_.lean * 1.6f);  // > 1: parts squeezed toward the start (rush)
     const double jitter = s_.jitterMs * sr_ / 1000.0;
     nodes[tail++] = { t, s_.span * stepS, velocity, angleTurns, s_.spread * 0.25f, 0 };
+    // pow() is slow on the SSP: the split points (c / parts)^ex for 2, 3 and 5 parts and the
+    // decay per level, once per burst instead of once per hit (the same values)
+    float split[6][6];
+    for (int parts : { 2, 3, 5 })
+        for (int c = 0; c <= parts; ++c) split[parts][c] = std::pow(float(c) / float(parts), ex);
+    float levelDecay[kMaxDepth + 1];
+    for (int l = 1; l <= kMaxDepth; ++l) levelDecay[l] = std::pow(0.85f, float(l - 1));
 
     while (head < tail && count < kMaxBurstHits) {
         const Node p = nodes[head++];
@@ -411,8 +423,8 @@ void Engine::grow(double t, float angleTurns, float velocity, uint32_t key) {
             if (r.uniform() >= s_.branch) continue;
             Node ch;
             ch.level = p.level + 1;
-            const float a0 = std::pow(float(c) / float(parts), ex);
-            const float a1 = std::pow(float(c + 1) / float(parts), ex);
+            const float a0 = split[parts][c];
+            const float a1 = split[parts][c + 1];
             ch.start = p.start + double(a0) * p.len;
             ch.len = double(a1 - a0) * p.len;
             ch.vel = p.vel * s_.decay * (1.0f - 0.15f * r.uniform());
@@ -436,7 +448,7 @@ void Engine::grow(double t, float angleTurns, float velocity, uint32_t key) {
             e.angle = ch.angle;
             const float D = s_.distance;
             e.dist = D >= 0.0f ? (1.0f - D) * 0.5f + D * lv : (1.0f + D) * 0.5f - D * (1.0f - lv);
-            e.decayScale = std::pow(0.85f, float(ch.level - 1));
+            e.decayScale = levelDecay[ch.level];
             e.key = r.next();  // the hit's own effect dice
             e.nodeT = ch.start;
             e.parentT = p.start;
@@ -469,29 +481,33 @@ double Engine::snapTime(double t) const {
 
 void Engine::push(const Event& e) {
     if (eventCount_ >= kMaxEvents) return;  // full: drop (never happens with the 128-hit cap)
+    // sift up, moving parents down into the hole (a copy each, not a swap); the same heap
     int i = eventCount_++;
-    events_[size_t(i)] = e;
     while (i > 0) {
         const int p = (i - 1) / 2;
-        if (events_[size_t(p)].t <= events_[size_t(i)].t) break;
-        std::swap(events_[size_t(p)], events_[size_t(i)]);
+        if (events_[size_t(p)].t <= e.t) break;
+        events_[size_t(i)] = events_[size_t(p)];
         i = p;
     }
+    events_[size_t(i)] = e;
 }
 
 void Engine::popTop() {
     if (eventCount_ <= 0) return;
-    events_[0] = events_[size_t(--eventCount_)];
+    // the last event sifts down from the top, children moving up into the hole; the same heap
+    const Event x = events_[size_t(--eventCount_)];
     int i = 0;
     for (;;) {
         const int l = 2 * i + 1, r = l + 1;
-        int m = i;
-        if (l < eventCount_ && events_[size_t(l)].t < events_[size_t(m)].t) m = l;
-        if (r < eventCount_ && events_[size_t(r)].t < events_[size_t(m)].t) m = r;
-        if (m == i) break;
-        std::swap(events_[size_t(i)], events_[size_t(m)]);
+        int m = -1;
+        double mt = x.t;
+        if (l < eventCount_ && events_[size_t(l)].t < mt) m = l, mt = events_[size_t(l)].t;
+        if (r < eventCount_ && events_[size_t(r)].t < mt) m = r;
+        if (m < 0) break;
+        events_[size_t(i)] = events_[size_t(m)];
         i = m;
     }
+    events_[size_t(i)] = x;
 }
 
 void Engine::clearEvents(bool fractalOnly) {
@@ -705,6 +721,7 @@ void Engine::startVoice(Voice& v, int slot, float velocity, float pitch, float d
                 amp *= a;
             }
             for (int i = 0; i < v.np; ++i) v.pa[i] /= std::max(sum, 1e-3f);
+            while (v.np > 1 && v.pa[v.np - 1] < 0.02f) --v.np;  // inaudible partials cost as much as loud ones
             break;
         }
         case SRC_CHAOS:
@@ -735,144 +752,297 @@ void Engine::startVoice(Voice& v, int slot, float velocity, float pitch, float d
 }
 
 namespace {
-// One sample of one voice (before amp). Turns the voice off when it is done.
-template <typename V>
-inline float tick(V& v, float sr) {
-    float out = 0.0f;
-    switch (v.src) {
-        case SRC_KICK: {
-            const float f = v.hz * (1.0f + v.sweep * v.penv);
-            v.penv *= v.penvMul;
-            v.phase += f / sr;
-            if (v.phase >= 1.0f) v.phase -= 1.0f;
-            out = std::sin(kTwoPi * v.phase) + (v.noise.uniform() * 2.0f - 1.0f) * v.click * 0.4f;
-            v.click *= v.toneMul;
-            break;
-        }
-        case SRC_SNARE: {
-            const float t = (v.s[0] * 0.6f + v.s[1] * 0.4f) * v.toneEnv;
-            turn(v.c[0], v.s[0], v.cw[0], v.sw[0]);
-            turn(v.c[1], v.s[1], v.cw[1], v.sw[1]);
-            v.toneEnv *= v.toneMul;
-            const float n = v.noise.uniform() * 2.0f - 1.0f;
-            v.y += v.k * (n - v.y);
-            out = v.tone * t + (1.0f - 0.5f * v.tone) * (n - v.y) * 0.8f;
-            break;
-        }
-        case SRC_WEIER:
-            for (int i = 0; i < v.np; ++i) {
-                out += v.pa[i] * v.s[i];
-                turn(v.c[i], v.s[i], v.cw[i], v.sw[i]);
-            }
-            break;
-        case SRC_CHAOS:
-            v.phase += v.inc;
-            if (v.phase >= 1.0f) {
-                v.phase -= 1.0f;
-                v.x = v.r * v.x * (1.0f - v.x);
-                if (!(v.x > 0.0f && v.x < 1.0f)) v.x = 0.5f;
-            }
-            out = (v.x - 0.5f) * 2.0f;
-            break;
-        case SRC_CANTOR: {
-            if (v.n >= v.len) {
-                v.on = false;
-                return 0.0f;
-            }
-            float t = float(v.n++) / float(v.len);
-            bool open = true;
-            for (int d = 0; d < v.depth; ++d) {
-                t *= 3.0f;
-                const int digit = int(t);
-                if (digit == 1) { open = false; break; }
-                t -= float(digit);
-            }
-            const float n = v.noise.uniform() * 2.0f - 1.0f;
-            v.y += v.k * (n - v.y);
-            out = open ? v.y * 1.5f : 0.0f;
-            break;
-        }
-        case SRC_FOLD:
-            out = foldTri(v.s[0] * (1.0f + (v.fold - 1.0f) * v.env));
-            turn(v.c[0], v.s[0], v.cw[0], v.sw[0]);
-            break;
-        case SRC_SAMPLE: {
-            const auto& d = v.sample->data;
-            const size_t i = size_t(v.spos);
-            if (i + 1 >= d.size()) {
-                v.on = false;
-                return 0.0f;
-            }
-            const float fr = float(v.spos - double(i));
-            out = d[i] + (d[i + 1] - d[i]) * fr;
-            v.spos += double(v.srate);
-            break;
-        }
-        default: v.on = false; return 0.0f;
-    }
-    out *= v.env;
-    v.env *= v.envMul;
-    if (v.env < 1e-4f) v.on = false;
-    return out;
-}
+
 inline float softClip(float x) { return x / (1.0f + std::fabs(x)); }
 
 inline float crushTo(float x, float q) { return std::floor(x * q + 0.5f) / q; }
 
-// filter -> drive -> crush -> decimate
+constexpr int kChunk = 256;  // voices render in chunks of this many samples
+
+// One voice, n samples (n <= kChunk), into b, envelope applied. Each source has its own tight
+// loop (no per-sample switch: that branching cost more than the maths on the SSP's ARM cores).
+// Turns the voice off when it is done; the rest of b is then zero.
 template <typename V>
-inline float effects(V& v, float x) {
-    if (v.ftype >= 0) {
-        const float v3 = x - v.ic2;
-        const float v1 = v.fa1 * v.ic1 + v.fa2 * v3;
-        const float v2 = v.ic2 + v.fa2 * v.ic1 + v.fa3 * v3;
-        v.ic1 = 2.0f * v1 - v.ic1;
-        v.ic2 = 2.0f * v2 - v.ic2;
-        x = v.ftype == 0 ? v2 : v.ftype == 1 ? v1 : x - v.fk * v1 - v2;
-    }
-    if (v.driveG > 0.0f) x = softClip(x * v.driveG) * v.driveNorm;
-    if (v.crushQ > 0.0f) x = crushTo(x, v.crushQ);
-    if (v.decRatio > 0.0f) {
-        v.decPhase += v.decRatio;
-        if (v.decPhase >= 1.0f) {
-            v.decPhase -= 1.0f;
-            v.decHeld = x;
+void voiceBlock(V& v, float* __restrict b, int n, float sr) {
+    int m = n;  // samples that carry sound
+    bool envDone = false;
+    switch (v.src) {
+        case SRC_KICK: {
+            const float inv = 1.0f / sr;
+            for (int i = 0; i < n; ++i) {
+                const float f = v.hz * (1.0f + v.sweep * v.penv);
+                v.penv *= v.penvMul;
+                v.phase += f * inv;
+                if (v.phase >= 1.0f) v.phase -= 1.0f;
+                b[i] = std::sin(kTwoPi * v.phase) + (v.noise.uniform() * 2.0f - 1.0f) * v.click * 0.4f;
+                v.click *= v.toneMul;
+            }
+            break;
         }
-        x = v.decHeld;
+        case SRC_SNARE: {
+            float c0 = v.c[0], s0 = v.s[0], c1 = v.c[1], s1 = v.s[1], te = v.toneEnv, y = v.y;
+            const float cw0 = v.cw[0], sw0 = v.sw[0], cw1 = v.cw[1], sw1 = v.sw[1];
+            const float tm = v.toneMul, k = v.k, tone = v.tone, nmix = (1.0f - 0.5f * v.tone) * 0.8f;
+            for (int i = 0; i < n; ++i) {
+                const float t = (s0 * 0.6f + s1 * 0.4f) * te;
+                turn(c0, s0, cw0, sw0);
+                turn(c1, s1, cw1, sw1);
+                te *= tm;
+                const float nz = v.noise.uniform() * 2.0f - 1.0f;
+                y += k * (nz - y);
+                b[i] = tone * t + nmix * (nz - y);
+            }
+            v.c[0] = c0, v.s[0] = s0, v.c[1] = c1, v.s[1] = s1, v.toneEnv = te, v.y = y;
+            break;
+        }
+        case SRC_WEIER: {
+            // all 8 partials per sample (unused ones are silent): fixed-size loops the compiler turns
+            // into two NEON vectors of 4
+            float c[kMaxPartials], s[kMaxPartials], cw[kMaxPartials], sw[kMaxPartials], a[kMaxPartials];
+            for (int p = 0; p < kMaxPartials; ++p) {
+                const bool used = p < v.np;
+                c[p] = used ? v.c[p] : 1.0f;
+                s[p] = used ? v.s[p] : 0.0f;
+                cw[p] = used ? v.cw[p] : 1.0f;
+                sw[p] = used ? v.sw[p] : 0.0f;
+                a[p] = used ? v.pa[p] : 0.0f;
+            }
+#if FROND_NEON
+            // two vectors of 4 partials turned together; a voice with 4 or fewer uses one
+            float32x4_t c0 = vld1q_f32(c), s0 = vld1q_f32(s), cw0 = vld1q_f32(cw), sw0 = vld1q_f32(sw), a0 = vld1q_f32(a);
+            if (v.np <= 4) {
+                for (int i = 0; i < n; ++i) {
+                    const float32x4_t acc = vmulq_f32(a0, s0);
+                    const float32x2_t h = vadd_f32(vget_low_f32(acc), vget_high_f32(acc));
+                    b[i] = vget_lane_f32(vpadd_f32(h, h), 0);
+                    const float32x4_t cn = vmlsq_f32(vmulq_f32(c0, cw0), s0, sw0);
+                    s0 = vmlaq_f32(vmulq_f32(c0, sw0), s0, cw0);
+                    c0 = cn;
+                }
+            } else {
+                float32x4_t c1 = vld1q_f32(c + 4), s1 = vld1q_f32(s + 4), cw1 = vld1q_f32(cw + 4),
+                            sw1 = vld1q_f32(sw + 4), a1 = vld1q_f32(a + 4);
+                for (int i = 0; i < n; ++i) {
+                    const float32x4_t acc = vmlaq_f32(vmulq_f32(a0, s0), a1, s1);
+                    const float32x2_t h = vadd_f32(vget_low_f32(acc), vget_high_f32(acc));
+                    b[i] = vget_lane_f32(vpadd_f32(h, h), 0);
+                    const float32x4_t cn0 = vmlsq_f32(vmulq_f32(c0, cw0), s0, sw0);
+                    s0 = vmlaq_f32(vmulq_f32(c0, sw0), s0, cw0);
+                    c0 = cn0;
+                    const float32x4_t cn1 = vmlsq_f32(vmulq_f32(c1, cw1), s1, sw1);
+                    s1 = vmlaq_f32(vmulq_f32(c1, sw1), s1, cw1);
+                    c1 = cn1;
+                }
+                vst1q_f32(c + 4, c1);
+                vst1q_f32(s + 4, s1);
+            }
+            vst1q_f32(c, c0);
+            vst1q_f32(s, s0);
+#else
+            for (int i = 0; i < n; ++i) {
+                float acc = 0.0f;
+                for (int p = 0; p < kMaxPartials; ++p) acc += a[p] * s[p];
+                for (int p = 0; p < kMaxPartials; ++p) {
+                    const float cn = c[p] * cw[p] - s[p] * sw[p];
+                    s[p] = c[p] * sw[p] + s[p] * cw[p];
+                    c[p] = cn;
+                }
+                b[i] = acc;
+            }
+#endif
+            for (int p = 0; p < v.np; ++p) v.c[p] = c[p], v.s[p] = s[p];
+            break;
+        }
+        case SRC_CHAOS: {
+            float ph = v.phase, x = v.x;
+            const float inc = v.inc, r = v.r;
+            for (int i = 0; i < n; ++i) {
+                ph += inc;
+                if (ph >= 1.0f) {
+                    ph -= 1.0f;
+                    x = r * x * (1.0f - x);
+                    if (!(x > 0.0f && x < 1.0f)) x = 0.5f;
+                }
+                b[i] = (x - 0.5f) * 2.0f;
+            }
+            v.phase = ph, v.x = x;
+            break;
+        }
+        case SRC_CANTOR: {
+            // the gate is constant over segments of len / 3^depth samples: work per segment
+            const double segLen = double(v.len) / std::pow(3.0, double(v.depth));
+            float y = v.y;
+            int i = 0;
+            while (i < n && v.n < v.len) {
+                const int k = int(double(v.n) / segLen);
+                bool open = true;
+                for (int d = 0, kk = k; d < v.depth; ++d, kk /= 3)
+                    if (kk % 3 == 1) {
+                        open = false;
+                        break;
+                    }
+                const int end = std::max(v.n + 1, std::min(v.len, int(double(k + 1) * segLen)));
+                const int cnt = std::min(n - i, end - v.n);
+                if (open) {
+                    for (int j = 0; j < cnt; ++j) {
+                        y += v.k * ((v.noise.uniform() * 2.0f - 1.0f) - y);
+                        b[i + j] = y * 1.5f;
+                    }
+                } else {
+                    std::fill(b + i, b + i + cnt, 0.0f);
+                }
+                i += cnt;
+                v.n += cnt;
+            }
+            v.y = y;
+            if (v.n >= v.len) {
+                m = i;
+                v.on = false;
+            }
+            break;
+        }
+        case SRC_FOLD: {  // the fold amount follows the envelope: applies it itself
+            float c = v.c[0], s = v.s[0], env = v.env;
+            const float cw = v.cw[0], sw = v.sw[0], mul = v.envMul, extra = v.fold - 1.0f;
+            for (int i = 0; i < n; ++i) {
+                b[i] = foldTri(s * (1.0f + extra * env)) * env;
+                turn(c, s, cw, sw);
+                env *= mul;
+            }
+            v.c[0] = c, v.s[0] = s, v.env = env;
+            envDone = true;
+            break;
+        }
+        case SRC_SAMPLE: {
+            const auto& d = v.sample->data;
+            double pos = v.spos;
+            const double rate = double(v.srate);
+            int i = 0;
+            for (; i < n; ++i) {
+                const size_t k = size_t(pos);
+                if (k + 1 >= d.size()) break;
+                const float fr = float(pos - double(k));
+                b[i] = d[k] + (d[k + 1] - d[k]) * fr;
+                pos += rate;
+            }
+            v.spos = pos;
+            if (i < n) {
+                m = i;
+                v.on = false;
+            }
+            break;
+        }
+        default: m = 0; v.on = false; break;
     }
-    return x;
+    if (!envDone) {
+        float env = v.env;
+        const float mul = v.envMul;
+        for (int i = 0; i < m; ++i) {
+            b[i] *= env;
+            env *= mul;
+        }
+        v.env = env;
+    }
+    if (m < n) std::fill(b + m, b + n, 0.0f);
+    if (v.env < 1e-4f) v.on = false;
+}
+
+// The effects a hit rolled, each as its own loop: filter -> drive -> crush -> decimate.
+template <typename V>
+void effectsBlock(V& v, float* __restrict b, int n) {
+    if (v.ftype >= 0) {
+        float ic1 = v.ic1, ic2 = v.ic2;
+        const float a1 = v.fa1, a2 = v.fa2, a3 = v.fa3, fk = v.fk;
+        for (int i = 0; i < n; ++i) {
+            const float x = b[i];
+            const float v3 = x - ic2;
+            const float v1 = a1 * ic1 + a2 * v3;
+            const float v2 = ic2 + a2 * ic1 + a3 * v3;
+            ic1 = 2.0f * v1 - ic1;
+            ic2 = 2.0f * v2 - ic2;
+            b[i] = v.ftype == 0 ? v2 : v.ftype == 1 ? v1 : x - fk * v1 - v2;
+        }
+        v.ic1 = ic1, v.ic2 = ic2;
+    }
+    if (v.driveG > 0.0f) {
+        const float g = v.driveG, norm = v.driveNorm;
+        for (int i = 0; i < n; ++i) {
+            const float x = b[i] * g;
+            b[i] = x * norm / (1.0f + std::fabs(x));
+        }
+    }
+    if (v.crushQ > 0.0f) {
+        const float q = v.crushQ, iq = 1.0f / v.crushQ;
+        for (int i = 0; i < n; ++i) b[i] = std::floor(b[i] * q + 0.5f) * iq;
+    }
+    if (v.decRatio > 0.0f) {
+        float ph = v.decPhase, held = v.decHeld;
+        const float r = v.decRatio;
+        for (int i = 0; i < n; ++i) {
+            ph += r;
+            if (ph >= 1.0f) {
+                ph -= 1.0f;
+                held = b[i];
+            }
+            b[i] = held;
+        }
+        v.decPhase = ph, v.decHeld = held;
+    }
 }
 }  // namespace
 
 void Engine::renderVoices(float* const* out, int offset, int n) {
-    float* fl = out[OUT_FRAC_FL] + offset;
-    float* fr = out[OUT_FRAC_FR] + offset;
-    float* rl = out[OUT_FRAC_RL] + offset;
-    float* rr = out[OUT_FRAC_RR] + offset;
-    float* tl = out[OUT_THROW_L] + offset;
-    float* tr = out[OUT_THROW_R] + offset;
-    for (auto& v : frac_) {
-        if (!v.on) continue;
-        const float a = v.amp * s_.burstLevel;
-        const float g0 = v.g[0] * a, g1 = v.g[1] * a, g2 = v.g[2] * a, g3 = v.g[3] * a;
-        const float t0 = v.thr ? v.thrL * a : 0.0f, t1 = v.thr ? v.thrR * a : 0.0f;
-        for (int i = 0; i < n && v.on; ++i) {
-            float x = tick(v, sr_);
-            if (v.fx) x = effects(v, x);
-            fl[i] += g0 * x;
-            fr[i] += g1 * x;
-            rl[i] += g2 * x;
-            rr[i] += g3 * x;
-            tl[i] += t0 * x;
-            tr[i] += t1 * x;
+    float buf[kChunk];
+    bool any = false;
+    for (const auto& v : frac_) any = any || v.on;
+    for (const auto& v : kick_) any = any || v.on;
+    for (const auto& v : snare_) any = any || v.on;
+    if (!any) return;  // the buffers are zero already
+    sounded_ = true;
+    for (int at = 0; at < n; at += kChunk) {
+        const int len = std::min(kChunk, n - at);
+        // separate buffers: __restrict lets the compiler vectorise the mixing loops
+        float* __restrict fl = out[OUT_FRAC_FL] + offset + at;
+        float* __restrict fr = out[OUT_FRAC_FR] + offset + at;
+        float* __restrict rl = out[OUT_FRAC_RL] + offset + at;
+        float* __restrict rr = out[OUT_FRAC_RR] + offset + at;
+        float* __restrict tl = out[OUT_THROW_L] + offset + at;
+        float* __restrict tr = out[OUT_THROW_R] + offset + at;
+        for (auto& v : frac_) {
+            if (!v.on) continue;
+            voiceBlock(v, buf, len, sr_);
+            if (v.fx) effectsBlock(v, buf, len);
+            const float a = v.amp * s_.burstLevel;
+            const float g0 = v.g[0] * a, g1 = v.g[1] * a, g2 = v.g[2] * a, g3 = v.g[3] * a;
+            const float* __restrict src = buf;
+            for (int i = 0; i < len; ++i) {
+                const float x = src[i];
+                fl[i] += g0 * x;
+                fr[i] += g1 * x;
+                rl[i] += g2 * x;
+                rr[i] += g3 * x;
+            }
+            if (v.thr) {
+                const float t0 = v.thrL * a, t1 = v.thrR * a;
+                for (int i = 0; i < len; ++i) {
+                    tl[i] += t0 * src[i];
+                    tr[i] += t1 * src[i];
+                }
+            }
+        }
+        float* k = out[OUT_KICK] + offset + at;
+        for (auto& v : kick_) {
+            if (!v.on) continue;
+            voiceBlock(v, buf, len, sr_);
+            for (int i = 0; i < len; ++i) k[i] += v.amp * buf[i];
+        }
+        float* sn = out[OUT_SNARE] + offset + at;
+        for (auto& v : snare_) {
+            if (!v.on) continue;
+            voiceBlock(v, buf, len, sr_);
+            for (int i = 0; i < len; ++i) sn[i] += v.amp * buf[i];
         }
     }
-    float* k = out[OUT_KICK] + offset;
-    for (auto& v : kick_)
-        for (int i = 0; i < n && v.on; ++i) k[i] += v.amp * tick(v, sr_);
-    float* sn = out[OUT_SNARE] + offset;
-    for (auto& v : snare_)
-        for (int i = 0; i < n && v.on; ++i) sn[i] += v.amp * tick(v, sr_);
 }
 
 // ---- render -------------------------------------------------------------------------------
@@ -880,6 +1050,7 @@ void Engine::renderVoices(float* const* out, int offset, int n) {
 void Engine::render(float* const* out, int n) {
     for (int o = 0; o < OUT_COUNT; ++o) std::fill(out[o], out[o] + n, 0.0f);
     hitCount_ = 0;
+    sounded_ = false;
 
     // room rotation, once per block
     if (s_.rotateSync) {
@@ -928,6 +1099,7 @@ void Engine::render(float* const* out, int n) {
         }
     }
 
+    if (!sounded_) return;  // silence: every output is zero already
     // mix: kick in the centre, snare pushed back by baseSpread, bursts where they landed
     const float fb = 0.5f - 0.5f * s_.baseSpread;
     const float sf = 0.70710678f * std::sin(fb * kHalfPi), sb = 0.70710678f * std::cos(fb * kHalfPi);
