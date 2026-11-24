@@ -175,6 +175,7 @@ public:
     float cpuLoad() const { return cpu_.load(std::memory_order_relaxed); }  // share of the block's time
     enum ClockSource { CLK_INTERNAL, CLK_INPUT, CLK_MIDI };
     ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
+    bool midiStopped() const { return midiStopped_.load(std::memory_order_relaxed); }
     static int rateTicks(int choice);  // the Rate choice in clock ticks (24 per quarter note)
 
 protected:
@@ -182,6 +183,8 @@ protected:
     void midiNoteInput(unsigned note, unsigned velocity) override;
     void onMidiClock(double ts) override;
     void onMidiStart(double ts) override;
+    void onMidiStop(double ts) override;
+    void onMidiContinue(double ts) override;
     void customToXml(XmlElement* xml) override;
     void customFromXml(XmlElement* xml) override;
     void midiToXml(XmlElement* xml) override;
@@ -264,6 +267,7 @@ private:
     std::atomic<bool> resetRequest_{ false };
     std::atomic<int> midiClockTicks_{ 0 };
     std::atomic<bool> midiStart_{ false };
+    std::atomic<bool> midiStopped_{ false };  // after a MIDI Stop, MIDI clock drives no pulses until Start / Continue
     static constexpr int kNoteFifo = 64;
     std::array<std::atomic<uint32_t>, kNoteFifo> noteFifo_{};  // note << 8 | velocity (0 = off)
     std::atomic<uint32_t> noteWrite_{ 0 };

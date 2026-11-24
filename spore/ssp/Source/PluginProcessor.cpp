@@ -284,6 +284,15 @@ void PluginProcessor::onMidiClock(double) {
 
 void PluginProcessor::onMidiStart(double) {
     midiStart_.store(true, std::memory_order_relaxed);
+    midiStopped_.store(false, std::memory_order_relaxed);
+}
+
+void PluginProcessor::onMidiStop(double) {
+    midiStopped_.store(true, std::memory_order_relaxed);
+}
+
+void PluginProcessor::onMidiContinue(double) {
+    midiStopped_.store(false, std::memory_order_relaxed);
 }
 
 void PluginProcessor::releaseTriggers() {
@@ -603,6 +612,14 @@ void PluginProcessor::writeDebugState() {
         if (isOutputEnabled(unsigned(i))) t << " " << getOutputBusName(i);
     t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel() << "\n";
     t << "pulse clock " << int(activeClock()) << " (0 internal 1 clock in 2 midi)  pulses fired " << int(pulsesFired_.load()) << "\n";
+    {
+        Snapshot sn;
+        uiSnapshot(sn);
+        const int rate = jlimit(0, 11, int(val(params_.rate) + 0.5f));
+        t << "gate " << (sn.gate ? "high" : "low") << "  pulses " << (sn.pulses ? "on" : "off") << " every " << kRateNames[rate]
+          << "  frozen " << (sn.frozen ? "yes" : "no") << "  MIDI transport " << (midiStopped() ? "stopped" : "running (or never stopped)")
+          << "\n";
+    }
     File("/tmp/spore-state.txt").replaceWithText(t);
 }
 
@@ -727,7 +744,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     samplesSinceMidiClock_ = std::min(samplesSinceMidiClock_ + sz, 1 << 30);
     const int clock = isInputEnabled(I_CLOCK) ? CLK_INPUT : midiClockRunning ? CLK_MIDI : CLK_INTERNAL;
     activeClock_.store(clock, std::memory_order_relaxed);
-    if (clock == CLK_MIDI)
+    if (clock == CLK_MIDI && !midiStopped_.load(std::memory_order_relaxed))  // stopped: clock runs, music does not
         for (int k = 0; k < ticks; ++k) addEvent(0, BlockEvent::TICKS, midiUnit);
     const double ticksPerSample = val(params_.bpm) * 24.0 / 60.0 / sampleRate_;
 

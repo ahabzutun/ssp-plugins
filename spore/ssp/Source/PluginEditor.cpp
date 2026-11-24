@@ -188,7 +188,8 @@ void MainView::drawView(Graphics& g) {
         auto& rp = processor_.params_.rate;
         const int rate = jlimit(0, 11, int(rp.convertFrom0to1(rp.getValue()) + 0.5f));
         g.setColour(kAccent);
-        g.drawText("PULSE " + String(kRateLabels[rate]) + "  " + kClockNames[int(processor_.activeClock())], kBarsX,
+        const bool stopped = processor_.activeClock() == PluginProcessor::CLK_MIDI && processor_.midiStopped();
+        g.drawText("PULSE " + String(kRateLabels[rate]) + "  " + kClockNames[int(processor_.activeClock())] + (stopped ? " STOPPED" : ""), kBarsX,
                    kFy + 6, kBarsW, 28, Justification::left);
     }
     g.setColour(kColour);

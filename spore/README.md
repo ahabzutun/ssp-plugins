@@ -143,6 +143,8 @@ A lowpass at 2–4 octaves is the quickest cure for harsh highs, especially on b
   **16ths**, **8ths** or **quarters** to match what they send; with 24 ppqn they make pulses far
   too rare.
 - *Clock in*: the same for a trigger at the Clock input (default **16ths**).
+- MIDI Stop pauses the pulses even if the clock keeps running (many setups send clock all the
+  time); MIDI Start or Continue lets them run again. The screen then shows *MIDI STOPPED*.
 - A coarse clock cannot be divided finer than it ticks: with Clock in at *quarters*, Rate 1/16
   still pulses once per trigger.
 
@@ -326,6 +328,8 @@ quarter; Ring and Shimmer cost next to nothing. Stereo saves little. The screen 
 - **"not running – patch Out 1 / Out 2"**: the SSP does not run unpatched modules.
 - **Silence with a map loaded**: is the gate open (GATE, Gate input, a note)? Loop *off* plays the
   map once per gate; Count may be low; Position near 1 with Loop off starts at the end.
+- **It keeps sounding although nothing else plays**: PULSE is on and a clock is running (MIDI
+  clock keeps coming from many setups even when stopped). Switch PULSE off, or send MIDI Stop.
 - **Silence with PULSE on**: no gate is needed, but *Amount* or *Width* may be small, or the bell's
   *Center* sits where the map has no partials (look at the bars).
 - **It sounds hissy**: turn *Noise* down (MAP page). Some maps are noisy by nature.
