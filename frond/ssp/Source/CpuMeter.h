@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 
 #include <juce_graphics/juce_graphics.h>
 
@@ -88,8 +89,9 @@ inline void drawCpuMeter(juce::Graphics& g, const CpuMeter& m, int right = 1490,
         return;
     }
     const float a = m.average() * 100.0f, p = m.peak() * 100.0f;
-    const String avg = "CPU " + String(a, a < 10.0f ? 1 : 0) + "%";
-    const String pk = "  peak " + String(p, 0) + "%";
+    // String(x, 0) prints every decimal in JUCE: whole numbers go through int
+    const String avg = "CPU " + (a < 10.0f ? String(a, 1) : String(int(std::lround(a)))) + "%";
+    const String pk = "  peak " + String(int(std::lround(p))) + "%";
     const int pw = GlyphArrangement::getStringWidthInt(font, pk);
     g.setColour(p >= 80.0f ? Colour(0xffff5a4a) : p >= 50.0f ? Colour(0xffffa040) : Colours::grey);
     g.drawText(pk, right - pw, y, pw, h, Justification::centredRight);
