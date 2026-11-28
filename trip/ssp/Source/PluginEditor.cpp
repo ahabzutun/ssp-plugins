@@ -12,7 +12,7 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kPageNames[] = { "MORPH", "LOOPS", "ROOM", "FILTER", "DEGRADE" };
+const char* kPageNames[] = { "MORPH", "LOOPS", "ROOM", "FILTER", "DEGRADE" };  // DEGRADE: on with its button
 constexpr int kPages = 5;
 const char* kClockNames[] = { "no clock", "clock in", "MIDI clock" };
 
@@ -278,6 +278,9 @@ void MainView::drawStatus(Graphics& g) {
     String flags;
     if (pr.hold.getValue() > 0.5f) flags << "HOLD  ";
     if (plain(pr.wander) > 0.0f) flags << "WANDER " << pr.wander.getCurrentValueAsText() << "  ";
+    const bool degradeKnobs = plain(pr.codec) > 0.001f || plain(pr.loss) > 0.001f || plain(pr.rate) > 0.5f;
+    if (degradeKnobs && pr.degradeOn.getValue() > 0.5f) flags << "DEGRADE  ";
+    if (degradeKnobs && pr.degradeOn.getValue() <= 0.5f) flags << "DEGRADE BYPASSED (button)  ";
     const uint32_t under = processor_.engine().underruns();
     if (under > 0) flags << "underruns " << int(under);
     g.setColour(kAccent);
@@ -293,11 +296,6 @@ void MainView::drawStatus(Graphics& g) {
     for (int i = 0; i < kPages; ++i) {
         g.setColour(i == page ? kColour : kDim);
         g.fillEllipse(float(kSx + 230 + i * 22), float(kFy + kFh - 24), 10.0f, 10.0f);
-    }
-    if (page == 4) {
-        g.setFont(mono(15.0f));
-        g.setColour(kQuiet);
-        g.drawText("sound in milestone 4", kSx + 350, kFy + kFh - 30, kSw - 350, 24, Justification::left, true);
     }
 }
 
@@ -495,7 +493,7 @@ void AboutView::drawView(Graphics& g) {
     g.setColour(kQuiet);
     g.drawMultiLineText(
         "4-channel field recording morpher: 16 endless loops on a 4x4 grid, an X/Y morph through them,\n"
-        "a quad room, a filter and (milestone 4) a digital degrade.\n\n"
+        "a quad room, a filter and a digital degrade (codec, packet loss, sample rate).\n\n"
         "packs: " + PluginProcessor::packsRoot() + "/<name>/pack.trip   (make them on the Mac with trip-pack)\n"
         "MIDI: notes C3 - D#4 jump to the 16 cells, program change n loads pack n\n"
         "outputs: Front L/R, Rear L/R (the room), Mix L/R (a stereo fold-down)\n"

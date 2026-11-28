@@ -29,6 +29,7 @@ static void usage() {
                  "         [--spread v] [--glide s] [--speed v] [--drift v] [--wander v] [--level v]\n"
                  "         [--rotate hz] [--width v] [--rear v] [--mode v] [--cutoff v] [--res v] [--drive v]\n"
                  "         [--nofilter] [--seed n]\n"
+                 "         [--codec v] [--loss v] [--rate 0-4 (48/24/16/12/8k)] [--dmix v] [--degrade]\n"
                  "       trip-render <pack-dir> --seam <slot 1-16> <out.wav>\n";
 }
 
@@ -83,6 +84,11 @@ int main(int argc, char** argv) {
         else if (a == "--res") s.res = val();
         else if (a == "--drive") s.drive = val();
         else if (a == "--nofilter") s.filterOn = false;
+        else if (a == "--codec") s.degrade.on = true, s.degrade.codec = val();
+        else if (a == "--loss") s.degrade.on = true, s.degrade.loss = val();
+        else if (a == "--rate") s.degrade.on = true, s.degrade.rate = int(val());
+        else if (a == "--dmix") s.degrade.on = true, s.degrade.mix = val();
+        else if (a == "--degrade") s.degrade.on = true;
         else if (a == "--seed") s.seed = uint32_t(val());
         else {
             std::cerr << "unknown option " << a << "\n";

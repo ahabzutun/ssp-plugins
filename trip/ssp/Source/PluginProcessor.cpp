@@ -7,6 +7,7 @@
 #include "CrashLog.h"
 #include "PluginEditor.h"
 #include "PluginMiniEditor.h"
+#include "trip/LoopBuilder.h"
 #include "ssp/EditorHost.h"
 
 namespace {
@@ -83,6 +84,7 @@ PluginProcessor::~PluginProcessor() {
     if (stateLink_) stateLink_->stop();
     quit_.store(true);
     if (worker_.joinable()) worker_.join();
+    if (maker_.joinable()) maker_.join();
     if (house_.joinable()) house_.join();
     job_.waiting.reset();
     crashlog::uninstall();
@@ -188,7 +190,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
         if (on) engine_.scatter();
     }));
     params.add(std::make_unique<BaseBoolParameter>(ID::filteron, "Filter", true));
-    params.add(std::make_unique<BaseBoolParameter>(ID::degradeon, "Degrade", false));
+    params.add(std::make_unique<BaseBoolParameter>(ID::degradeon, "Degrade", true));  // a bypass: on by default
     params.add(std::make_unique<BaseBoolParameter>(ID::prevpack, "< Pack", false, [this](const String&, bool on) {
         if (on) stepPack(-1);
     }));
@@ -319,6 +321,82 @@ void PluginProcessor::stepPack(int delta) {
     const int at = folders.indexOf(current);
     const int next = at < 0 ? (delta > 0 ? 0 : n - 1) : ((at + delta) % n + n) % n;
     loadPackAsync(folders[next]);
+}
+
+// ---------------------------------------------------------------- pack maker
+
+String PluginProcessor::samplesRoot() {
+    return "/media/BOOT/samples";
+}
+
+PluginProcessor::MakeInfo PluginProcessor::makeInfo() const {
+    std::lock_guard<std::mutex> l(packMutex_);
+    return make_;
+}
+
+void PluginProcessor::makePackAsync(const StringArray& files) {
+    if (files.isEmpty() || making_.exchange(true)) return;
+    if (maker_.joinable()) maker_.join();
+    {
+        std::lock_guard<std::mutex> l(packMutex_);
+        make_ = MakeInfo{ true, 0.0f, "starting" };
+    }
+    maker_ = std::thread([this, files] { makeJob(files); });
+}
+
+void PluginProcessor::makeJob(StringArray files) {
+    auto report = [this](float progress, const String& status, bool done = false) {
+        std::lock_guard<std::mutex> l(packMutex_);
+        make_ = MakeInfo{ !done, progress, status };
+    };
+    const String name = "pack-" + Time::getCurrentTime().formatted("%y%m%d-%H%M%S");
+    const File dir = File(packsRoot()).getChildFile(name);
+    if (!dir.getChildFile("loops").createDirectory()) {
+        report(0.0f, "cannot create " + dir.getFullPathName(), true);
+        making_.store(false);
+        return;
+    }
+    trip::Pack pack;
+    pack.seed = uint32_t(Time::currentTimeMillis() & 0x7fffffff);
+    for (int k = 0; k < trip::kSlots; ++k) pack.slots[size_t(k)].angle = trip::defaultAngle(k);
+    int built = 0;
+    String problems;
+    const int n = std::min(files.size(), trip::kSlots);
+    for (int k = 0; k < n && !quit_.load(); ++k) {
+        const File f(files[k]);
+        report(float(k) / float(n), String(k + 1) + "/" + String(n) + ": " + f.getFileName());
+        std::string err;
+        trip::Audio src, loop;
+        trip::LoopReport rep;
+        // at most kMakeMaxSeconds of each recording: decoding a whole long take at once would not fit
+        if (!trip::loadWavFile(files[k].toStdString(), src, err, 0.0, kMakeMaxSeconds) ||
+            !trip::buildLoop(std::move(src), trip::LoopParams{}, loop, rep, err)) {
+            problems << f.getFileName() << ": " << String(err) << "  ";
+            continue;
+        }
+        char loopName[32];
+        std::snprintf(loopName, sizeof loopName, "loops/%02d.wav", k + 1);
+        if (!trip::writeWav16(dir.getChildFile(loopName).getFullPathName().toStdString(), loop, err)) {
+            problems << String(err) << "  ";
+            continue;
+        }
+        auto& slot = pack.slots[size_t(k)];
+        slot.loop = loopName;
+        slot.source = files[k].toStdString();
+        slot.length = kMakeMaxSeconds;
+        slot.xfade = double(rep.xfade) / trip::kRate;
+        ++built;
+    }
+    std::string err;
+    if (built == 0 || !trip::writePack(dir.getFullPathName().toStdString(), pack, err)) {
+        report(1.0f, "no pack made. " + problems + String(err), true);
+        making_.store(false);
+        return;
+    }
+    report(1.0f, "made " + name + ": " + String(built) + " loops" + (problems.isEmpty() ? String() : ". " + problems), true);
+    fprintf(stderr, "trip: made pack %s (%d loops)\n", dir.getFullPathName().toRawUTF8(), built);
+    loadPackAsync(dir.getFullPathName());
+    making_.store(false);
 }
 
 void PluginProcessor::worker() {
@@ -497,7 +575,8 @@ void PluginProcessor::writeDebugState() {
     t << "pack '" << info.name << "' (" << info.path << ") loops " << info.loops
       << (info.loading ? "  loading" : "") << "  status '" << info.status << "'\n";
     const double mb = double(cardFrames_.exchange(0)) * 4.0 / (1024.0 * 1024.0) / 2.0;
-    t << "card " << String(mb, 2) << " MB/s  underruns " << int(engine_.underruns()) << "\n";
+    t << "card " << String(mb, 2) << " MB/s  underruns " << int(engine_.underruns()) << "  degrade frames lost "
+      << int(engine_.packetsLost()) << "\n";
     t << "cursor " << String(engine_.cursorX(), 2) << " " << String(engine_.cursorY(), 2) << "  room "
       << String(engine_.rotation(), 1) << " deg  clock " << activeClock() << " (0 none 1 input 2 midi)\n";
     t << "slots (level / loop position):";
@@ -546,6 +625,13 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     s.cutoff = jlimit(0.0f, 1.0f, val(params_.cutoff) + cv(I_CUTOFF) * 5.0f / 9.966f);  // 1 V/oct over 20 Hz..20 kHz
     s.res = jlimit(0.0f, 1.0f, val(params_.res) + cv(I_RES));
     s.drive = val(params_.drive);
+    s.degrade.codec = jlimit(0.0f, 1.0f, val(params_.codec) + cv(I_CODEC));
+    s.degrade.loss = jlimit(0.0f, 1.0f, val(params_.loss) + cv(I_LOSS));
+    s.degrade.rate = jlimit(0, 4, int(val(params_.rate) + 0.5f));
+    // runs whenever one of its knobs is up (all at 0: no latency, no CPU); the button bypasses it
+    s.degrade.on = val(params_.degradeOn) > 0.5f &&
+                   (s.degrade.codec > 0.001f || s.degrade.loss > 0.001f || s.degrade.rate > 0);
+    s.degrade.mix = val(params_.dmix);
 
     // ---- clock for the room sync: Clock input (16ths) if patched, else MIDI clock if running
     if (midiStart_.exchange(false, std::memory_order_relaxed)) {

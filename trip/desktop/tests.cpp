@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "trip/Degrade.h"
 #include "trip/Engine.h"
 #include "trip/LoopBuilder.h"
 #include "trip/Pack.h"
@@ -85,6 +86,37 @@ static std::vector<std::vector<float>> run(Engine& e, int n, bool service = true
 
 static SlotStream* memStream(const Audio& a, int64_t start = 0) {
     return new SlotStream(std::make_unique<MemoryLoopSource>(a), start);
+}
+
+
+// level of one frequency in x[from, from + n) (Goertzel), as an amplitude
+static float tone(const std::vector<float>& x, size_t from, size_t n, float hz, float sr = 48000.0f) {
+    const float w = 2.0f * kPi * hz / sr, c = 2.0f * std::cos(w);
+    float s1 = 0.0f, s2 = 0.0f;
+    for (size_t i = from; i < from + n; ++i) {
+        const float s0 = x[i] + c * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    return 2.0f * std::sqrt(std::max(0.0f, s1 * s1 + s2 * s2 - c * s1 * s2)) / float(n);
+}
+
+// runs four channels through a Degrade in 128-sample blocks
+static std::vector<std::vector<float>> degrade(Degrade& d, std::vector<std::vector<float>> x) {
+    const size_t n = x[0].size();
+    for (size_t pos = 0; pos < n; pos += 128) {
+        const int m = int(std::min<size_t>(128, n - pos));
+        float* p[4] = {x[0].data() + pos, x[1].data() + pos, x[2].data() + pos, x[3].data() + pos};
+        d.process(p, m);
+    }
+    return x;
+}
+
+static std::vector<std::vector<float>> fourSines(float hz, size_t n, float amp = 0.5f) {
+    std::vector<std::vector<float>> x(4, std::vector<float>(n));
+    for (size_t i = 0; i < n; ++i)
+        for (auto& ch : x) ch[i] = amp * std::sin(2.0f * kPi * hz * float(i) / 48000.0f);
+    return x;
 }
 
 int main() {
@@ -406,6 +438,154 @@ int main() {
             for (float v : ch) CHECK(std::isfinite(v));
         CHECK(e.offer(0, nullptr) || true);
         run(e, 3 * 48000);
+    });
+
+
+    // ------------------------------------------------------------ degrade
+    test("degrade: off is an exact bypass", [] {
+        Degrade d;
+        d.prepare(48000.0f);
+        Audio a = noise(1.0, 3);
+        std::vector<std::vector<float>> x = {a.l, a.r, a.l, a.r};
+        auto y = degrade(d, x);
+        CHECK(y == x);
+    });
+
+    test("degrade: at 0 / 0 / 48k it is transparent, 1024 samples late", [] {
+        Degrade d;
+        d.prepare(48000.0f);
+        DegradeSettings s;
+        s.on = true;
+        d.set(s);
+        Audio a = noise(2.0, 5), b = noise(2.0, 6);
+        std::vector<std::vector<float>> x = {a.l, a.r, b.l, b.r};
+        auto y = degrade(d, x);
+        float worst = 0.0f;
+        for (int c = 0; c < 4; ++c)
+            for (size_t i = 24000; i < x[0].size(); ++i)
+                worst = std::max(worst, std::fabs(y[size_t(c)][i] - x[size_t(c)][i - Degrade::kN]));
+        CHECK(worst < 1e-4f);
+    });
+
+    test("degrade: CODEC cuts the top, keeps the body", [] {
+        DegradeSettings s;
+        s.on = true;
+        s.codec = 1.0f;
+        for (float hz : {1000.0f, 12000.0f}) {
+            Degrade d;
+            d.prepare(48000.0f);
+            d.set(s);
+            auto y = degrade(d, fourSines(hz, 48000));
+            const float a = tone(y[0], 12000, 24000, hz);
+            if (hz < 2000.0f) CHECK(a > 0.25f);
+            else CHECK(a < 0.005f);
+        }
+    });
+
+    test("degrade: CODEC narrows the stereo image (joint stereo)", [] {
+        Degrade d;
+        d.prepare(48000.0f);
+        DegradeSettings s;
+        s.on = true;
+        s.codec = 0.8f;
+        d.set(s);
+        Audio a = noise(2.0, 7), b = noise(2.0, 8);  // left and right unrelated: lots of side
+        std::vector<std::vector<float>> x = {a.l, b.l, a.l, b.l};
+        auto y = degrade(d, x);
+        auto sideToMid = [](const std::vector<float>& l, const std::vector<float>& r) {
+            double m = 0.0, sd = 0.0;
+            for (size_t i = 24000; i < l.size(); ++i) {
+                m += double(l[i] + r[i]) * (l[i] + r[i]);
+                sd += double(l[i] - r[i]) * (l[i] - r[i]);
+            }
+            return float(sd / (m + 1e-12));
+        };
+        CHECK(sideToMid(y[0], y[1]) < 0.6f * sideToMid(x[0], x[1]));
+    });
+
+    test("degrade: RATE 8k folds a 6 kHz tone down to 2 kHz", [] {
+        Degrade d;
+        d.prepare(48000.0f);
+        DegradeSettings s;
+        s.on = true;
+        s.rate = 4;
+        d.set(s);
+        auto y = degrade(d, fourSines(6000.0f, 48000));
+        CHECK(tone(y[0], 12000, 24000, 2000.0f) > 0.02f);
+    });
+
+    test("degrade: LOSS conceals packets, stays finite, goes quiet in long bursts", [] {
+        Degrade d;
+        d.prepare(48000.0f, 3);
+        DegradeSettings s;
+        s.on = true;
+        s.loss = 1.0f;
+        d.set(s);
+        Audio a = noise(10.0, 9);
+        auto y = degrade(d, {a.l, a.r, a.l, a.r});
+        CHECK(d.framesLost() > 50);
+        CHECK(d.glitches() > 10);  // stutters and freezes in 10 s at full LOSS
+        for (auto& ch : y)
+            for (float v : ch) CHECK(std::isfinite(v) && std::fabs(v) < 4.0f);
+        // somewhere a whole hop is (nearly) silent: a burst outlasted the concealment
+        bool silentHop = false;
+        for (size_t h = 4; h + 1 < y[0].size() / 512 && !silentHop; ++h)
+            silentHop = rms(y[0], h * 512, 512) < 1e-4f;
+        CHECK(silentHop);
+    });
+
+    test("degrade: low LOSS is water only: no packets lost, no glitches, the sound keeps its level", [] {
+        Degrade d;
+        d.prepare(48000.0f, 5);
+        DegradeSettings s;
+        s.on = true;
+        s.loss = 0.15f;
+        d.set(s);
+        Audio a = noise(10.0, 12);
+        std::vector<std::vector<float>> x = {a.l, a.r, a.l, a.r};
+        auto y = degrade(d, x);
+        CHECK(d.glitches() == 0);
+        CHECK(d.framesLost() < 10);
+        const float in = rms(x[0], 48000, 8 * 48000), out = rms(y[0], 48000, 8 * 48000);
+        CHECK(std::fabs(db(out) - db(in)) < 4.0f);
+        // but it is not the input any more: the water changed the waveform
+        double diff = 0.0;
+        for (size_t i = 48000; i < 9 * 48000; ++i) diff += std::fabs(y[0][i] - x[0][i - Degrade::kN]);
+        CHECK(diff / (8.0 * 48000.0) > 0.01);
+    });
+
+    test("degrade: switching on and off is smooth and the same seed repeats", [] {
+        auto run = [] {
+            Degrade d;
+            d.prepare(48000.0f, 4);
+            DegradeSettings s;
+            s.codec = 0.6f;
+            s.loss = 0.5f;
+            s.rate = 2;
+            s.mix = 0.8f;
+            Audio a = noise(6.0, 10);
+            std::vector<std::vector<float>> x = {a.l, a.r, a.l, a.r}, out;
+            for (int k = 0; k < 6; ++k) {
+                s.on = k % 2 == 1;
+                d.set(s);
+                std::vector<std::vector<float>> part(4);
+                for (int c = 0; c < 4; ++c)
+                    part[size_t(c)].assign(x[size_t(c)].begin() + k * 48000, x[size_t(c)].begin() + (k + 1) * 48000);
+                part = degrade(d, part);
+                if (out.empty()) out = part;
+                else
+                    for (int c = 0; c < 4; ++c) out[size_t(c)].insert(out[size_t(c)].end(), part[size_t(c)].begin(), part[size_t(c)].end());
+            }
+            return out;
+        };
+        auto y = run();
+        for (auto& ch : y)
+            for (float v : ch) CHECK(std::isfinite(v));
+        // no step bigger than the noise itself makes
+        float worst = 0.0f;
+        for (size_t i = 1; i < y[0].size(); ++i) worst = std::max(worst, std::fabs(y[0][i] - y[0][i - 1]));
+        CHECK(worst < 1.2f);
+        CHECK(run() == y);
     });
 
     // ------------------------------------------------------------ packs

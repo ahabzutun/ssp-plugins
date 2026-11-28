@@ -38,6 +38,7 @@ struct Case {
     const char* name;
     float spread, rear, wander, speed;
     bool filter;
+    bool degrade = false;
 };
 
 int main() {
@@ -45,6 +46,7 @@ int main() {
         { "4 slots heard (spread 0), rear 0.3, filter", 0.0f, 0.3f, 0.0f, 1.0f, true },
         { "all 16 heard (spread 1), rear 0.3, filter", 1.0f, 0.3f, 0.0f, 1.0f, true },
         { "all 16, rear 1, wander 1, speed 2, filter", 1.0f, 1.0f, 1.0f, 2.0f, true },
+        { "4 slots + degrade (codec .7, loss .8, 12k)", 0.0f, 0.3f, 0.0f, 1.0f, true, true },
     };
     const int block = 128, seconds = 10;
     std::printf("16 loops, %d s each case, 128-sample blocks at 48 kHz\n", seconds);
@@ -65,6 +67,10 @@ int main() {
         s.cutoff = 0.6f;
         s.res = 0.4f;
         s.rotate = 0.05f;
+        s.degrade.on = c.degrade;
+        s.degrade.codec = 0.7f;
+        s.degrade.loss = 0.8f;
+        s.degrade.rate = 3;
         e.set(s);
         std::vector<float> o[4];
         for (auto& v : o) v.assign(block, 0.0f);

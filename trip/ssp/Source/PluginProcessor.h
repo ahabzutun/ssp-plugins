@@ -109,6 +109,17 @@ public:
     };
     PackInfo packInfo() const;
 
+    // ---- pack maker (any thread; building runs on its own thread)
+    static String samplesRoot();           // /media/BOOT/samples
+    static constexpr double kMakeMaxSeconds = 300.0;  // longest part of a recording a loop keeps on the module
+    void makePackAsync(const StringArray& files);     // up to 16 WAVs in grid order -> a new pack, then loads it
+    struct MakeInfo {
+        bool making = false;
+        float progress = 0.0f;  // 0..1
+        String status;
+    };
+    MakeInfo makeInfo() const;
+
     // ---- for the UI
     const trip::Engine& engine() const { return engine_; }
     const CpuMeter& cpuMeter() const { return cpuMeter_; }
@@ -142,6 +153,10 @@ private:
     void startPackJob(const String& folder);
     void packJobStep();
     std::thread worker_;
+    void makeJob(StringArray files);
+    std::thread maker_;
+    std::atomic<bool> making_{ false };
+    MakeInfo make_;  // guarded by packMutex_
 
     // Housekeeping (100 ms, own thread: the SSP host runs no JUCE message loop): releases
     // momentary buttons; every 2 s diagnostics and MIDI reconnect by name.

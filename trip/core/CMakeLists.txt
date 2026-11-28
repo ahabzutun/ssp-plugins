@@ -1,6 +1,7 @@
 # trip_core: the engine as a static library, used by the desktop tools and the SSP plugin.
 # Needs kette_core (Surge's seeded dice and WAV reader); the parent adds it first.
 add_library(trip_core STATIC
+        src/Degrade.cpp
         src/Engine.cpp
         src/LoopBuilder.cpp
         src/Pack.cpp

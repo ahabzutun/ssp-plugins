@@ -1,5 +1,5 @@
 // Trip engine: 16 looping field recordings on a 4x4 grid, an X/Y morph through them, a quad room,
-// a multimode filter on the master. (Degrade comes in milestone 4.)
+// then on the master a multimode filter and the digital degrade (Degrade.h), then the level.
 //
 // Plain C++17: no JUCE, no SSP code, so the same engine runs on the SSP, in the desktop tests
 // and in the offline renderer.
@@ -16,6 +16,7 @@
 #include <cstdint>
 
 #include "kette/Engine.h"  // kette::Rng, Surge's deterministic xorshift dice
+#include "trip/Degrade.h"
 #include "trip/Dsp.h"
 #include "trip/Stream.h"
 
@@ -41,6 +42,8 @@ struct Settings {
     float cutoff = 1.0f;         // 0..1 -> 20 Hz .. 20 kHz, exponential
     float res = 0.0f;            // 0..1
     float drive = 0.0f;          // 0..1
+    // page 5: degrade (after the filter)
+    DegradeSettings degrade;
     uint32_t seed = 1;           // drift offsets and wander dice
 };
 
@@ -76,6 +79,7 @@ public:
     float cursorY() const { return uiY_.load(std::memory_order_relaxed); }
     float rotation() const { return uiRot_.load(std::memory_order_relaxed); }
     uint32_t underruns() const { return underruns_.load(std::memory_order_relaxed); }
+    uint32_t packetsLost() const { return degrade_.framesLost(); }  // degrade frames concealed (diagnostics)
 
 private:
     static constexpr int kControl = 32;  // control rate: every 32 samples
@@ -116,6 +120,7 @@ private:
     // the chunk being mixed: kOuts channels of up to kControl samples
     float mix_[kOuts][kControl] = {};
     Svf filters_[kOuts];
+    Degrade degrade_;
 
     // audio -> worker: retired streams (single producer, single consumer)
     static constexpr int kRetire = 64;

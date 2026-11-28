@@ -30,6 +30,7 @@ Engine::~Engine() {
 void Engine::prepare(float sampleRate) {
     sampleRate_ = sampleRate;
     for (auto& f : filters_) f.reset();
+    degrade_.prepare(sampleRate, seed_);
     first_ = true;
 }
 
@@ -352,12 +353,11 @@ void Engine::render(float* const* out, int n) {
                                  std::memory_order_relaxed);
         }
 
-        // ---- master: drive -> filter, then level
+        // ---- master: drive -> filter -> degrade, then level
         float wl, wb, wh;
         Svf::modeWeights(mode_, wl, wb, wh);
         const float fc = 20.0f * std::pow(1000.0f, std::clamp(cutoff_, 0.0f, 1.0f));
         const float dg = 1.0f + 15.0f * drive_, dNorm = 1.0f / std::sqrt(dg);
-        const float lstep = (level_ - level0) / float(m);
         for (int c = 0; c < kOuts; ++c) {
             filters_[c].setup(fc, res_, sampleRate_);
             float* o = out[c] + off;
@@ -365,9 +365,15 @@ void Engine::render(float* const* out, int n) {
                 const float dry = mix_[c][i];
                 const float driven = drive_ > 0.0f ? (1.0f - drive_) * dry + drive_ * std::tanh(dg * dry) * dNorm : dry;
                 const float f = filters_[c].process(driven, wl, wb, wh);
-                o[i] = (wet_ * f + (1.0f - wet_) * dry) * (level0 + lstep * float(i + 1));
+                o[i] = wet_ * f + (1.0f - wet_) * dry;
             }
         }
+        float* chunk[kOuts] = {out[0] + off, out[1] + off, out[2] + off, out[3] + off};
+        degrade_.set(s.degrade);
+        degrade_.process(chunk, m);
+        const float lstep = (level_ - level0) / float(m);
+        for (int c = 0; c < kOuts; ++c)
+            for (int i = 0; i < m; ++i) chunk[c][i] *= level0 + lstep * float(i + 1);
     }
     uiX_.store(x_, std::memory_order_relaxed);
     uiY_.store(y_, std::memory_order_relaxed);
