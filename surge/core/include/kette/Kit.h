@@ -152,10 +152,12 @@ public:
     }
     void setRate(double r) { rate_ = r; }  // tape stop: 1 = normal
 
-    // gateSamples > 0: the sound fades out quickly after that many samples (stutter)
-    void trigger(int box, float velocity, int gateSamples = 0) {
+    // gateSamples > 0: the sound fades out quickly after that many samples (stutter).
+    // semis: this hit's pitch from the box's tune (a pitched note; samples only, not test voices)
+    void trigger(int box, float velocity, int gateSamples = 0, float semis = 0.0f) {
         if (box < 0 || box >= kBoxes) return;
         auto& b = boxes_[size_t(box)];
+        b.note = semis == 0.0f ? 1.0 : std::pow(2.0, double(semis) / 12.0);
         b.gate = gateSamples > 0 ? gateSamples : -1;
         b.gateEnv = 1.0f;
         float lengthS = 1.5f;  // test voices last about this long
@@ -167,7 +169,7 @@ public:
         }
         // decay < 1: fade so the sound is ~40 dB down after decay x its length
         b.envMul = b.decay >= 0.999f ? 1.0f
-                                     : std::exp(-4.6f / std::max(1.0f, std::max(0.05f, b.decay) * lengthS * sr_ / float(b.pitch)));
+                                     : std::exp(-4.6f / std::max(1.0f, std::max(0.05f, b.decay) * lengthS * sr_ / float(b.pitch * b.note)));
         b.env = 1.0f;
     }
 
@@ -176,7 +178,7 @@ public:
         float sum = 0.0f;
         for (int i = 0; i < kBoxes; ++i) {
             auto& b = boxes_[size_t(i)];
-            float s = voices_[i].tick(b.pitch * rate_, b.envMul);
+            float s = voices_[i].tick(b.pitch * b.note * rate_, b.envMul);
             float t = test_.tickBox(i) * b.env;
             if (test_.active(i)) b.env *= b.envMul;
             float v = (s + t) * b.level;
@@ -193,7 +195,8 @@ public:
 
 private:
     struct BoxSound {
-        double pitch = 1.0;
+        double pitch = 1.0;  // the box's tune
+        double note = 1.0;   // the last hit's own pitch (pitched notes)
         float decay = 1.0f, level = 1.0f;
         float envMul = 1.0f, env = 1.0f;
         int gate = -1;

@@ -801,6 +801,68 @@ void boxSendFeedsTheReverb() {
     CHECK(wet > dry * 0.05f && wet < dry * 3.0f);  // audible, not exploding
 }
 
+// drumio: hits from outside play at once; their delayed wires count from the nearest step
+void fireNowPlaysAtOnceAndChainsFromTheNearestStep() {
+    for (bool next : { false, true }) {
+        Engine e;
+        e.graph.wires[0][1] = Wire{ true, 1.0f, 0, 0.5f };  // delay 0: sounds with it
+        e.graph.wires[0][2] = Wire{ true, 1.0f, 2, 0.8f };  // two steps later
+        Hit hits[kBoxes];
+        e.step(hits);  // one step played (nothing)
+        const int n = e.fireNow(0, 0.9f, next, hits);
+        CHECK(n == 2);
+        CHECK(hits[0].box == 0 && hits[0].velocity == 0.9f);
+        CHECK(hits[1].box == 1 && std::fabs(hits[1].velocity - 0.45f) < 1e-6f);
+        // belonging to the step just played: box 3 on the next step + 1; to the coming one: + 2
+        int at = -1;
+        for (int s = 1; s <= 4 && at < 0; ++s) {
+            const int m = e.step(hits);
+            for (int i = 0; i < m; ++i)
+                if (hits[i].box == 2) at = s;
+        }
+        CHECK(at == (next ? 3 : 2));
+    }
+}
+
+// drumio Triggers mode: no start boxes, no restarts; outside fires still chain
+void patternOffLeavesOnlyOutsideHits() {
+    Engine e;
+    e.graph.seeds[0] = 0xFFFFu;
+    e.globals.restart = 1;
+    e.globals.pattern = false;
+    Hit hits[kBoxes];
+    int total = 0;
+    for (int s = 0; s < 3 * kSteps; ++s) total += e.step(hits);
+    CHECK(total == 0);
+    e.fire(0, 1.0f);
+    CHECK(e.step(hits) == 1);
+}
+
+// a pitched note: a hit a fifth up plays the sample faster
+void pitchedHitPlaysFaster() {
+    Sample smp;
+    smp.sampleRate = 48000.0f;
+    smp.data.assign(48000, 0.5f);  // one second of DC: how long it lasts tells the speed
+    Kit kit;
+    kit.samples[0] = smp;
+    auto length = [&](float semis) {
+        KitPlayer p;
+        p.setSampleRate(48000.0f);
+        p.setKit(&kit);
+        p.trigger(0, 1.0f, 0, semis);
+        int n = 0;
+        float box[kBoxes];
+        while (n < 96000) {
+            p.tick(box);
+            if (box[0] == 0.0f && n > 10) break;
+            ++n;
+        }
+        return n;
+    };
+    const int base = length(0.0f), fifth = length(7.0f);
+    CHECK(std::abs(double(base) / double(fifth) - std::pow(2.0, 7.0 / 12.0)) < 0.02);
+}
+
 }  // namespace
 
 int main() {
@@ -844,6 +906,9 @@ int main() {
         { "tuned box plays faster, decay fades", tunedBoxPlaysFaster },
         { "throw sends what starts while held", throwSendsWhatStartsWhileHeld },
         { "box send feeds the reverb", boxSendFeedsTheReverb },
+        { "fire now: at once, chains from the nearest step", fireNowPlaysAtOnceAndChainsFromTheNearestStep },
+        { "pattern off: only outside hits", patternOffLeavesOnlyOutsideHits },
+        { "pitched hit plays faster", pitchedHitPlaysFaster },
     };
     for (auto& t : tests) {
         int before = failures;

@@ -82,9 +82,26 @@ int Performer::pauseShown() const {
     return effectIn_ <= 0 ? effect_ : PAUSE_NONE;
 }
 
-void Performer::schedule(int at, int box, float velocity, int gate) {
+void Performer::schedule(int at, int box, float velocity, int gate, float semis) {
     if (pendingCount_ >= kPending || velocity <= 0.0f) return;
-    pending_[size_t(pendingCount_++)] = Pending{ std::max(at, 0), uint8_t(box), velocity, gate };
+    pending_[size_t(pendingCount_++)] = Pending{ std::max(at, 0), uint8_t(box), velocity, gate, semis };
+}
+
+void Performer::applyBoxes() {
+    const auto& gl = engine.globals;
+    for (int b = 0; b < kBoxes; ++b) {
+        const auto& s = gl.boxes[size_t(b)];
+        player.setBox(b, s.tune, s.decay, s.level);
+    }
+}
+
+void Performer::fireNow(int box, float velocity, float semis) {
+    // closer to the coming step than to the last one: its delayed wires count from the coming one
+    const bool next = ticked_ && double(sinceTick_) > 0.5 * stepSamples_;
+    Hit hits[kBoxes];
+    const int n = engine.fireNow(box, velocity, next, hits);
+    applyBoxes();
+    for (int i = 0; i < n; ++i) schedule(0, hits[i].box, hits[i].velocity, 0, i == 0 ? semis : 0.0f);
 }
 
 void Performer::clockTick() {
@@ -110,10 +127,7 @@ void Performer::engineStep() {
     const double len = stepSamples_ * (paused == PAUSE_RUSH ? 0.5 : paused == PAUSE_HALF ? 2.0 : 1.0);
 
     const auto& gl = engine.globals;
-    for (int b = 0; b < kBoxes; ++b) {
-        const auto& s = gl.boxes[size_t(b)];
-        player.setBox(b, s.tune, s.decay, s.level);
-    }
+    applyBoxes();
 
     if (ev.returned && effect_ != PAUSE_NONE) {
         if (effect_ == PAUSE_STOP) player.setKit(player.kit());  // stopped tape: drop what was slowing down
@@ -147,7 +161,7 @@ void Performer::tick(Frame& f) {
     for (int i = 0; i < pendingCount_;) {
         Pending& p = pending_[size_t(i)];
         if (--p.at < 0) {
-            player.trigger(p.box, p.velocity, p.gate);
+            player.trigger(p.box, p.velocity, p.gate, p.semis);
             thrown_[p.box] = throwHeld_;
             f.fired |= uint8_t(1u << p.box);
             f.vel[p.box] = p.velocity;

@@ -50,6 +50,7 @@ if (NOT EXISTS ${KETTE_ROOT}/core/CMakeLists.txt)
 endif ()
 add_subdirectory(${KETTE_ROOT}/core kette_core)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../core core)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../common/drumio drumio)  # clock, transport, notes, triggers
 
 juce_add_plugin(FROND
         COMPANY_NAME "ahabzutun"
@@ -92,6 +93,7 @@ target_compile_definitions(FROND
 
 target_link_libraries(FROND PRIVATE
         frond_core
+        drumio
         epoxy
         juce::juce_audio_utils)
 

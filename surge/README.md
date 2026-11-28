@@ -32,30 +32,33 @@ scripts/deploy.sh <ssp-ip>      # scp to /media/BOOT/plugins on the SSP (or SD c
 
 ## Plugin
 
-Inputs: Clock (1 pulse per 16th), Reset, Fire 1-8, Density CV, Chaos CV, Pause (a trigger starts a pause),
+Inputs: Clock (pulses; *Clock in* says what one is worth, default a 16th), Reset, Fire 1-8 (fire the box
+at once, voltage = velocity; not in *Mode* sequencer), Density CV, Chaos CV, Pause (a trigger starts a pause),
 Throw (a gate: throws while high), Run (a gate: plays while high, stops while low; overrides Play).
 Outputs: Mix L/R, Trig 1-8 (rolls ratchet them too), Box 1-8 (each box's sound on its own, for stems),
 Send (what goes into the reverb, for a reverb module).
 
 Main screen (up/down: parameter pages, five on screen at a time, the list scrolls; soft buttons 1-8 hit
-boxes 1-8, on the next step):
+boxes 1-8, at once):
 
 | page | encoders |
 | --- | --- |
 | 1 | density, chaos, lock, seed |
-| 2 | clock, MIDI clk, BPM, swing |
-| 3 | damage (saturation, then bit-crush), flood (most pulses in flight, 0 = no limit), restart (when the chain dies, light the start box after 1-8 steps or a random rest), start box |
-| 4 | pauses (how often the beat falls away; above 70 % they get longer too), pause gap (least steps between pauses), pause max (longest pause), return hit (chance of a hard hit when the beat comes back) |
-| 5-6 | how often each kind of pause comes up: cut, hold, throw, tape stop, rush, half time; pause now; notes out |
-| 7 | reverb (internal / send out / both), reverb size, reverb level, throw |
-| 8 | level, take length, save take |
+| 2 | mode, clock, BPM, swing |
+| 3 | MIDI clk, clock in, notes, pitched |
+| 4 | root, ctl notes |
+| 5 | damage (saturation, then bit-crush), flood (most pulses in flight, 0 = no limit), restart (when the chain dies, light the start box after 1-8 steps or a random rest), start box |
+| 6 | pauses (how often the beat falls away; above 70 % they get longer too), pause gap (least steps between pauses), pause max (longest pause), return hit (chance of a hard hit when the beat comes back) |
+| 7-8 | how often each kind of pause comes up: cut, hold, throw, tape stop, rush, half time; pause now; notes out |
+| 9 | reverb (internal / send out / both), reverb size, reverb level, throw |
+| 10 | level, take length, save take |
 
 - right shift: KITS (kit chooser; soft button 1 there: PATTERNS; its second line, *+ new kit from samples*,
   opens the kit maker; soft button 8 DELETEs the selected kit folder: push it twice, the first push only asks)
 - left shift: WIRES (the wire editor); right shift there: BOX (the box settings of the from box)
 
 **Play / stop.** The right arrow button in the main view (PLAY / STOP), the *play/stop* control (MIDI-learn a
-button: each press toggles), the Run input, or MIDI transport: stop (`I2M.STOP`), start (`I2M.START`, from
+button: each press toggles), the Run input, the play note (*Ctl notes*), or MIDI transport: stop (`I2M.STOP`), start (`I2M.START`, from
 bar 1) and continue (`I2M.CONT`, from where it is). Stopping is immediate and lets the sounds ring out. The
 clock is counted while stopped, so with an outside clock (MIDI or Clock in) a start comes in on the next
 bar, on the beat; with the internal clock it starts at once. *Play* is saved with presets and snapshots.
@@ -85,12 +88,26 @@ of it to `/media/BOOT/surge/takes/` as a 16-bit WAV. It is lost when the module 
 **Notes out**: every sound also goes out as a MIDI note (the box's note) on the chosen channel, to the
 plugin's MIDI out.
 
-Clock: auto (clock input if patched, else MIDI clock if running, else internal), or forced internal / clock in / MIDI.
-*MIDI clk* says what one MIDI clock pulse is: standard 24 ppqn, or one 16th / 8th / quarter, for clocks that
-can't send 24 ppqn (Teletype's `I2M.CLK` sends one pulse per call). 8ths and quarters are split into 16ths.
-Switch on clock (and transport, for start) input in the plugin's MIDI settings; the MIDI channel doesn't
-matter for clock.
-MIDI notes fire boxes; each box has its own note (default General MIDI drums: 36-42 and 46). Turn on note input in the plugin's MIDI settings.
+**Playing it: clock, mode, notes.** These work like every drum module in this repository (they come
+from `common/drumio`, see its README).
+
+- *Mode*: **sequencer** (only the start boxes and restarts light the chain; notes, Fire inputs are
+  ignored), **triggers** (no start boxes or restarts: only what comes in from outside starts chains),
+  **both** (default). Outside hits sound at once, never quantised; their wires answer from the step
+  they are closest to. The screen's soft buttons play in every mode.
+- *Clock*: **auto** (default: the Clock input if patched, else MIDI clock while it runs, else *BPM*),
+  **own bpm** (ignores every clock), **midi**, **clock in**. *MIDI clk* and *Clock in* say what one
+  pulse is worth: 24 ppqn, 1/32, 1/16, 1/8, 1/4 (Teletype's `I2M.CLK` sends one pulse per call); 8ths
+  and quarters are split into 16ths. Switch on clock (and transport, for start) input in the plugin's
+  MIDI settings; the MIDI channel doesn't matter for clock.
+- *Notes* (read by Surge itself: the SSP's note input can stay off; velocity counts): **drum map**
+  (each box its own note, BOX midi row; default General MIDI drums 36-42 and 46) or **pitched**
+  (every note plays the *Pitched* box, retuned: *Root*, default 60 = C4, plays it at its tune).
+- *Ctl notes* (default C1 = 24, *off* = none): 24 play / stop, 25 reset, 26 pause now, 27 throw
+  (held). They work in every mode.
+
+From older patches: *Clock* starts on **auto**, the box notes and BPM carry over; *MIDI clk* starts
+on 24 ppqn.
 
 ## CPU meter
 

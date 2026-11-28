@@ -32,8 +32,10 @@ recalled.
 4. Press **MUTATE** for a new burst pattern, **UNDO** to go back.
 5. Right shift **KITS** to load a kit (or keep the built-in synths); right arrow **SOUND** to
    change the eight sounds. **STOP** (left arrow) stops and silences everything.
-6. Clocked from Teletype or a sequencer? Left shift **SETUP**, CLOCK page: *Sync* locked (default),
-   and *MIDI clk* / *Clock in* set to what your clock sends.
+6. Clocked from Teletype or a sequencer? Left shift **SETUP**, PLAY page: *Clock* auto (default)
+   follows the Clock input or MIDI clock; set *MIDI clk* / *Clock in* to what your clock sends.
+   Playing kick and snare yourself? *Mode* **triggers** (only what comes in) or **both**. See
+   [Playing it: clock, mode, notes](#playing-it-clock-mode-notes).
 
 For quad: patch Mix FL / FR / RL / RR to four speakers and leave *Output* (SETUP TRANSPORT) on *quad*. For
 headphones or a stereo mixer set it to *stereo*: the rear is folded into the front.
@@ -122,20 +124,21 @@ lives in **SETUP** (left shift), the eight sounds in **SOUND** (right arrow).
 | FX     | Crush       | Decimate      | Drive          | Filter         |
 | FX %   | Crush %     | Decimate %    | Drive %        | Filter %       |
 | ROOM   | Spread      | Distance      | Rotate bars    | Room angle     |
-| PLAY   | Speed       | Fine          | Gate mode      | Int BPM        |
+| PLAY   | Speed       | Fine          | Gate mode      | BPM            |
 | SEED   | Seed        | Base seed     | Mutate amount  | Lock           |
 
 **SETUP** (left shift; left shift again for BACK), with a short explanation of each page on screen:
 
 | page      | encoder 1      | encoder 2       | encoder 3     | encoder 4    |
 |-----------|----------------|-----------------|---------------|--------------|
-| CLOCK     | Sync           | Clock           | MIDI clk      | Clock in     |
+| PLAY      | Mode           | Clock           | MIDI clk      | Clock in     |
 | TRANSPORT | Stop at        | Choke           | Speed acts on | Output       |
 | FEEL      | Kick vel range | Snare vel range | Kick anchor   | Snare anchor |
 | VOICES    | Voice map      | One slot        | Leaves only   | Depth link   |
 | FX MORE   | Throw %        | Base drive      | Base crush    | Root angle   |
 | ROOM MORE | Rotate         | Rotate Hz       | Base spread   |              |
-| MIDI      | Kick note      | Snare note      | Fixed CC      |              |
+| NOTES     | Notes          | Pitched         | Root          | Ctl notes    |
+| NOTE MAP  | Kick note      | Snare note      | Burst note    | Fixed CC     |
 
 **SOUND** (right arrow): the eight slots as one table: source, pitch, decay, ctrl, level and the
 kit's sample. Encoder 1 picks the slot; encoders 2–4 edit the three lit columns (*source, pitch,
@@ -164,7 +167,7 @@ them now), MUTATE, UNDO. **Left arrow**: STOP. **Right arrow**: SOUND. **Right s
 ### Bursts (BURST, SHAPE, PITCH, SETUP VOICES)
 
 - *Spawn from*: **kick+snare** (default), **kick**, **snare**, **grid** (a root every span, from the
-  bar line), **gate** (only from the gate in *spawn* mode, SPAWN, the Spawn input and note 44).
+  bar line), **gate** (only from the gate in *spawn* mode, SPAWN, the Spawn input and the burst note).
 - *Span*: 1/32, 1/16T, 1/16, 1/8T, 1/8, 3/16, 1/4T, 1/4, 3/8, 1/2, 1 bar or 2 bars. *Split*, *Depth*,
   *Branch*, *Decay*, *Lean*, *Jitter*, *Ratio*, *Pitch spread*: see
   [How a burst grows](#how-a-burst-grows).
@@ -217,14 +220,14 @@ crush → decimate. Effects never change *which* hits play, only how they sound.
 - *Speed*: the note value of one step: **1/4, 1/8., 1/8, 1/16., 1/8T, 1/16** (normal), **1/16T, 1/32,
   1/32T, 1/64**, i.e. ×1/4 … ×4 with dotted and triplet values. *Fine* ±50 % on top. CC 20 sweeps
   through them.
-- *Gate mode* (the GATE button, the Gate input and note 41, any of them):
+- *Gate mode* (the GATE button, the Gate input and the gate note, any of them):
   - **hold**: bursts only sound while the gate is high;
   - **toggle**: each gate switches the bursts on or off (default; they start on);
   - **spawn**: each gate starts a burst right now;
   - **duck**: kick and snare are silent while the gate is high (their bursts still grow).
-- *Int BPM*: the tempo when nothing else clocks Frond (and always in *free*).
-- SETUP CLOCK: *Sync* (**locked** or **free**, see [Clock and sync](#clock-and-sync)), *Clock*
-  (auto, internal, clock in, midi), *MIDI clk* and *Clock in* (what one pulse is worth).
+- *BPM*: the tempo when nothing else clocks Frond (and always with *Clock* **own bpm**).
+- SETUP PLAY: *Mode*, *Clock*, *MIDI clk*, *Clock in*: see
+  [Playing it: clock, mode, notes](#playing-it-clock-mode-notes).
 - SETUP TRANSPORT: *Stop at* (a RUN off takes effect **now**, at the next **beat** or **bar**;
   STOP is always now), *Choke* (cut sounding bursts when they switch off), *Speed acts on* (**both**
   layers, or only the **bursts** while kick and snare keep time), *Output* (**quad** or **stereo**:
@@ -264,10 +267,10 @@ Slot 1 is the kick, slot 2 the snare, slots 3–8 the burst sources. *Source*:
 |---|---|
 | Clock | clock pulses (*Clock in*: 24 ppqn, or one per 1/32, 1/16, 1/8, 1/4) |
 | Reset | back to bar 1, step 1 |
-| Run | trigger: toggles RUN |
+| Run | gate: runs while high, stops when low |
 | Gate | gate, see *Gate mode* |
-| Spawn | trigger: a burst now (voltage = velocity) |
-| Kick, Snare | trigger: fire it now (voltage = velocity; their bursts grow too) |
+| Spawn | trigger: a burst now (voltage = velocity; not in *Mode* sequencer) |
+| Kick, Snare | trigger: fire it now (voltage = velocity; their bursts grow too; not in *Mode* sequencer) |
 | Speed CV | 1 V per speed step |
 | Branch CV | added to Branch (+5 V = full) |
 | Depth CV | 1 V per level |
@@ -293,46 +296,68 @@ cannot do.
 
 ---
 
-## Clock and sync
+## Playing it: clock, mode, notes
 
-*Sync* (SETUP CLOCK) decides whether Frond follows a clock:
+Frond's clock, transport, notes and trigger inputs work like every drum module in this repository
+(they come from `common/drumio`, see its README). SETUP PLAY and NOTES:
 
-- **locked** (default): *Clock* **auto** uses the Clock input if it is patched, else MIDI clock if it
-  ticked in the last 0.6 s, else *Int BPM*. With an outside clock Frond is locked to it pulse by
-  pulse: it measures the tempo from the pulses, never runs more than one pulse ahead, catches up
-  when it falls behind, and **stops when the clock stops** (and goes on when it comes back). RUN
-  waits for the clock's next bar line (the status says **WAIT**); a MIDI Start starts it on the
-  first tick. The status shows **LOCK** while locked.
-- **free**: Frond runs on *Int BPM* and ignores the Clock input and MIDI clock. Useful against a
-  sequencer you don't want to follow, or with *Speed* at an odd value. MIDI Start / Stop still
-  start and stop it.
+**Mode**: what plays.
+
+- **sequencer**: only Frond's own kick and snare (and their bursts). Notes, the Kick / Snare /
+  Spawn inputs and the KICK / SNARE / SPAWN buttons are ignored (control notes still work).
+- **triggers**: Frond's own kick and snare rest; only what comes in plays: notes, the inputs, the
+  buttons. Bursts still answer every hit. Good for playing it from a controller or Teletype.
+- **both** (default): the two layered.
+
+Outside hits play the moment they arrive, never quantised.
+
+**Clock**: who sets the time.
+
+- **auto** (default): the Clock input if it is patched, else MIDI clock if it ticked in the last
+  0.6 s, else *BPM*.
+- **own bpm**: Frond runs on *BPM* and ignores the Clock input and MIDI clock (MIDI start / stop
+  still start and stop it).
+- **midi**, **clock in**: follow that clock.
+
+With an outside clock Frond is locked to it pulse by pulse: it measures the tempo from the pulses,
+never runs more than one pulse ahead, catches up when it falls behind, and **stops when the clock
+stops** (and goes on when it comes back). RUN waits for the clock's next bar line (the status says
+**WAIT**); a MIDI start starts it on the first tick.
 
 *MIDI clk* and *Clock in* say what one pulse is worth: **24 ppqn** (standard MIDI clock, the MIDI
 default) or one pulse per **1/32, 1/16** (the Clock input default), **1/8** or **1/4**. Teletype's
 `I2M.CLK` sends one MIDI clock message per call: set *MIDI clk* to the value you call it at.
+*Speed* works on top of the clock: at 1/32 Frond plays two steps per clock 16th and stays locked.
 
-Speed works on top of the clock: at 1/32 Frond plays two steps per clock 16th and stays locked.
+**Notes** (SETUP NOTES; Frond reads them itself, the SSP's *note input* can stay off; velocity counts):
+
+- **drum map** (default): *Kick note* 36, *Snare note* 38, *Burst note* 39 (a burst now), set on
+  SETUP NOTE MAP.
+- **pitched**: every note plays the *Pitched* voice (kick, snare or burst), retuned from its slot's
+  pitch; *Root* (default 60, C4) plays it as it is, a note up a semitone higher and so on.
+
+**Control notes** start at *Ctl notes* (default C1 = 24; *off* = none) and work in every mode:
+
+| note | |
+|---|---|
+| 24 | RUN on / off |
+| 25 | reset to bar 1 |
+| 26 | gate, held as long as the note |
+| 27 | MUTATE |
+| 28 | UNDO |
+
+The Run input is a gate (runs while high), the Reset input a trigger; the Gate and Mutate inputs
+are the same as the gate and mutate notes.
 
 ---
 
 ## MIDI
 
 Set MIDI in on Frond's MIDI page (TheTechnobear's system menu). Frond remembers the device by name
-and reconnects when USB devices come up in another order. Give Frond its **own channel**.
+and reconnects when USB devices come up in another order. Give Frond its **own channel**. Notes:
+see [above](#playing-it-clock-mode-notes).
 
-**Notes** work without turning on the SSP's *note input* (Frond reads them itself):
-
-| note | |
-|---|---|
-| 36 (*Kick note*, SETUP MIDI) | kick, velocity = loudness |
-| 38 (*Snare note*, SETUP MIDI) | snare |
-| 40 | RUN on / off |
-| 41 | gate, held as long as the note |
-| 42 | MUTATE |
-| 43 | UNDO |
-| 44 | SPAWN |
-
-**CCs** (with *Fixed CC* on, SETUP MIDI):
+**CCs** (with *Fixed CC* on, SETUP NOTE MAP):
 
 | CC | |
 |---|---|
@@ -349,7 +374,12 @@ and reconnects when USB devices come up in another order. Give Frond its **own c
 KICK, SNARE, SPAWN, MUTATE and UNDO fire when a learned CC rises from 0, with the CC's value as the
 velocity, however soft; GATE is high while the CC is above 0; RUN is on while the CC is above 63. If a learned CC
 is one of 20–27, turn *Fixed CC* off so the two don't fight. The SSP keeps MIDI mappings by
-parameter position; once Frond is released, new parameters are only ever added at the end.
+parameter position: the new clock, mode and note settings took the places of the old ones (*Sync*
+became *Mode*), and new parameters are only ever added at the end.
+
+**From older patches**: *Clock* starts on **auto** (the old *Clock* / *Sync* settings are gone), the
+kick / snare notes, *MIDI clk*, *Clock in* and BPM carry over. The control notes moved from 40–44
+to 24–28 (*Ctl notes*), and the Run input is now a gate instead of a toggle.
 
 ---
 

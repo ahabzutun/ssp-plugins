@@ -45,7 +45,7 @@ RangedAudioParameter* BoxView::param(int enc) const {
             default: return pr.send[box_];
         }
     }
-    if (row_ == 2) return enc == 0 ? pr.note[box_] : nullptr;
+    if (row_ == 2) return enc == 0 ? pr.io.note[size_t(box_)] : nullptr;
     switch (enc) {
         case 0: return pr.start[box_];
         case 1: return pr.mode[box_];
@@ -160,7 +160,7 @@ void BoxView::drawView(Graphics& g) {
         const float send = val(pr.send[b]);
         cols[3] = { "E4  SEND", send > 0.0f ? String(pct(send)) + " %" : String("off") };
     } else if (row_ == 2) {
-        cols[0] = { "E1  NOTE", noteName(idx(pr.note[b])) + "  " + String(idx(pr.note[b])) };
+        cols[0] = { "E1  NOTE", noteName(idx(pr.io.note[size_t(b)])) + "  " + String(idx(pr.io.note[size_t(b)])) };
     } else {
         cols[0] = { "E1  START", kette::startName(idx(pr.start[b])) };
         cols[1] = { "E2  WIRES", idx(pr.mode[b]) ? String("pick one") : String("split") };

@@ -55,7 +55,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     addParamPage(pct(pr.crush), pct(pr.decimate), pct(pr.drive), pct(pr.filter));
     addParamPage(pct(pr.cCrush), pct(pr.cDecim), pct(pr.cDrive), pct(pr.cFilter));
     addParamPage(pct(pr.spread), pct(pr.distance), one(pr.rotBars), c(pr.rotOffset, 0.025f, 0.005f));
-    addParamPage(one(pr.speed), c(pr.fine, 0.05f, 0.005f), one(pr.gateMode), c(pr.bpm, 1.0f, 0.5f));
+    addParamPage(one(pr.speed), c(pr.fine, 0.05f, 0.005f), one(pr.gateMode), c(pr.io.bpm, 1.0f, 0.5f));
     addParamPage(one(pr.seed), one(pr.baseSeed), pct(pr.mutAmt), one(pr.lock));
 
     auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
@@ -272,7 +272,8 @@ void MainView::drawLabels(Graphics& g) {
 }
 
 void MainView::drawStatus(Graphics& g, const PluginProcessor::UiState& u) {
-    static const char* clocks[] = { "AUTO", "INT", "CLOCK IN", "MIDI" };
+    static const char* clocks[] = { "OWN", "MIDI", "CLOCK IN", "AUTO" };
+    static const char* modes[] = { "SEQ", "TRIG", "SEQ+TRIG" };
     const int x = kBarX + kBarW + 30, w = kFx + kFw - x;
     const int bar = int(u.pos / frond::kStepsPerBar) + 1;
     const int step = int(std::fmod(u.pos, double(frond::kStepsPerBar))) + 1;
@@ -300,8 +301,9 @@ void MainView::drawStatus(Graphics& g, const PluginProcessor::UiState& u) {
     g.setColour(kDim.brighter(0.5f));
     g.drawText("seed " + String(u.seed), x + 140, kFy + 106, 150, 26, Justification::left);
     g.drawText("undo " + String(u.undo), x + 300, kFy + 106, w - 300, 26, Justification::left);
-    g.drawText(String(clocks[jlimit(0, 3, u.clock)]) + " " + String(u.bpm, 1) + (u.locked ? " LOCK" : ""), x,
-               kFy + 134, 290, 26, Justification::left);
+    g.drawText(String(modes[jlimit(0, 2, int(u.mode))]) + " " + clocks[jlimit(0, 3, int(u.clock))] + " "
+                   + String(u.bpm, 1),
+               x, kFy + 134, 290, 26, Justification::left);
     g.drawText("voices " + String(u.voices), x + 300, kFy + 134, w - 300, 26, Justification::left);
     const auto kit = processor_.kitInfo();
     g.setColour(kit.path.isEmpty() ? kDim.brighter(0.5f) : kColour);
@@ -312,7 +314,7 @@ void MainView::drawStatus(Graphics& g, const PluginProcessor::UiState& u) {
 // ---- setup view ----
 
 namespace {
-const char* kSetupNames[] = { "CLOCK", "TRANSPORT", "FEEL", "VOICES", "FX MORE", "ROOM MORE", "MIDI" };
+const char* kSetupNames[] = { "PLAY", "TRANSPORT", "FEEL", "VOICES", "FX MORE", "ROOM MORE", "NOTES", "NOTE MAP" };
 constexpr int kSetupPages = int(sizeof(kSetupNames) / sizeof(kSetupNames[0]));
 }  // namespace
 
@@ -323,13 +325,15 @@ SetupView::SetupView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(
     };
     auto one = [&](RangedAudioParameter& param) { return c(param, 1.0f, 1.0f); };
     auto pct = [&](RangedAudioParameter& param) { return c(param, 0.05f, 0.01f); };
-    addParamPage(one(pr.sync), one(pr.clockSrc), one(pr.midiClk), one(pr.clkIn));
+    addParamPage(one(pr.io.mode), one(pr.io.clock), one(pr.io.midiUnit), one(pr.io.inputUnit));
     addParamPage(one(pr.quantise), one(pr.choke), one(pr.speedTarget), one(pr.outMode));
     addParamPage(pct(pr.kVel), pct(pr.sVel), one(pr.kAnchor), one(pr.sAnchor));
     addParamPage(one(pr.vMap), one(pr.oneSlot), one(pr.leaves), pct(pr.depthLink));
     addParamPage(pct(pr.throwPct), pct(pr.baseDrive), pct(pr.baseCrush), one(pr.rootAngle));
     addParamPage(one(pr.rotMode), c(pr.rotHz, 0.05f, 0.01f), pct(pr.baseSpread), nullptr);
-    addParamPage(one(pr.kNote), one(pr.sNote), one(pr.fixedCc), nullptr);
+    addParamPage(one(pr.io.notes), one(pr.io.pitchedVoice), one(pr.io.root), one(pr.io.controlBase));
+    addParamPage(one(*pr.io.note[PluginProcessor::V_KICK]), one(*pr.io.note[PluginProcessor::V_SNARE]),
+                 one(*pr.io.note[PluginProcessor::V_BURST]), one(pr.fixedCc));
 }
 
 void SetupView::drawView(Graphics& g) {
@@ -345,11 +349,12 @@ void SetupView::drawView(Graphics& g) {
 
     // what the page is for
     static const char* help[] = {
-        "Sync locked: Frond follows the Clock input or MIDI clock pulse by pulse;\n"
-        "it halts when the clock stops and RUN starts on the clock's next bar line.\n"
-        "Sync free: Frond runs on its own Int BPM and ignores any clock.\n"
-        "MIDI clk / Clock in: what one pulse is worth (24 ppqn, or one pulse per\n"
-        "1/32 ... 1/4: Teletype's I2M.CLK sends one message per call).",
+        "Mode: sequencer (only Frond's own kick / snare), triggers (only notes, the\n"
+        "Kick / Snare / Spawn inputs and fire buttons), or both. Bursts answer either.\n"
+        "Clock: own bpm (free), midi, clock in, or auto (clock in if patched, else\n"
+        "MIDI while it runs, else own). An outside clock leads pulse by pulse;\n"
+        "RUN then starts on its next bar line. MIDI clk / Clock in: what one pulse\n"
+        "is worth (24 ppqn, or 1/32 ... 1/4: Teletype's I2M.CLK sends one per call).",
         "Stop at: when RUN off takes effect (now, next beat, next bar).\n"
         "Choke: cut sounding bursts when they switch off.\n"
         "Speed acts on: both layers, or only the bursts.\nOutput: quad, or stereo (rear folded into front).",
@@ -363,8 +368,11 @@ void SetupView::drawView(Graphics& g) {
         "Root angle: kick front / snare back, or random.",
         "Rotate: sync (one turn every Rotate bars) or free (Rotate Hz).\n"
         "Base spread: pushes the snare toward the back.",
-        "Kick note / Snare note: the notes that fire them (any velocity).\n"
-        "Fixed: 40 run  41 gate (held)  42 mutate  43 undo  44 spawn.\n"
+        "Notes: drum map (each voice its own note, next page) or pitched (every\n"
+        "note plays the Pitched voice, Root = its own pitch). Velocity counts.\n"
+        "Ctl notes: from this note up: run/stop, reset, gate (held), mutate, undo\n"
+        "(default C1 = 24 .. 28; off = none).",
+        "Kick / Snare / Burst note: the drum map (a burst note grows a burst).\n"
         "Fixed CC: 20 speed 21 fine 22 branch 23 depth 24 crush 25 drive\n"
         "26 chance 27 room angle - turn off if a MIDI-learned CC clashes.",
     };

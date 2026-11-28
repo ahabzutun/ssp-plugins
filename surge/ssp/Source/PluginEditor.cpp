@@ -8,7 +8,6 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kClockNames[] = { "auto", "internal", "clock in", "midi" };
 
 String noteName(int n) {
     static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
@@ -28,7 +27,9 @@ MainView::MainView(PluginProcessor& p) : ssp::BarParamEditor(&p), processor_(p) 
     auto c = [](RangedAudioParameter& p, float coarse = 1.0f, float fine = 1.0f) {
         return std::make_shared<pcontrol_type>(p, coarse, fine);
     };
-    addParamPage(c(pr.clockSrc), c(pr.clkRate), c(pr.bpm, 1.0f, 0.1f), c(pr.swing, 0.02f, 0.005f));
+    addParamPage(c(pr.io.mode), c(pr.io.clock), c(pr.io.bpm, 1.0f, 0.1f), c(pr.swing, 0.02f, 0.005f));
+    addParamPage(c(pr.io.midiUnit), c(pr.io.inputUnit), c(pr.io.notes), c(pr.io.pitchedVoice));
+    addParamPage(c(pr.io.root), c(pr.io.controlBase), nullptr, nullptr);
     addParamPage(c(pr.damage, 0.05f, 0.01f), c(pr.flood), c(pr.restart), c(pr.startBox));
     addParamPage(c(pr.pauses, 0.05f, 0.01f), c(pr.pauseGap), c(pr.pauseMax), c(pr.ret, 0.05f, 0.01f));
     addParamPage(c(*pr.pauseMix[0], 0.05f, 0.01f), c(*pr.pauseMix[1], 0.05f, 0.01f), c(*pr.pauseMix[2], 0.05f, 0.01f),
@@ -99,13 +100,14 @@ void MainView::drawView(Graphics& g) {
     g.drawText(info.loading ? info.status : info.name, x0 + 140, 8, 440, 40, Justification::left, true);
 
     const auto clock = processor_.activeClock();
-    String clockText = String("clock: ") + kClockNames[clock];
-    if (clock == PluginProcessor::CLK_INTERNAL)
-        clockText << "  " << String(int(processor_.params_.bpm.convertFrom0to1(processor_.params_.bpm.getValue()) + 0.5f))
-                  << " bpm";
-    else if (clock == PluginProcessor::CLK_MIDI) {
-        const float midiBpm = processor_.uiMidiBpm();
-        clockText << (midiBpm > 0.0f ? "  " + String(midiBpm, 1) + " bpm" : String("  - no pulses"));
+    const auto& bpm = processor_.params_.io.bpm;
+    String clockText = String(drumio::kModeNames[std::clamp(drumio::Params::ival(processor_.params_.io.mode), 0, 2)])
+                       + "  clock: " + drumio::kClockNames[int(clock)];
+    if (clock == drumio::Clock::Own) {
+        clockText << "  " << String(int(bpm.convertFrom0to1(bpm.getValue()) + 0.5f)) << " bpm";
+    } else {
+        const float outBpm = processor_.uiMidiBpm();
+        clockText << (outBpm > 0.0f ? "  " + String(outBpm, 1) + " bpm" : String("  - no pulses"));
     }
     g.setColour(Colours::grey);
     g.setFont(Font(FontOptions(22, Font::plain)));
@@ -153,7 +155,7 @@ void MainView::drawView(Graphics& g) {
         g.drawText(String(b + 1), x + 8, y + 4, 40, 30, Justification::left);
         g.setColour(lit ? Colours::black : Colours::grey);
         g.setFont(Font(FontOptions(18, Font::plain)));
-        const int note = int(processor_.params_.note[b]->convertFrom0to1(processor_.params_.note[b]->getValue()) + 0.5f);
+        const int note = drumio::Params::ival(*processor_.params_.io.note[size_t(b)]);
         g.drawText(noteName(note), x + cw - 70, y + 4, 62, 30, Justification::right);
         g.setColour(lit ? Colours::black : Colours::white);
         String sample = info.sampleNames[b];

@@ -42,6 +42,10 @@ scripts/new-plugin.sh <name> "one-line description" [PLUGIN_CODE]
 cd <name> && scripts/test.sh && scripts/build-ssp.sh
 ```
 
+A **drum** module plays through [`common/drumio`](common/drumio/): one shared clock (own BPM, MIDI,
+Clock input, auto), mode (sequencer / triggers / both), MIDI notes (drum map or pitched, control
+notes) and trigger inputs, as in Surge and Frond. Its README shows the few lines a plugin needs.
+
 ## Credits
 
 - Hypha is a homage to [MYCEL](https://voboku.gumroad.com/l/mycel) by voboku; no MYCEL code is used.

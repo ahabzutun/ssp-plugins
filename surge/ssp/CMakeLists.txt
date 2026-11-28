@@ -36,6 +36,7 @@ add_definitions(-DTB_BUILD_DATE="${TB_BUILD_DATE}")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DJUCE_DISABLE_JUCE_VERSION_PRINTING=1 -DTARGET_SSP=1 -DCOMPACT_UI_SCALE=2")
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../core core)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../common/drumio drumio)  # clock, transport, notes, triggers
 
 juce_add_plugin(SURGE
         COMPANY_NAME "ahabzutun"
@@ -79,6 +80,7 @@ target_compile_definitions(SURGE
 
 target_link_libraries(SURGE PRIVATE
         kette_core
+        drumio
         juce::juce_audio_utils)
 
 set_target_properties(SURGE_VST3 PROPERTIES PREFIX "")

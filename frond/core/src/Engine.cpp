@@ -270,12 +270,12 @@ void Engine::setFractalOn(bool on) {
     }
 }
 
-void Engine::spawnNow(float velocity) {
+void Engine::spawnNow(float velocity, float semis) {
     ++spawnCount_;
     const uint32_t key = mixKey(s_.seed, 0x5A17u, spawnCount_);
     kette::Rng r;
     r.seed(key);
-    grow(time_, r.uniform(), clampf(velocity, 0.0f, 1.0f), key);
+    grow(time_, r.uniform(), clampf(velocity, 0.0f, 1.0f), key, semis);
 }
 
 void Engine::audition(int slot, float velocity, uint32_t fxKey) {
@@ -299,22 +299,24 @@ void Engine::stopSampleVoices() {
         if (v.src == SRC_SAMPLE) v.on = false;
 }
 
-void Engine::fireKick(float velocity) {
+void Engine::fireKick(float velocity, float semis) {
     Event e;
     e.t = time_;
     e.kind = HIT_KICK;
     e.slot = 0;
     e.velocity = clampf(velocity, 0.0f, 1.0f);
+    e.pitch = semis;
     e.key = mixKey(s_.seed, 0xF1u, ++spawnCount_);
     push(e);
 }
 
-void Engine::fireSnare(float velocity) {
+void Engine::fireSnare(float velocity, float semis) {
     Event e;
     e.t = time_;
     e.kind = HIT_SNARE;
     e.slot = 1;
     e.velocity = clampf(velocity, 0.0f, 1.0f);
+    e.pitch = semis;
     e.key = mixKey(s_.seed, 0xF2u, ++spawnCount_);
     push(e);
 }
@@ -333,6 +335,7 @@ void Engine::enterStep(int64_t step) {
 }
 
 void Engine::plan(int64_t step) {
+    if (!s_.pattern) return;  // Triggers mode: only what comes from outside plays
     const double sps = samplesPerBaseStep();
     const int sib = int(step % kStepsPerBar);
     const uint32_t eb = effectiveBar(step);
@@ -385,7 +388,7 @@ void Engine::plan(int64_t step) {
 
 // ---- bursts -------------------------------------------------------------------------------
 
-void Engine::grow(double t, float angleTurns, float velocity, uint32_t key) {
+void Engine::grow(double t, float angleTurns, float velocity, uint32_t key, float semis) {
     struct Node {
         double start, len;
         float vel, angle, fan;
@@ -444,7 +447,7 @@ void Engine::grow(double t, float angleTurns, float velocity, uint32_t key) {
                   + double(bi(r)) * jitter * double(lv)
                   + double(s_.flamMs + s_.levelDragMs * float(ch.level)) * sr_ / 1000.0;
             e.t = snapTime(e.t);
-            e.pitch = s_.ratio * float(ch.level - 1) + bi(r) * s_.pitchSpread;
+            e.pitch = semis + s_.ratio * float(ch.level - 1) + bi(r) * s_.pitchSpread;
             e.angle = ch.angle;
             const float D = s_.distance;
             e.dist = D >= 0.0f ? (1.0f - D) * 0.5f + D * lv : (1.0f + D) * 0.5f - D * (1.0f - lv);
@@ -536,7 +539,7 @@ void Engine::fire(const Event& e, int offset) {
         if (!(s_.gateMode == GATE_DUCK && gateHigh_)) {
             Voice& v = kick ? kick_[size_t(nextKick_)] : snare_[size_t(nextSnare_)];
             (kick ? nextKick_ : nextSnare_) = ((kick ? nextKick_ : nextSnare_) + 1) % kBaseVoices;
-            startVoice(v, e.slot, e.velocity, 0.0f, 1.0f, e.key);
+            startVoice(v, e.slot, e.velocity, e.pitch, 1.0f, e.key);
             if (Hit* h = logHit(offset, e.kind, e.slot, 0, e.velocity, 0.0f, 0.0f))
                 h->pos = h->nodePos = h->parentPos = pos_;
         }

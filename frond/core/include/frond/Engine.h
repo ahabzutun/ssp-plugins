@@ -87,6 +87,7 @@ struct Slot {
 };
 
 struct Settings {
+    bool pattern = true;        // the base layer and grid roots play (off: only what comes from outside)
     Drum kick{ 4, 0, 0.7f, true, 4.0f, 0.2f, 16 };
     Drum snare{ 2, 4, 0.85f, true, 6.0f, 0.25f, 16 };
     float baseSwing = 0.0f;     // 0..0.6 of a step: every second 16th of kick and snare comes late
@@ -198,14 +199,14 @@ public:
     void stopNow();             // stop and silence everything
     void reset();               // back to bar 1, step 1
     void gate(bool high);
-    void spawnNow(float velocity = 1.0f);  // a burst right now (gate, SPAWN button)
+    void spawnNow(float velocity = 1.0f, float semis = 0.0f);  // a burst right now (gate, SPAWN button)
     // One slot on its own, in the middle of the room (kit browser, printing kits). fxKey 0 = dry,
     // else the slot's hit rolls effects from these dice. Plays even when the bursts are off.
     void audition(int slot, float velocity, uint32_t fxKey = 0);
     // Before the kit's samples go away: silences every voice playing a sample.
     void stopSampleVoices();
-    void fireKick(float velocity);
-    void fireSnare(float velocity);
+    void fireKick(float velocity, float semis = 0.0f);   // semis: from the slot's own pitch
+    void fireSnare(float velocity, float semis = 0.0f);
 
     // Writes n samples into out[0..OUT_COUNT-1] (replaces what is there).
     void render(float* const* out, int n);
@@ -267,7 +268,7 @@ private:
     void plan(int64_t step);
     void enterStep(int64_t step);
     void fire(const Event& e, int offset);
-    void grow(double t, float angleTurns, float velocity, uint32_t key);
+    void grow(double t, float angleTurns, float velocity, uint32_t key, float semis = 0.0f);
     void push(const Event& e);
     void popTop();
     void clearEvents(bool fractalOnly);

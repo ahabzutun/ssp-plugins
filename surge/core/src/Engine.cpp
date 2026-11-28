@@ -65,6 +65,79 @@ void Engine::fire(int box, float velocity) {
     external_[box] = std::max(external_[box], std::clamp(velocity, 0.0f, 1.0f));
 }
 
+int Engine::fireNow(int box, float velocity, bool nextStep, Hit* out) {
+    if (box < 0 || box >= kBoxes) return 0;
+    const float vel0 = std::clamp(velocity, 0.0f, 1.0f);
+    int count = 0;
+    out[count++] = Hit{ static_cast<uint8_t>(box), vel0, 0 };
+    if (pauseLeft_ > 0 && pauseKind_ == PAUSE_HOLD) return count;  // a hold: the chain is frozen
+
+    // the slot of the step it belongs to: ringPos_ is the step about to come
+    const int ring = kMaxDelay + 1;
+    const int base = nextStep ? ringPos_ : (ringPos_ + ring - 1) % ring;
+    const float density = std::clamp(globals.density, 0.0f, 2.0f);
+    const int flood = std::max(globals.flood, 0);
+    int flight = flood > 0 ? inFlight() : 0;
+
+    // breadth first as in step(): delay-0 wires sound now too, each box at most once
+    std::array<float, kBoxes> due{};
+    std::array<uint8_t, kBoxes> hops{};
+    std::array<bool, kBoxes> fired{};
+    std::array<int, kBoxes> queue{};
+    int head = 0, tail = 0;
+    due[size_t(box)] = vel0;
+    fired[size_t(box)] = true;
+    queue[tail++] = box;
+    while (head < tail) {
+        const int src = queue[head++];
+        const float v0 = due[size_t(src)];
+        if (src != box) out[count++] = Hit{ static_cast<uint8_t>(src), v0, hops[size_t(src)] };
+        if (hops[size_t(src)] >= kMaxHops) continue;
+        const uint8_t nextHops = static_cast<uint8_t>(hops[size_t(src)] + 1);
+        const BoxSettings& bs = globals.boxes[size_t(src)];
+        float p[kBoxes], sum = 0.0f;
+        bool pass[kBoxes];
+        for (int dst = 0; dst < kBoxes; ++dst) {
+            const Wire& w = graph.wires[src][dst];
+            p[dst] = w.on ? std::clamp(w.prob * density, 0.0f, 1.0f) : 0.0f;
+            pass[dst] = w.on && outsideRng_.uniform() < p[dst];
+            sum += p[dst];
+        }
+        if (bs.mode == MODE_PICK) {
+            const float pick = outsideRng_.uniform(), scale = sum > 1.0f ? 1.0f / sum : 1.0f;
+            float acc = 0.0f;
+            int chosen = -1;
+            for (int dst = 0; dst < kBoxes && chosen < 0; ++dst) {
+                acc += p[dst] * scale;
+                if (p[dst] > 0.0f && pick < acc) chosen = dst;
+            }
+            for (int dst = 0; dst < kBoxes; ++dst) pass[dst] = dst == chosen;
+        }
+        for (int dst = 0; dst < kBoxes; ++dst) {
+            if (!pass[dst]) continue;
+            const Wire& w = graph.wires[src][dst];
+            const float v = v0 * w.velocity;
+            if (v < kMinVelocity) continue;
+            const int delay = std::clamp(w.delay, 0, kMaxDelay);
+            if (delay == 0) {
+                if (fired[size_t(dst)]) continue;
+                fired[size_t(dst)] = true;
+                due[size_t(dst)] = v;
+                hops[size_t(dst)] = nextHops;
+                queue[tail++] = dst;
+            } else {
+                Slot& s = pending_[(base + delay) % ring][dst];
+                if (s.velocity <= 0.0f) {
+                    if (flood > 0 && flight >= flood) continue;
+                    ++flight;
+                }
+                keepLouder(s, v, nextHops);
+            }
+        }
+    }
+    return count;
+}
+
 void Engine::pauseNow(int kind, int steps) {
     forced_ = true;
     forcedKind_ = kind;
@@ -169,7 +242,8 @@ int Engine::step(Hit* out) {
     std::array<Slot, kBoxes> due = pending_[ringPos_];
     pending_[ringPos_].fill(Slot{});
     for (int b = 0; b < kBoxes; ++b) {
-        if (startBits(globals.boxes[size_t(b)].start, graph.seeds[b]) & (1u << step_)) keepLouder(due[b], 1.0f, 0);
+        if (globals.pattern && (startBits(globals.boxes[size_t(b)].start, graph.seeds[b]) & (1u << step_)))
+            keepLouder(due[b], 1.0f, 0);
         if (external_[b] > 0.0f) keepLouder(due[b], external_[b], 0);
     }
     external_.fill(0.0f);
@@ -277,7 +351,7 @@ int Engine::step(Hit* out) {
     }
 
     // when the chain dies: light the start box again after a rest
-    if (globals.restart == 0 || count > 0 || inFlight() > 0) {
+    if (globals.restart == 0 || !globals.pattern || count > 0 || inFlight() > 0) {
         restartWait_ = -1;
     } else {
         const float restDie = pauseRng_.uniform();

@@ -45,6 +45,11 @@ public:
     // One 16th from the clock, at the sample where it happens (call before tick() for that sample).
     void clockTick();
 
+    // A hit from outside (note, trigger input, fire button), played right now: the box and what
+    // its delay-0 wires light; its delayed wires answer from the nearest step on (Engine::fireNow).
+    // semis: the box's pitch for this hit (pitched notes).
+    void fireNow(int box, float velocity, float semis = 0.0f);
+
     // Throw (dub style): every hit that starts while it is held goes to the reverb with its
     // whole tail; hits after letting go are dry again.
     void setThrow(bool held) { throwHeld_ = held; }
@@ -69,11 +74,13 @@ private:
         uint8_t box = 0;
         float velocity = 0.0f;
         int gate = 0;
+        float semis = 0.0f;
     };
     static constexpr int kPending = 96;
 
     void engineStep();
-    void schedule(int at, int box, float velocity, int gate);
+    void schedule(int at, int box, float velocity, int gate, float semis = 0.0f);
+    void applyBoxes();  // the boxes' tune, decay and level to the player
 
     float sr_ = 48000.0f;
     std::array<Pending, kPending> pending_{};

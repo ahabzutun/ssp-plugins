@@ -7,9 +7,6 @@
 
 namespace {
 
-constexpr float kTrigThreshold = 0.2f;   // ~1 V on the SSP's ±5 V range (1.0 = 5 V)
-constexpr float kTrigHysteresis = 0.1f;  // falls below this to re-arm
-
 const char* kMidiInTag = "MIDI_IN";           // written by ssp::BaseProcessor
 const char* kMidiInNameTag = "MIDI_IN_NAME";  // added here: reconnect by name
 const char* kStateTag = "FROND_KIT";          // the loaded kit folder (outside the parameters)
@@ -19,31 +16,9 @@ const StringArray kSpanNames{ "1/32", "1/16T", "1/16", "1/8T", "1/8", "3/16", "1
 constexpr float kSpanSteps[] = { 0.5f, 2.0f / 3.0f, 1.0f, 4.0f / 3.0f, 2.0f, 3.0f, 8.0f / 3.0f, 4.0f, 6.0f, 8.0f, 16.0f, 32.0f };
 constexpr int kSpanDefault = 7;
 constexpr int kLockBars[] = { 0, 1, 2, 4, 8 };
-// What one clock pulse is worth (MIDI clk, Clock in). Teletype's I2M.CLK sends one message per call.
-const StringArray kUnitNames{ "24 ppqn", "1/32", "1/16", "1/8", "1/4" };
-constexpr float kUnitSteps[] = { 1.0f / 6.0f, 0.5f, 1.0f, 2.0f, 4.0f };
 // Snap grid
 const StringArray kGridNames{ "1/32", "1/64", "1/16T", "1/32T" };
 constexpr float kGridSteps[] = { 0.5f, 0.25f, 2.0f / 3.0f, 1.0f / 3.0f };
-
-bool edge(float v, bool& high) {
-    if (!high && v > kTrigThreshold) {
-        high = true;
-        return true;
-    }
-    if (high && v < kTrigHysteresis) high = false;
-    return false;
-}
-
-// both edges: returns true when the level changed
-bool level(float v, bool& high) {
-    if (!high && v > kTrigThreshold) return high = true;
-    if (high && v < kTrigHysteresis) {
-        high = false;
-        return true;
-    }
-    return false;
-}
 
 String slotId(int slot, const char* what) { return "sl" + String(slot + 1) + what; }
 
@@ -56,7 +31,6 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
                                  AudioProcessorValueTreeState::ParameterLayout layout)
     : BaseProcessor(ioLayouts, std::move(layout)), params_(vts()) {
     for (auto& o : out_) o.assign(kMaxBlock, 0.0f);
-    events_.reserve(kMaxEvents);
     hits_.reserve(kMaxBlockHits);
     init();
     midiTransportInput(true);  // MIDI start / stop (off by default in the base class)
@@ -385,9 +359,6 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& v)
       lock(*v.getParameter(ID::lock)),
       seed(*v.getParameter(ID::seed)),
       baseSeed(*v.getParameter(ID::baseseed)),
-      clockSrc(*v.getParameter(ID::clocksrc)),
-      bpm(*v.getParameter(ID::bpm)),
-      clkIn(*v.getParameter(ID::clkin)),
       fixedCc(*v.getParameter(ID::fixedcc)),
       crush(*v.getParameter(ID::crush)),
       decimate(*v.getParameter(ID::decimate)),
@@ -404,8 +375,6 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& v)
       mutAmt(*v.getParameter(ID::mutamt)),
       mutate(*v.getParameter(ID::mutate)),
       undo(*v.getParameter(ID::undo)),
-      sync(*v.getParameter(ID::sync)),
-      midiClk(*v.getParameter(ID::midiclk)),
       kLen(*v.getParameter(ID::k_len)),
       sLen(*v.getParameter(ID::s_len)),
       bSwing(*v.getParameter(ID::bswing)),
@@ -413,8 +382,7 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& v)
       lDrag(*v.getParameter(ID::ldrag)),
       snap(*v.getParameter(ID::snap)),
       snapGrid(*v.getParameter(ID::snapgrid)),
-      kNote(*v.getParameter(ID::knote)),
-      sNote(*v.getParameter(ID::snote)) {
+      io(v, ioLayout()) {
     for (int i = 0; i < frond::kSlots; ++i) {
         auto& sp = slots[size_t(i)];
         sp.src = v.getParameter(slotId(i, "src"));
@@ -448,21 +416,19 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     // block) and the housekeeping thread releases them
     // Triggers are 0..1 (not on/off): a MIDI-learned CC fires them on its rising edge with its
     // value as the velocity, however soft. The housekeeping thread sets them back to 0.
-    auto trigger = [&](const char* id, const char* name, std::atomic<float>& last, std::atomic<float>* request,
-                       std::atomic<bool>* flag) {
-        params.add(std::make_unique<BaseFloatParameter>(id, name, 0.0f, 1.0f, 0.0f, [&last, request, flag](const String&, float v) {
+    auto trigger = [&](const char* id, const char* name, std::atomic<float>& last, std::function<void(float)> fire) {
+        params.add(std::make_unique<BaseFloatParameter>(id, name, 0.0f, 1.0f, 0.0f, [&last, fire](const String&, float v) {
             const float before = last.exchange(v);
-            if (v > 0.01f && before <= 0.01f) {
-                if (request) request->store(v);
-                if (flag) flag->store(true);
-            }
+            if (v > 0.01f && before <= 0.01f) fire(v);
         }));
     };
+    // the fire buttons are outside triggers (drumio: not in Sequencer mode), mutate / undo always work
+    const drumio::Layout& io = ioLayout();
     params.add(std::make_unique<BaseBoolParameter>(ID::run, "Run", false));
     params.add(std::make_unique<BaseFloatParameter>(ID::gate, "Gate", 0.0f, 1.0f, 0.0f));  // high above 0.01
-    trigger(ID::spawn, "Spawn", lastSpawn_, &spawnRequest_, nullptr);
-    trigger(ID::kickfire, "Kick", lastKick_, &kickRequest_, nullptr);
-    trigger(ID::snarefire, "Snare", lastSnare_, &snareRequest_, nullptr);
+    trigger(ID::spawn, "Spawn", lastSpawn_, [this](float v) { io_.fireVoice(V_BURST, v); });
+    trigger(ID::kickfire, "Kick", lastKick_, [this](float v) { io_.fireVoice(V_KICK, v); });
+    trigger(ID::snarefire, "Snare", lastSnare_, [this](float v) { io_.fireVoice(V_SNARE, v); });
 
     I(ID::k_hits, "Kick hits", 0, 16, d.kick.hits);
     I(ID::k_rot, "Kick rotate", 0, 15, d.kick.rotate);
@@ -517,9 +483,11 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     C(ID::lock, "Lock", { "off", "1 bar", "2 bars", "4 bars", "8 bars" }, 0);
     I(ID::seed, "Seed", 1, 9999, int(d.seed));
     I(ID::baseseed, "Base seed", 1, 9999, int(d.baseSeed));
-    C(ID::clocksrc, "Clock", { "auto", "internal", "clock in", "midi" }, 0);
-    F(ID::bpm, "Int BPM", 40.0f, 300.0f, 120.0f, 0.5f);
-    C(ID::clkin, "Clock in", kUnitNames, 2);
+    // drumio's parameters sit where the old clock parameters were (the SSP keeps MIDI mappings by
+    // parameter position); the ones that came with drumio are at the end
+    drumio::Add::clock(params, io);
+    drumio::Add::bpm(params, io);
+    drumio::Add::inputUnit(params, io);
     C(ID::fixedcc, "Fixed CC", offOn, 1);
 
     StringArray sources;
@@ -546,11 +514,11 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     F(ID::basedrive, "Base drive", 0.0f, 1.0f, d.baseDrive);
     F(ID::basecrush, "Base crush", 0.0f, 1.0f, d.baseCrush);
     F(ID::mutamt, "Mutate amount", 0.0f, 1.0f, 0.3f);
-    trigger(ID::mutate, "Mutate", lastMutate_, nullptr, &mutateRequest_);
-    trigger(ID::undo, "Undo", lastUndo_, nullptr, &undoRequest_);
+    trigger(ID::mutate, "Mutate", lastMutate_, [this](float) { mutateRequest_.store(true); });
+    trigger(ID::undo, "Undo", lastUndo_, [this](float) { undoRequest_.store(true); });
 
-    C(ID::sync, "Sync", { "locked", "free" }, SYNC_LOCKED);
-    C(ID::midiclk, "MIDI clk", kUnitNames, 0);
+    drumio::Add::mode(params, io);  // where "Sync" was
+    drumio::Add::midiUnit(params, io);
     I(ID::k_len, "Kick length", 1, frond::kMaxPatternLength, d.kick.length);
     I(ID::s_len, "Snare length", 1, frond::kMaxPatternLength, d.snare.length);
     F(ID::bswing, "Swing", 0.0f, 0.6f, d.baseSwing, 0.01f);
@@ -558,10 +526,15 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     F(ID::ldrag, "Level drag ms", -10.0f, 10.0f, d.levelDragMs, 0.1f);
     F(ID::snap, "Snap", 0.0f, 1.0f, d.snap, 0.01f);
     C(ID::snapgrid, "Snap grid", kGridNames, 0);
-    I(ID::knote, "Kick note", 0, 127, N_KICK);
-    I(ID::snote, "Snare note", 0, 127, N_SNARE);
+    drumio::Add::voiceNote(params, io, V_KICK);
+    drumio::Add::voiceNote(params, io, V_SNARE);
     // Parameters added after the first release go HERE, at the end: the SSP stores MIDI mappings
     // by parameter position, so inserting one earlier moves every mapping after it.
+    drumio::Add::voiceNote(params, io, V_BURST);
+    drumio::Add::notes(params, io);
+    drumio::Add::pitchedVoice(params, io);
+    drumio::Add::root(params, io);
+    drumio::Add::controlBase(params, io);
     return params;
 }
 
@@ -603,8 +576,8 @@ void PluginProcessor::handleIncomingMidiMessage(MidiInput* source, const MidiMes
     const bool ours = midiChannel() == 0 || message.getChannel() == midiChannel();
     if (ours && message.isController() && ival(params_.fixedCc) == 1)
         handleCc(message.getControllerNumber(), message.getControllerValue());
-    if (ours && message.isNoteOnOrOff())
-        queueNote(message.getNoteNumber(), message.isNoteOn() ? message.getVelocity() : 0);
+    if (ours && message.isNoteOnOrOff())  // note offs too: the gate note is held
+        io_.midi.note(message.getNoteNumber(), message.isNoteOn() ? message.getVelocity() : 0);
     BaseProcessor::handleIncomingMidiMessage(source, message);  // MIDI learn, notes, clock
 }
 
@@ -635,22 +608,38 @@ void PluginProcessor::handleCc(int cc, int value) {
 // (it is off by default); this hook would see them a second time.
 void PluginProcessor::midiNoteInput(unsigned, unsigned) {}
 
-void PluginProcessor::queueNote(int note, int velocity) {
-    // note offs too (velocity 0): the gate note is held
-    const uint32_t w = noteWrite_.load(std::memory_order_relaxed);
-    noteFifo_[w % kNoteFifo].store((uint32_t(note & 0x7f) << 8) | uint32_t(velocity & 0x7f), std::memory_order_relaxed);
-    noteWrite_.store(w + 1, std::memory_order_release);
-}
+void PluginProcessor::onMidiClock(double) { io_.midi.clock(); }
+void PluginProcessor::onMidiStart(double) { io_.midi.start(); }
+void PluginProcessor::onMidiStop(double) { io_.midi.stop(); }
+void PluginProcessor::onMidiContinue(double) { io_.midi.cont(); }
 
-void PluginProcessor::onMidiClock(double) { midiClockTicks_.fetch_add(1, std::memory_order_relaxed); }
-void PluginProcessor::onMidiStart(double) { midiStart_.store(true, std::memory_order_relaxed); }
-void PluginProcessor::onMidiStop(double) { midiStop_.store(true, std::memory_order_relaxed); }
+// drumio: Frond's voices and controls (see PluginProcessor.h). The note parameters keep the IDs
+// of the old kick / snare notes, so saved patches keep them.
+const drumio::Layout& PluginProcessor::ioLayout() {
+    static const drumio::Layout layout = [] {
+        drumio::Layout l;
+        l.voices = { { "Kick", 36, "knote" }, { "Snare", 38, "snote" }, { "Burst", 39 } };
+        l.controls = { { "Gate", true }, { "Mutate", false }, { "Undo", false } };
+        l.bpm = 120.0f;
+        l.bpmMin = 40.0f;
+        l.bpmMax = 300.0f;
+        l.midiUnit = drumio::UNIT_24PPQN;
+        l.inputUnit = drumio::UNIT_16TH;
+        l.idInputUnit = "clkin";   // the same choices as before
+        l.idMidiUnit = "midiclk";
+        return l;
+    }();
+    return layout;
+}
 
 void PluginProcessor::releaseTriggers() {
     for (auto* p : { &params_.spawn, &params_.kickFire, &params_.snareFire, &params_.mutate, &params_.undo })
         if (p->getValue() > 0.0f) setParam(*p, 0.0f);
-    // RUN mirrors the transport, which notes, inputs and MIDI start/stop also change
+    // RUN mirrors the transport, which notes, inputs and MIDI start/stop also change: only when
+    // the transport changed, so a fresh hand on RUN isn't undone before the audio thread saw it
     const bool want = uiWantRun_.load(std::memory_order_relaxed);
+    if (want == lastWantRun_) return;
+    lastWantRun_ = want;
     if ((params_.run.getValue() > 0.5f) != want) setParam(params_.run, want ? 1.0f : 0.0f);
 }
 
@@ -666,7 +655,8 @@ PluginProcessor::UiState PluginProcessor::uiState() const {
     u.speed = uiSpeed_.load(std::memory_order_relaxed);
     u.bpm = uiBpm_.load(std::memory_order_relaxed);
     u.voices = uiVoices_.load(std::memory_order_relaxed);
-    u.clock = activeClock_.load(std::memory_order_relaxed);
+    u.clock = drumio::Clock(uiClock_.load(std::memory_order_relaxed));
+    u.mode = drumio::Mode(uiMode_.load(std::memory_order_relaxed));
     u.kicks = uiKicks_.load(std::memory_order_relaxed);
     u.snares = uiSnares_.load(std::memory_order_relaxed);
     u.fractal = uiFractal_.load(std::memory_order_relaxed);
@@ -794,15 +784,14 @@ void PluginProcessor::housekeeping() {
 
 // From a shell on the SSP: touch /tmp/frond-debug -> this file every 2 s; rm to stop.
 void PluginProcessor::writeDebugState() {
-    static const char* clocks[] = { "auto", "internal", "clock in", "midi" };
     const UiState u = uiState();
     String t;
     t << "time " << Time::getCurrentTime().toString(true, true) << "\n";
     t << "audio blocks " << int(audioBlocks()) << "\n";
     t << "running " << int(u.running) << "  want run " << int(uiWantRun_.load()) << "  bar "
       << int(u.pos / frond::kStepsPerBar) + 1 << " step " << int(std::fmod(u.pos, 16.0)) + 1 << "\n";
-    t << "clock " << clocks[jlimit(0, 3, u.clock)] << "  bpm " << String(u.bpm, 1) << "  speed x"
-      << String(u.speed, 2) << "\n";
+    t << "mode " << drumio::kModeNames[int(u.mode)] << "  clock " << drumio::kClockNames[int(u.clock)] << "  bpm "
+      << String(u.bpm, 1) << "  speed x" << String(u.speed, 2) << "\n";
     t << "gate " << int(u.gate) << "  bursts on " << int(u.fractalOn) << "  voices " << u.voices
       << "  room " << String(u.rotation, 3) << " turn\n";
     t << "screen: " << int(uiFrames_.exchange(0) / 2) << " frames/s, " << (uiGpu_.load() ? "GPU" : "CPU") << ", "
@@ -903,13 +892,9 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     audioBlocks_.fetch_add(1, std::memory_order_relaxed);
     const int sz = std::min(buffer.getNumSamples(), kMaxBlock);
 
-    events_.clear();
     hits_.clear();
-    auto addEvent = [this](int offset, BlockEvent::Kind kind, float a = 0.0f, double b = 0.0) {
-        if (int(events_.size()) < kMaxEvents) events_.push_back(BlockEvent{ offset, kind, a, b });
-    };
     auto setGate = [this] {
-        const bool g = gateInHigh_ || gateNote_ || params_.gate.getValue() > 0.01f;
+        const bool g = gateHeld_ || params_.gate.getValue() > 0.01f;
         if (g == gateAll_) return;
         gateAll_ = g;
         engine_.gate(g);
@@ -919,152 +904,30 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     auto cv = [&](int ch) { return isInputEnabled(unsigned(ch)) ? buffer.getSample(ch, 0) : 0.0f; };
     applyPendingKit();
     if (const int a = auditionSlot_.exchange(0)) engine_.audition(a - 1, 0.9f);
-    const frond::Settings settings = buildSettings(cv(I_SPEED), cv(I_BRANCH), cv(I_DEPTH), cv(I_ROTATE), cv(I_FX));
+    frond::Settings settings = buildSettings(cv(I_SPEED), cv(I_BRANCH), cv(I_DEPTH), cv(I_ROTATE), cv(I_FX));
+    const drumio::Settings io = params_.io.read(params_.run.getValue() > 0.5f);
+    settings.pattern = drumio::patternPlays(io.mode);  // Triggers mode: kick, snare and grid roots rest
     engine_.set(settings);
 
-    // transport: STOP, the RUN button, MIDI start / stop
-    if (stopRequest_.exchange(false)) {
-        wantRun_ = false;
-        engine_.stopNow();
-    }
-    const bool runParam = params_.run.getValue() > 0.5f;
-    if (runParam != lastRunParam_) {
-        lastRunParam_ = runParam;
-        if (runParam != wantRun_) {
-            wantRun_ = runParam;
-            engine_.setRunning(wantRun_);
-        }
-    }
-    if (midiStart_.exchange(false)) {
-        engine_.reset();  // locked: starts on the first tick that follows
-        wantRun_ = true;
-        engine_.setRunning(true);
-        midiHaveFirst_ = false;
-        midiAccSamples_ = midiAccSteps_ = 0.0;
-    }
-    if (midiStop_.exchange(false)) {
-        wantRun_ = false;
-        engine_.setRunning(false);
-    }
-
-    // MIDI notes, at the start of the block
-    const uint32_t w = noteWrite_.load(std::memory_order_acquire);
-    if (w - noteRead_ > uint32_t(kNoteFifo)) noteRead_ = w - kNoteFifo;
-    for (; noteRead_ != w; ++noteRead_) {
-        const uint32_t v = noteFifo_[noteRead_ % kNoteFifo].load(std::memory_order_relaxed);
-        const int note = int(v >> 8), vel = int(v & 0x7f);
-        const float fv = float(vel) / 127.0f;
-        if (note == ival(params_.kNote)) {
-            if (vel) addEvent(0, BlockEvent::KICK, fv);
-            continue;
-        }
-        if (note == ival(params_.sNote)) {
-            if (vel) addEvent(0, BlockEvent::SNARE, fv);
-            continue;
-        }
-        switch (note) {
-            case N_RUN: if (vel) addEvent(0, BlockEvent::RUN_TOGGLE); break;
-            case N_GATE: gateNote_ = vel > 0; break;
-            case N_SPAWN: if (vel) addEvent(0, BlockEvent::SPAWN, fv); break;
-            case N_MUTATE: if (vel) mutateRequest_.store(true); break;
-            case N_UNDO: if (vel) undoRequest_.store(true); break;
-            default: break;
-        }
-    }
-    if (const float v = spawnRequest_.exchange(0.0f)) addEvent(0, BlockEvent::SPAWN, v);
-    if (const float v = kickRequest_.exchange(0.0f)) addEvent(0, BlockEvent::KICK, v);
-    if (const float v = snareRequest_.exchange(0.0f)) addEvent(0, BlockEvent::SNARE, v);
+    // drumio: what the clock, MIDI, the inputs and the buttons do in this block, in time order.
+    // Every input is read here, before anything is written to the shared buffer.
+    drumio::Inputs in;
+    auto input = [&](int ch) { return isInputEnabled(unsigned(ch)) ? buffer.getReadPointer(ch) : nullptr; };
+    in.clock = input(I_CLOCK);
+    in.reset = input(I_RESET);
+    in.run = input(I_RUN);
+    in.voice[V_KICK] = input(I_KICK);
+    in.voice[V_SNARE] = input(I_SNARE);
+    in.voice[V_BURST] = input(I_SPAWN);
+    in.control[CTL_GATE] = input(I_GATE);
+    in.control[CTL_MUTATE] = input(I_MUTATE);
+    io_.process(io, in, sz);
+    const drumio::ClockState& clock = io_.clock();
+    engine_.setLocked(clock.locked());  // an outside clock leads: the engine follows its pulses
+    engine_.setSamplesPerStep(clock.samplesPerStep);
     setGate();
 
-    // clock. Free: always the internal BPM, pulses ignored. Locked: the Clock input if patched,
-    // else MIDI clock if it ticked within 0.6 s, else internal; with an outside clock the engine
-    // is hard-locked to its pulses (it halts when they stop, RUN waits for the bar line).
-    const int ticks = midiClockTicks_.exchange(0);
-    if (ticks > 0 && samplesSinceMidiClock_ > int(sampleRate_ * 0.6f)) {  // (re)starting: new estimate
-        midiHaveFirst_ = false;
-        midiAccSamples_ = midiAccSteps_ = 0.0;
-    }
-    if (ticks > 0) samplesSinceMidiClock_ = 0;
-    const bool midiClockRunning = samplesSinceMidiClock_ < int(sampleRate_ * 0.6f);
-    samplesSinceMidiClock_ = std::min(samplesSinceMidiClock_ + sz, 1 << 30);
-
-    const bool free = ival(params_.sync) == SYNC_FREE;
-    int clock = jlimit(0, 3, ival(params_.clockSrc));
-    if (clock == CLK_AUTO) clock = isInputEnabled(I_CLOCK) ? CLK_INPUT : midiClockRunning ? CLK_MIDI : CLK_INTERNAL;
-    if (free) clock = CLK_INTERNAL;
-    activeClock_.store(clock, std::memory_order_relaxed);
-    engine_.setLocked(clock != CLK_INTERNAL);
-    const double internalStep = sampleRate_ * 60.0 / val(params_.bpm) / 4.0;
-    const double midiSpp = kUnitSteps[jlimit(0, kUnitNames.size() - 1, ival(params_.midiClk))];
-
-    if (clock == CLK_INTERNAL) {
-        engine_.setSamplesPerStep(internalStep);
-    } else if (clock == CLK_MIDI) {
-        // tempo: samples between tick-bearing blocks over the steps their ticks are worth,
-        // averaged over at least two steps (MIDI arrives per block, not per sample)
-        midiSamples_ += sz;
-        if (ticks > 0) {
-            if (midiHaveFirst_) {
-                midiAccSamples_ += midiSamples_;
-                midiAccSteps_ += ticks * midiSpp;
-            }
-            midiHaveFirst_ = true;
-            midiSamples_ = 0;
-            if (midiAccSteps_ >= 2.0) {
-                const double est = midiAccSamples_ / midiAccSteps_;
-                const bool jump = midiStepEst_ <= 0.0 || std::fabs(est - midiStepEst_) > 0.25 * midiStepEst_;
-                midiStepEst_ = jump ? est : 0.6 * midiStepEst_ + 0.4 * est;
-                midiAccSamples_ = midiAccSteps_ = 0.0;
-            }
-        }
-        engine_.setSamplesPerStep(midiStepEst_ > 0.0 ? midiStepEst_ : internalStep);
-        for (int k = 0; k < ticks; ++k) addEvent(0, BlockEvent::PULSE, float(midiSpp));
-    } else if (pulsePeriod_ <= 0.0) {
-        engine_.setSamplesPerStep(internalStep);  // clock input: until two pulses have come
-    }
-
-    // scan every input sample before anything is written to the shared buffer
-    const float spp = kUnitSteps[jlimit(0, kUnitNames.size() - 1, ival(params_.clkIn))];
-    const bool inClock = clock == CLK_INPUT && isInputEnabled(I_CLOCK);
-    const bool inReset = isInputEnabled(I_RESET), inRun = isInputEnabled(I_RUN), inGate = isInputEnabled(I_GATE);
-    const bool inMutate = isInputEnabled(I_MUTATE);
-    const bool inSpawn = isInputEnabled(I_SPAWN), inKick = isInputEnabled(I_KICK), inSnare = isInputEnabled(I_SNARE);
-    if (!inGate && gateInHigh_) {  // unpatched while high
-        gateInHigh_ = false;
-        setGate();
-    }
-    for (int i = 0; i < sz; ++i) {
-        if (inClock) {
-            ++samplesSincePulse_;
-            if (edge(buffer.getSample(I_CLOCK, i), clockHigh_)) {
-                const double p = double(samplesSincePulse_);
-                if (p < sampleRate_ * 4.0) {  // a gap over 4 s is a restart, not a tempo
-                    const bool jump = pulsePeriod_ <= 0.0 || std::fabs(p - pulsePeriod_) > 0.25 * pulsePeriod_;
-                    pulsePeriod_ = jump ? p : 0.7 * pulsePeriod_ + 0.3 * p;
-                }
-                samplesSincePulse_ = 0;
-                addEvent(i, BlockEvent::PULSE, spp, pulsePeriod_ > 0.0 ? pulsePeriod_ / spp : 0.0);
-            }
-        }
-        if (inReset && edge(buffer.getSample(I_RESET, i), resetHigh_)) addEvent(i, BlockEvent::RESET);
-        if (inRun && edge(buffer.getSample(I_RUN, i), runHigh_)) addEvent(i, BlockEvent::RUN_TOGGLE);
-        if (inGate && level(buffer.getSample(I_GATE, i), gateInHigh_)) addEvent(i, BlockEvent::GATE_IN);
-        if (inMutate && edge(buffer.getSample(I_MUTATE, i), mutateHigh_)) mutateRequest_.store(true);
-        if (inSpawn) {
-            const float v = buffer.getSample(I_SPAWN, i);
-            if (edge(v, spawnHigh_)) addEvent(i, BlockEvent::SPAWN, jlimit(0.3f, 1.0f, v));
-        }
-        if (inKick) {
-            const float v = buffer.getSample(I_KICK, i);
-            if (edge(v, kickHigh_)) addEvent(i, BlockEvent::KICK, jlimit(0.3f, 1.0f, v));
-        }
-        if (inSnare) {
-            const float v = buffer.getSample(I_SNARE, i);
-            if (edge(v, snareHigh_)) addEvent(i, BlockEvent::SNARE, jlimit(0.3f, 1.0f, v));
-        }
-    }
-
-    // render in segments between events (events_ is in time order: block-start events first)
+    // render in segments between the events
     float* ptrs[frond::OUT_COUNT];
     auto renderTo = [&](int from, int to) {
         if (to <= from) return;
@@ -1090,24 +953,40 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         }
         uiHitWrite_.store(uw, std::memory_order_release);
     };
+    using E = drumio::Event;
     int pos = 0;
-    for (const auto& e : events_) {
+    for (const E& e : io_) {
         renderTo(pos, e.offset);
         pos = std::max(pos, e.offset);
-        switch (e.kind) {
-            case BlockEvent::PULSE:
-                if (e.b > 0.0) engine_.setSamplesPerStep(e.b);
-                engine_.clockPulse(e.a);
+        switch (e.type) {
+            case E::VOICE:
+                if (e.index == V_KICK) engine_.fireKick(e.velocity, e.semis);
+                else if (e.index == V_SNARE) engine_.fireSnare(e.velocity, e.semis);
+                else engine_.spawnNow(e.velocity, e.semis);
                 break;
-            case BlockEvent::RESET: engine_.reset(); break;
-            case BlockEvent::RUN_TOGGLE:
-                wantRun_ = !wantRun_;
-                engine_.setRunning(wantRun_);
+            case E::CONTROL_ON:
+            case E::CONTROL_OFF:
+                if (e.index == CTL_GATE) {
+                    gateHeld_ = e.type == E::CONTROL_ON;
+                    setGate();
+                } else if (e.type == E::CONTROL_ON) {
+                    if (e.index == CTL_MUTATE) mutateRequest_.store(true);
+                    if (e.index == CTL_UNDO) undoRequest_.store(true);
+                }
                 break;
-            case BlockEvent::SPAWN: engine_.spawnNow(e.a); break;
-            case BlockEvent::KICK: engine_.fireKick(e.a); break;
-            case BlockEvent::SNARE: engine_.fireSnare(e.a); break;
-            case BlockEvent::GATE_IN: setGate(); break;
+            case E::PULSE: engine_.clockPulse(e.steps); break;
+            case E::STEP: break;  // Frond follows pulses itself
+            case E::START:        // MIDI start: from bar 1 (locked: on the first pulse that follows)
+                engine_.reset();
+                engine_.setRunning(true);
+                break;
+            case E::CONTINUE:
+            case E::RUN: engine_.setRunning(true); break;  // locked: RUN waits for the clock's bar line
+            case E::STOP:
+                if (e.index == 1) engine_.stopNow();  // the STOP button: at once
+                else engine_.setRunning(false);       // the way "Stop at" says
+                break;
+            case E::RESET: engine_.reset(); break;
         }
     }
     renderTo(pos, sz);
@@ -1157,7 +1036,9 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     uiRunning_.store(engine_.running(), std::memory_order_relaxed);
     uiWaiting_.store(engine_.waitingForBar(), std::memory_order_relaxed);
     uiLocked_.store(engine_.locked(), std::memory_order_relaxed);
-    uiWantRun_.store(wantRun_, std::memory_order_relaxed);
+    uiWantRun_.store(io_.running(), std::memory_order_relaxed);
+    uiClock_.store(int(clock.source), std::memory_order_relaxed);
+    uiMode_.store(int(io.mode), std::memory_order_relaxed);
     uiFractalOn_.store(engine_.fractalOn(), std::memory_order_relaxed);
     uiGate_.store(gateAll_, std::memory_order_relaxed);
     uiPos_.store(engine_.position(), std::memory_order_relaxed);

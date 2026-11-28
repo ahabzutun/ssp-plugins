@@ -1,6 +1,7 @@
 // Frond SSP plugin. The engine lives in core/ (plain C++); this file wires it to the SSP:
-// parameters, CV/gate inputs, quad and trigger outputs, clock (input / MIDI / internal), MIDI
-// notes and fixed CCs, saved state, the state link to the Pi, and diagnostics.
+// parameters, CV/gate inputs, quad and trigger outputs, fixed CCs, saved state, the state link to
+// the Pi, and diagnostics. Clock, transport, notes and trigger inputs go through drumio
+// (common/drumio), the same as in every drum plugin of this repository.
 #pragma once
 
 #include <array>
@@ -16,6 +17,8 @@
 
 #include <mutex>
 #include "CpuMeter.h"
+#include "drumio/DrumIO.h"
+#include "drumio/Params.h"
 #include "ssp/BaseProcessor.h"
 
 using namespace juce;
@@ -78,9 +81,6 @@ PARAMETER_ID(outmode)
 PARAMETER_ID(lock)
 PARAMETER_ID(seed)
 PARAMETER_ID(baseseed)
-PARAMETER_ID(clocksrc)
-PARAMETER_ID(bpm)
-PARAMETER_ID(clkin)
 PARAMETER_ID(fixedcc)
 // effects, mutate
 PARAMETER_ID(crush)
@@ -99,8 +99,6 @@ PARAMETER_ID(mutamt)
 PARAMETER_ID(mutate)
 PARAMETER_ID(undo)
 // sync, divisions, microtiming
-PARAMETER_ID(sync)
-PARAMETER_ID(midiclk)
 PARAMETER_ID(k_len)
 PARAMETER_ID(s_len)
 PARAMETER_ID(bswing)
@@ -108,8 +106,6 @@ PARAMETER_ID(flam)
 PARAMETER_ID(ldrag)
 PARAMETER_ID(snap)
 PARAMETER_ID(snapgrid)
-PARAMETER_ID(knote)
-PARAMETER_ID(snote)
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -150,13 +146,14 @@ public:
         O_TRIG_KICK, O_TRIG_SNARE, O_TRIG_FRAC, O_ACTIVITY,
         O_MAX
     };
-    enum ClockSource { CLK_AUTO, CLK_INTERNAL, CLK_INPUT, CLK_MIDI };
-    enum SyncMode { SYNC_LOCKED, SYNC_FREE };
+    // drumio: what notes, trigger inputs and fire buttons play (voices) and do (controls). The
+    // control notes start at "Ctl notes" (default C1 = 24): run, reset, gate (held), mutate, undo.
+    enum Voice { V_KICK, V_SNARE, V_BURST, V_COUNT };
+    enum Control { CTL_GATE = drumio::CTL_FIRST_CUSTOM, CTL_MUTATE, CTL_UNDO };
+    static const drumio::Layout& ioLayout();
 
-    // Fixed MIDI map (channel as set on the SSP). Every parameter can also be MIDI-learned;
-    // turn "Fixed CC" off when a learned CC would clash with these.
-    // Kick and snare notes are set on the SETUP page (default 36 / 38); the others are fixed.
-    enum Note { N_KICK = 36, N_SNARE = 38, N_RUN = 40, N_GATE = 41, N_MUTATE = 42, N_UNDO = 43, N_SPAWN = 44 };
+    // Fixed CCs (channel as set on the SSP). Every parameter can also be MIDI-learned; turn
+    // "Fixed CC" off when a learned CC would clash with these.
     enum Cc { CC_SPEED = 20, CC_FINE, CC_BRANCH, CC_DEPTH, CC_CRUSH, CC_DRIVE, CC_CHANCE, CC_ROTATE };
 
     struct SlotParams {
@@ -174,11 +171,12 @@ public:
         Parameter &ratio, &swing, &pSpread, &leaves, &vMap, &oneSlot, &bLevel, &level;
         Parameter &spread, &distance, &rotBars, &rotOffset, &rotMode, &rotHz, &rootAngle, &baseSpread;
         Parameter &speed, &fine, &speedTarget, &gateMode, &quantise, &choke, &outMode, &lock;
-        Parameter &seed, &baseSeed, &clockSrc, &bpm, &clkIn, &fixedCc;
+        Parameter &seed, &baseSeed, &fixedCc;
         Parameter &crush, &decimate, &drive, &filter, &cCrush, &cDecim, &cDrive, &cFilter;
         Parameter &depthLink, &throwPct, &baseDrive, &baseCrush, &mutAmt, &mutate, &undo;
-        Parameter &sync, &midiClk, &kLen, &sLen, &bSwing, &flam, &lDrag, &snap, &snapGrid, &kNote, &sNote;
+        Parameter &kLen, &sLen, &bSwing, &flam, &lDrag, &snap, &snapGrid;
         std::array<SlotParams, frond::kSlots> slots;
+        drumio::Params io;  // mode, clock, BPM, clock units, notes (drumio/Params.h)
     } params_;
 
     static BusesProperties getBusesProperties() {
@@ -193,7 +191,9 @@ public:
         bool running = false, fractalOn = true, gate = false, waiting = false, locked = false;
         double pos = 0.0;  // steps
         float rotation = 0.0f, speed = 1.0f, bpm = 120.0f;
-        int voices = 0, clock = CLK_INTERNAL;
+        int voices = 0;
+        drumio::Clock clock = drumio::Clock::Own;  // the clock in use
+        drumio::Mode mode = drumio::Mode::Both;
         uint32_t kicks = 0, snares = 0, fractal = 0;
         int undo = 0, lockBars = 0, seed = 1, speedStep = frond::kSpeedNormal;
         double seconds = 0.0;  // engine clock, for fading the room view
@@ -237,7 +237,7 @@ public:
     };
     MakeInfo makeInfo();
     void audition(int slot) { auditionSlot_.store(slot + 1); }  // plays a slot on its own
-    void stop() { stopRequest_.store(true); }  // STOP (left arrow): stops dead
+    void stop() { io_.stopNow(); }  // STOP (left arrow): stops dead
     // screen: touch /tmp/frond-nogl on the SSP to draw without the GPU (checked every 2 s)
     bool cpuDrawing() const { return noGl_.load(std::memory_order_relaxed); }
     void reportRender(float ms) {  // the whole software repaint, framework included
@@ -255,6 +255,7 @@ protected:
     void onMidiClock(double ts) override;
     void onMidiStart(double ts) override;
     void onMidiStop(double ts) override;
+    void onMidiContinue(double ts) override;
     void customToXml(XmlElement* xml) override;
     void customFromXml(XmlElement* xml) override;
     void midiToXml(XmlElement* xml) override;
@@ -319,14 +320,6 @@ private:
     // per-block scratch, sized in the constructor (never allocate on the audio thread)
     static constexpr int kMaxBlock = 8192;
     std::array<std::vector<float>, frond::OUT_COUNT> out_;
-    struct BlockEvent {
-        int offset;
-        enum Kind { PULSE, RESET, RUN_TOGGLE, SPAWN, KICK, SNARE, GATE_IN } kind;
-        float a;   // PULSE: steps per pulse; SPAWN / KICK / SNARE: velocity
-        double b;  // PULSE: measured samples per step (0 = no estimate yet)
-    };
-    static constexpr int kMaxEvents = 512;
-    std::vector<BlockEvent> events_;
     struct BlockHit {
         int offset;
         frond::HitKind kind;
@@ -335,37 +328,17 @@ private:
     static constexpr int kMaxBlockHits = 1024;
     std::vector<BlockHit> hits_;
 
-    // inputs: edge detection
-    bool clockHigh_ = false, resetHigh_ = false, runHigh_ = false, spawnHigh_ = false, mutateHigh_ = false;
-    bool kickHigh_ = false, snareHigh_ = false, gateInHigh_ = false;
-    // clock tempo measurement
-    int samplesSincePulse_ = 0;
-    double pulsePeriod_ = 0.0;  // smoothed samples per pulse (clock input)
-    int samplesSinceMidiClock_ = 1 << 30;
-    double midiStepEst_ = 0.0;  // smoothed samples per 16th from MIDI clock
-    // run / gate state (audio thread)
-    bool wantRun_ = false, lastRunParam_ = false, gateNote_ = false, gateAll_ = false;
+    // drumio: clock, transport, notes, trigger inputs; the gate as notes / the Gate input hold it
+    drumio::DrumIO io_;
+    bool gateHeld_ = false, gateAll_ = false;
+    bool lastWantRun_ = false;  // housekeeping thread: the transport as last mirrored to RUN
     // trigger / CV outputs
     int trigK_ = 0, trigS_ = 0, trigF_ = 0, trigLength_ = 240;
     float activity_ = 0.0f, activityMul_ = 0.9999f;
 
-    // from other threads (MIDI, UI) to the audio thread
-    std::atomic<int> midiClockTicks_{ 0 };
-    std::atomic<bool> midiStart_{ false }, midiStop_{ false }, stopRequest_{ false };
-    // triggers: 0 = none, else the velocity (a learned CC or the button's 1.0)
-    std::atomic<float> spawnRequest_{ 0.0f }, kickRequest_{ 0.0f }, snareRequest_{ 0.0f };
-    // the triggers' last values, for their rising edges (any thread that sets them)
+    // the trigger parameters' last values, for their rising edges (any thread that sets them)
     std::atomic<float> lastSpawn_{ 0.0f }, lastKick_{ 0.0f }, lastSnare_{ 0.0f }, lastMutate_{ 0.0f },
         lastUndo_{ 0.0f };
-    void queueNote(int note, int velocity);
-    // MIDI clock tempo: samples and steps between tick-bearing blocks
-    int midiSamples_ = 0;
-    double midiAccSamples_ = 0.0, midiAccSteps_ = 0.0;
-    bool midiHaveFirst_ = false;
-    static constexpr int kNoteFifo = 64;
-    std::array<std::atomic<uint32_t>, kNoteFifo> noteFifo_{};
-    std::atomic<uint32_t> noteWrite_{ 0 };
-    uint32_t noteRead_ = 0;
 
     // to the UI / diagnostics
     std::atomic<bool> uiRunning_{ false }, uiWantRun_{ false }, uiFractalOn_{ true }, uiGate_{ false };
@@ -375,7 +348,7 @@ private:
     std::atomic<uint32_t> uiFrames_{ 0 };
     std::atomic<double> uiPos_{ 0.0 };
     std::atomic<float> uiRotation_{ 0.0f }, uiSpeed_{ 1.0f }, uiBpm_{ 120.0f };
-    std::atomic<int> uiVoices_{ 0 }, activeClock_{ CLK_INTERNAL };
+    std::atomic<int> uiVoices_{ 0 }, uiClock_{ 0 }, uiMode_{ 0 };
     std::atomic<uint32_t> audioBlocks_{ 0 };  // the SSP only runs patched modules
     std::atomic<uint32_t> uiKicks_{ 0 }, uiSnares_{ 0 }, uiFractal_{ 0 };
     std::atomic<int> uiLock_{ 0 }, uiSeed_{ 1 }, uiSpeedStep_{ frond::kSpeedNormal };

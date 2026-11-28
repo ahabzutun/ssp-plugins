@@ -106,6 +106,7 @@ struct Globals {
     float bpm = 0.0f;       // internal tempo a pattern asks for, 0 = leave it as it is
     float verbSize = 0.6f;  // 0..1, internal reverb: room size (tail length)
     float verbLevel = 0.7f; // 0..1, internal reverb: how loud the wet signal comes back
+    bool pattern = true;    // the start boxes and restarts light the chain (off: only outside hits do)
 
     std::array<BoxSettings, kBoxes> boxes{};
 };
@@ -136,6 +137,12 @@ public:
 
     // Fire a box from outside (trigger input, MIDI). Lands on the next step() call.
     void fire(int box, float velocity);
+
+    // Fire a box from outside right now, between steps. Writes the hits that sound now to out (the
+    // box itself and what its delay-0 wires light; room for kBoxes) and returns how many. Its
+    // delayed wires count from the step it is closest to: the one just played, or (nextStep) the
+    // one about to come. Uses its own dice: outside hits don't shift the pattern's.
+    int fireNow(int box, float velocity, bool nextStep, Hit* out);
 
     // Start a pause on the next step (pause input), unless one is running.
     // kind PAUSE_NONE = pick one by the mix; steps 0 = pick a length.
@@ -173,6 +180,7 @@ private:
     uint32_t bar_ = 0;
     Rng rng_;
     Rng pauseRng_;          // pauses and restarts: their own dice, so they don't shift the chain's
+    Rng outsideRng_;        // hits fired from outside between steps (fireNow)
     int pauseKind_ = PAUSE_NONE;
     int pauseLeft_ = 0;
     int paused_ = PAUSE_NONE;

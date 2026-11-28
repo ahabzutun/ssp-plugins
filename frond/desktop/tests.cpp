@@ -355,6 +355,46 @@ int main(int argc, char** argv) {
         CHECK(!e.running());
     });
 
+    test("pattern off (drumio Triggers mode): no kick or snare of its own, fires still play", [] {
+        Settings s;
+        s.pattern = false;
+        Engine e;
+        e.prepare(float(kSr));
+        e.set(s);
+        e.setSamplesPerStep(kStep);
+        e.setRunning(true);
+        Rec r;
+        long long clock = 0;
+        run(e, r, 2 * kBar, clock);
+        CHECK(count(r, HIT_KICK) == 0 && count(r, HIT_SNARE) == 0 && count(r, HIT_FRACTAL) == 0);
+        e.fireSnare(0.8f);
+        run(e, r, kBar, clock);
+        CHECK(count(r, HIT_SNARE) == 1);
+        CHECK(count(r, HIT_FRACTAL) > 0);  // the snare's burst answers it
+    });
+
+    test("pitched fire: a kick a fifth up sounds higher", [] {
+        auto kickOut = [](float semis) {
+            Settings s;
+            s.kick.hits = s.snare.hits = 0;
+            s.spawn = SPAWN_GATE;  // no burst answers
+            Engine e;
+            e.prepare(float(kSr));
+            e.set(s);
+            e.setSamplesPerStep(kStep);
+            e.fireKick(1.0f, semis);
+            Rec r;
+            long long clock = 0;
+            run(e, r, kSr / 4, clock);
+            // zero crossings of the kick output: a higher kick crosses more often
+            int z = 0;
+            const auto& k = r.out[OUT_KICK];
+            for (size_t i = 1; i < k.size(); ++i) z += (k[i - 1] < 0.0f) != (k[i] < 0.0f);
+            return z;
+        };
+        CHECK(kickOut(7.0f) > kickOut(0.0f));
+    });
+
     test("quantised stop lands on the next beat", [] {
         Settings s;
         Engine e;

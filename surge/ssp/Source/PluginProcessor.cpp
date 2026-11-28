@@ -11,9 +11,6 @@ using namespace kette;
 
 namespace {
 
-constexpr float kTrigThreshold = 0.2f;   // ~1 V on the SSP's ±5 V range
-constexpr float kTrigHysteresis = 0.1f;  // falls below 0.1 to re-arm
-constexpr int kMidiTicksPerStep = 6;     // 24 PPQN clock, 16th-note steps
 // default MIDI notes per box, General MIDI drums as the kit maker lays them out:
 // kick, side stick, snare, clap, electric snare (perc), low tom, closed hat, open hat
 constexpr int kDefaultNotes[8] = { 36, 37, 38, 39, 40, 41, 42, 46 };
@@ -49,15 +46,6 @@ const char* kKitTag = "KETTE_KIT";
 const char* kMidiInTag = "MIDI_IN";            // written by ssp::BaseProcessor
 const char* kMidiInNameTag = "MIDI_IN_NAME";   // added by Kette
 
-bool edge(float v, bool& high) {
-    if (!high && v > kTrigThreshold) {
-        high = true;
-        return true;
-    }
-    if (high && v < kTrigHysteresis) high = false;
-    return false;
-}
-
 String boxParamId(const char* base, int box) {
     return String(base) + String(box + 1);
 }
@@ -78,9 +66,16 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     info_.name = "test sounds";
     init();
     house_ = std::thread([this] {
-        int tick = 0;
+        int tick = 0, lastPlay = 0;
         while (!quit_.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            // Play mirrors the transport, which notes, the Run input and MIDI start / stop also
+            // change: only when the transport changed, so a fresh hand on Play isn't undone
+            const int play = uiPlay_.load(std::memory_order_relaxed);
+            if (play != lastPlay) {
+                lastPlay = play;
+                if ((params_.play.getValue() > 0.5f) != (play != 0)) setValue(params_.play, play != 0 ? 1.0f : 0.0f);
+            }
             if (++tick % 20 == 0 && !quit_.load()) housekeeping();
         }
     });
@@ -105,7 +100,11 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
 void PluginProcessor::handleIncomingMidiMessage(MidiInput* source, const MidiMessage& message) {
     if (quit_.load()) return;  // going away
     if (stateLink_ && stateLink_->handleMidi(message)) return;
-    BaseProcessor::handleIncomingMidiMessage(source, message);
+    // notes go to drumio here, whether or not the SSP's "note input" is on (off by default)
+    const bool ours = midiChannel() == 0 || message.getChannel() == midiChannel();
+    if (ours && message.isNoteOnOrOff())  // note offs too: the throw note is held
+        io_.midi.note(message.getNoteNumber(), message.isNoteOn() ? message.getVelocity() : 0);
+    BaseProcessor::handleIncomingMidiMessage(source, message);  // MIDI learn, clock, transport
 }
 
 // A kit folder by name, directly in kitsRoot(); "" = test sounds. False when there is no such kit.
@@ -142,9 +141,6 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       chaos(*apvt.getParameter(ID::chaos)),
       lock(*apvt.getParameter(ID::lock)),
       seed(*apvt.getParameter(ID::seed)),
-      clockSrc(*apvt.getParameter(ID::clocksrc)),
-      bpm(*apvt.getParameter(ID::bpm)),
-      clkRate(*apvt.getParameter(ID::clkrate)),
       level(*apvt.getParameter(ID::level)),
       swing(*apvt.getParameter(ID::swing)),
       damage(*apvt.getParameter(ID::damage)),
@@ -164,10 +160,10 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       verbLevel(*apvt.getParameter(ID::vlevel)),
       throwHeld(*apvt.getParameter(ID::throwp)),
       play(*apvt.getParameter(ID::play)),
-      playBtn(*apvt.getParameter(ID::playbtn)) {
+      playBtn(*apvt.getParameter(ID::playbtn)),
+      io(apvt, ioLayout()) {
     for (int k = 0; k < kette::PAUSE_KINDS; ++k) pauseMix[size_t(k)] = apvt.getParameter(kPauseMixIds[k]);
     for (int b = 0; b < kBoxes; ++b) {
-        note[b] = apvt.getParameter(boxParamId(ID::note, b));
         hit[b] = apvt.getParameter(boxParamId(ID::hit, b));
         tune[b] = apvt.getParameter(boxParamId(ID::tune, b));
         decay[b] = apvt.getParameter(boxParamId(ID::decay, b));
@@ -188,11 +184,12 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::lock, "Lock",
                                                           StringArray{ "off", "1 bar", "2 bars", "4 bars", "8 bars" }, 3));
     params.add(std::make_unique<ssp::BaseIntParameter>(ID::seed, "Seed", 1, 9999, 1));
-    params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::clocksrc, "Clock",
-                                                          StringArray{ "auto", "internal", "clock in", "midi" }, 0));
-    params.add(std::make_unique<ssp::BaseFloatParameter>(ID::bpm, "Int BPM", 60.0f, 240.0f, 170.0f, 1.0f));
-    params.add(std::make_unique<ssp::BaseChoiceParameter>(ID::clkrate, "MIDI clk",
-                                                          StringArray{ "24 ppqn", "16ths", "8ths", "quarters" }, 0));
+    // drumio's parameters sit where the old clock parameters were (the SSP keeps MIDI mappings by
+    // parameter position); the ones that came with drumio are at the end
+    const drumio::Layout& io = ioLayout();
+    drumio::Add::clock(params, io);
+    drumio::Add::bpm(params, io);
+    drumio::Add::midiUnit(params, io);
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::level, "Level", 0.0f, 2.0f, 1.0f));
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::swing, "Swing", 0.0f, 0.5f, 0.0f));
     params.add(std::make_unique<ssp::BaseFloatParameter>(ID::damage, "Damage", 0.0f, 1.0f, 0.0f));
@@ -233,7 +230,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     for (int i = kette::ROLL_ROLL; i < kette::ROLL_COUNT; ++i) rolls.add(kette::rollName(i));
     for (int b = 0; b < kBoxes; ++b) {
         const String n(b + 1);
-        params.add(std::make_unique<ssp::BaseIntParameter>(boxParamId(ID::note, b), "Note " + n, 0, 127, kDefaultNotes[b]));
+        drumio::Add::voiceNote(params, io, size_t(b));  // "note1" .. "note8", as before
         params.add(std::make_unique<ssp::BaseIntParameter>(boxParamId(ID::tune, b), "Tune " + n, -24, 24, 0));
         params.add(std::make_unique<ssp::BaseFloatParameter>(boxParamId(ID::decay, b), "Decay " + n, 0.05f, 1.0f, 1.0f));
         params.add(std::make_unique<ssp::BaseFloatParameter>(boxParamId(ID::blevel, b), "Level " + n, 0.0f, 1.0f, 1.0f));
@@ -250,6 +247,13 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
                                                             [this, b](const String&, bool on) {
                                                                 if (on) hitBox(b);
                                                             }));
+    // added with drumio: new parameters only ever go at the end
+    drumio::Add::mode(params, io);
+    drumio::Add::inputUnit(params, io);
+    drumio::Add::notes(params, io);
+    drumio::Add::pitchedVoice(params, io);
+    drumio::Add::root(params, io);
+    drumio::Add::controlBase(params, io);
     return params;
 }
 
@@ -290,42 +294,36 @@ void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPe
 // ---- fires from other threads ----
 
 void PluginProcessor::hitBox(int box) {
-    if (box < 0 || box >= kBoxes) return;
-    fireVel_[box].store(127, std::memory_order_relaxed);
-    fireMask_.fetch_or(1u << box, std::memory_order_release);
+    if (box >= 0 && box < kBoxes) io_.fireVoice(box, 1.0f, true);  // the module's own buttons: every mode
 }
 
-void PluginProcessor::midiNoteInput(unsigned note, unsigned velocity) {
-    if (velocity == 0) return;
-    for (int b = 0; b < kBoxes; ++b) {
-        if (unsigned(normValue(*params_.note[b]) + 0.5f) != note) continue;
-        fireVel_[b].store(velocity, std::memory_order_relaxed);
-        fireMask_.fetch_or(1u << b, std::memory_order_release);
-    }
+void PluginProcessor::midiNoteInput(unsigned, unsigned) {}  // notes: handleIncomingMidiMessage
+
+void PluginProcessor::onMidiClock(double) { io_.midi.clock(); }
+
+// drumio: Surge's voices (the boxes) and controls. The box notes keep their IDs ("note1".."note8")
+// and the BPM its range, so saved patches keep them.
+const drumio::Layout& PluginProcessor::ioLayout() {
+    static const drumio::Layout layout = [] {
+        static const char* names[kBoxes] = { "Box 1", "Box 2", "Box 3", "Box 4", "Box 5", "Box 6", "Box 7", "Box 8" };
+        drumio::Layout l;
+        for (int b = 0; b < kBoxes; ++b) l.voices.push_back({ names[b], kDefaultNotes[b] });
+        l.controls = { { "Pause", false }, { "Throw", true } };
+        l.bpm = 170.0f;
+        l.bpmMin = 60.0f;
+        l.bpmMax = 240.0f;
+        l.idNotePrefix = "note";
+        return l;
+    }();
+    return layout;
 }
 
-void PluginProcessor::onMidiClock(double) {
-    midiClockTicks_.fetch_add(1, std::memory_order_relaxed);
-}
+void PluginProcessor::togglePlay() { io_.fireControl(drumio::CTL_RUN); }
 
-void PluginProcessor::togglePlay() {
-    setValue(params_.play, value(params_.play) > 0.5f ? 0.0f : 1.0f);
-}
-
-// MIDI stop / continue (e.g. I2M.STOP / I2M.CONT): stop, or play on from where it is
-void PluginProcessor::onMidiStop(double) {
-    setValue(params_.play, 0.0f);
-}
-
-void PluginProcessor::onMidiContinue(double) {
-    midiContinue_.store(true);
-    setValue(params_.play, 1.0f);
-}
-
-void PluginProcessor::onMidiStart(double) {
-    setValue(params_.play, 1.0f);
-    midiStart_.store(true, std::memory_order_relaxed);
-}
+// MIDI start / stop / continue (e.g. I2M.START / I2M.STOP / I2M.CONT): from bar 1, stop, play on
+void PluginProcessor::onMidiStop(double) { io_.midi.stop(); }
+void PluginProcessor::onMidiContinue(double) { io_.midi.cont(); }
+void PluginProcessor::onMidiStart(double) { io_.midi.start(); }
 
 // ---- kits ----
 
@@ -567,7 +565,7 @@ kette::Globals PluginProcessor::globalsFromParams() const {
     gl.returnBoxes = returnBoxes_.load(std::memory_order_relaxed);
     gl.swing = normValue(pr.swing);
     gl.damage = normValue(pr.damage);
-    gl.bpm = normValue(pr.bpm);
+    gl.bpm = normValue(pr.io.bpm);
     gl.verbSize = normValue(pr.verbSize);
     gl.verbLevel = normValue(pr.verbLevel);
     for (int b = 0; b < kBoxes; ++b) {
@@ -601,7 +599,7 @@ void PluginProcessor::applyGlobals(const kette::Globals& gl) {
     returnBoxes_.store(gl.returnBoxes);
     setValue(pr.swing, gl.swing);
     setValue(pr.damage, gl.damage);
-    if (gl.bpm > 0.0f) setValue(pr.bpm, gl.bpm);
+    if (gl.bpm > 0.0f) setValue(pr.io.bpm, gl.bpm);
     setValue(pr.verbSize, gl.verbSize);
     setValue(pr.verbLevel, gl.verbLevel);
     for (int b = 0; b < kBoxes; ++b) {
@@ -726,6 +724,7 @@ void PluginProcessor::saveTakeJob(int seconds) {
 
 void PluginProcessor::doStep(float densityCv, float chaosCv) {
     kette::Globals gl = globalsFromParams();
+    gl.pattern = patternOn_;
     gl.density = std::clamp(gl.density + densityCv, 0.0f, 2.0f);
     gl.chaos = std::clamp(gl.chaos + chaosCv, 0.0f, 1.0f);
     engine_.globals = gl;
@@ -748,59 +747,24 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
 
     const int sz = buffer.getNumSamples();
 
-    // MIDI start, MIDI notes, soft buttons and clock ticks collected since the last block
-    bool midiStarted = false;
-    const bool midiContinued = midiContinue_.exchange(false);
-    if (midiStart_.exchange(false)) {
-        resetArmed_ = true;
-        midiTickCount_ = 0;
-        subStepsLeft_ = 0;
-        midiStarted = true;
-    }
-    const uint32_t fireMask = fireMask_.exchange(0, std::memory_order_acquire);
-    for (int b = 0; b < kBoxes; ++b)
-        if (fireMask & (1u << b)) engine_.fire(b, fireVel_[b].load(std::memory_order_relaxed) / 127.0f);
+    // drumio: what the clock, MIDI, the inputs and the buttons do in this block, in time order
+    // (STEP events: one per 16th from whichever clock). Every input is read here, before
+    // anything is written to the shared buffer.
+    const drumio::Settings io = params_.io.read(value(params_.play) > 0.5f, true);
+    drumio::Inputs in;
+    auto input = [&](int ch) { return isInputEnabled(unsigned(ch)) ? buffer.getReadPointer(ch) : nullptr; };
+    in.clock = input(I_CLOCK);
+    in.reset = input(I_RESET);
+    in.run = input(I_RUN);
+    for (int b = 0; b < kBoxes; ++b) in.voice[size_t(b)] = input(I_FIRE_1 + b);
+    in.control[CTL_PAUSE] = input(I_PAUSE);
+    in.control[CTL_THROW] = input(I_THROW);
+    io_.process(io, in, sz);
+    const drumio::ClockState& clock = io_.clock();
+    patternOn_ = drumio::patternPlays(io.mode);  // Triggers mode: no start boxes, no restarts
+    activeClock_.store(int(clock.source), std::memory_order_relaxed);
+    uiMidiBpm_.store(clock.locked() ? clock.bpm : 0.0f, std::memory_order_relaxed);
 
-    // One MIDI clock pulse is 1/24 of a quarter (standard), or a 16th / 8th / quarter (for clocks like
-    // Teletype's I2M.CLK that can't send 24 ppqn). 8ths and quarters are split into 16ths, spaced by
-    // the time between the last two pulses.
-    const int rate = std::clamp(int(normValue(params_.clkRate) + 0.5f), 0, 3);
-    int midiSteps = 0;
-    const int ticks = midiClockTicks_.exchange(0);
-    if (ticks > 0) {
-        samplesSinceMidiClock_ = 0;
-        if (samplesSinceTick_ < int(sampleRate_ * 4.0f)) tickInterval_ = samplesSinceTick_ / ticks;
-        samplesSinceTick_ = 0;
-    }
-    samplesSinceTick_ = std::min(samplesSinceTick_ + sz, 1 << 30);
-    for (int t = 0; t < ticks; ++t) {
-        if (rate == 0) {
-            if (midiTickCount_++ % kMidiTicksPerStep == 0) ++midiSteps;
-        } else {
-            ++midiSteps;
-            const int per = rate == 1 ? 1 : rate == 2 ? 2 : 4;
-            subStepsLeft_ = per - 1;  // a late pulse drops what was left of the last one
-            subStepLen_ = tickInterval_ > 0 ? double(tickInterval_) / per : 0.0;
-            subStepIn_ = subStepLen_;
-        }
-    }
-    // stopped = no pulse for a while (a quarter-note pulse at 60 BPM comes once a second)
-    const bool midiClockRunning = samplesSinceMidiClock_ < int(sampleRate_ * (rate >= 2 ? 1.6f : 0.6f));
-    {
-        static const float pulsesPerQuarter[] = { 24.0f, 4.0f, 2.0f, 1.0f };
-        uiMidiBpm_.store(midiClockRunning && tickInterval_ > 0
-                             ? 60.0f * sampleRate_ / (float(tickInterval_) * pulsesPerQuarter[rate])
-                             : 0.0f,
-                         std::memory_order_relaxed);
-    }
-    samplesSinceMidiClock_ = std::min(samplesSinceMidiClock_ + sz, 1 << 30);
-
-    // pick the clock: a fixed choice, or auto = clock input if patched, else MIDI if running, else internal
-    int clock = std::clamp(int(normValue(params_.clockSrc) + 0.5f), 0, 3);
-    if (clock == CLK_AUTO) clock = isInputEnabled(I_CLOCK) ? CLK_INPUT : midiClockRunning ? CLK_MIDI : CLK_INTERNAL;
-    activeClock_.store(clock, std::memory_order_relaxed);
-
-    const double stepsPerSample = normValue(params_.bpm) * 4.0 / 60.0 / sampleRate_;
     const float level = normValue(params_.level);
     const int notesCh = std::clamp(int(normValue(params_.notesOut) + 0.5f), 0, 16);  // 0 = off
     const int noteLength = std::max(1, int(sampleRate_ * 0.03f));
@@ -812,77 +776,64 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     if (notesCh == 0)
         for (int b = 0; b < kBoxes; ++b) noteOn_[b] = -1;  // switched off: nothing more to send
 
+    using E = drumio::Event;
+    const E* ev = io_.begin();
     for (int s = 0; s < sz; ++s) {
-        // read every input for this sample before any output is written
-        const float clockIn = buffer.getSample(I_CLOCK, s);
-        const float resetIn = buffer.getSample(I_RESET, s);
-        float fireIn[kBoxes];
-        for (int b = 0; b < kBoxes; ++b) fireIn[b] = buffer.getSample(I_FIRE_1 + b, s);
-        const float densityCv = isInputEnabled(I_DENSITY) ? buffer.getSample(I_DENSITY, s) : 0.0f;
-        const float chaosCv = isInputEnabled(I_CHAOS) ? buffer.getSample(I_CHAOS, s) : 0.0f;
-        const float pauseIn = buffer.getSample(I_PAUSE, s);
-        if (isInputEnabled(I_PAUSE) && edge(pauseIn, pauseHigh_)) pauseAsked_.store(true);
-        const float throwIn = buffer.getSample(I_THROW, s);
-        if (isInputEnabled(I_THROW)) edge(throwIn, throwHigh_);  // a gate: held while high
-        perf_.setThrow(throwParam || (isInputEnabled(I_THROW) && throwHigh_));
-
-        if (isInputEnabled(I_RESET) && edge(resetIn, resetHigh_)) {
-            resetArmed_ = true;
-            internalPhase_ = 1.0;  // internal clock: play step 1 right away
-        }
-        for (int b = 0; b < kBoxes; ++b)
-            if (isInputEnabled(I_FIRE_1 + b) && edge(fireIn[b], fireHigh_[b])) engine_.fire(b, std::max(fireIn[b], 0.5f));
-
-        bool tick = false;
-        switch (clock) {
-            case CLK_INPUT: tick = edge(clockIn, clockHigh_); break;
-            case CLK_MIDI:
-                tick = (s == 0 && midiSteps > 0);  // block-accurate
-                if (!tick && subStepsLeft_ > 0 && subStepLen_ > 0.0 && (subStepIn_ -= 1.0) <= 0.0) {
-                    tick = true;
-                    --subStepsLeft_;
-                    subStepIn_ += subStepLen_;
+        for (; ev != io_.end() && ev->offset <= s; ++ev) {
+            switch (ev->type) {
+                case E::VOICE: perf_.fireNow(ev->index, ev->velocity, ev->semis); break;  // at once
+                case E::CONTROL_ON:
+                    if (ev->index == CTL_PAUSE) pauseAsked_.store(true);
+                    if (ev->index == CTL_THROW) throwHeld_ = true;
+                    break;
+                case E::CONTROL_OFF:
+                    if (ev->index == CTL_THROW) throwHeld_ = false;
+                    break;
+                case E::START:  // MIDI start: bar 1 with the clock's next step
+                    playing_ = true;
+                    startArmed_ = false;
+                    resetArmed_ = true;
+                    break;
+                case E::CONTINUE:  // MIDI continue: on from where it is
+                    playing_ = true;
+                    startArmed_ = false;
+                    break;
+                case E::RUN:
+                    if (clock.locked()) {
+                        startArmed_ = true;  // outside clock: in on its next bar, on the beat
+                    } else {
+                        playing_ = true;     // own clock: bar 1 right away (drumio steps at once)
+                        resetArmed_ = true;
+                    }
+                    break;
+                case E::STOP:  // immediate; the sounds ring out
+                    playing_ = false;
+                    startArmed_ = false;
+                    break;
+                case E::RESET: resetArmed_ = true; break;  // with the next step
+                case E::STEP: {
+                    // the steps are counted while stopped too, so a start with an outside clock
+                    // comes in on its bar
+                    if (resetArmed_) gridStep_ = 0;
+                    const uint32_t at = gridStep_++;
+                    if (!playing_ && startArmed_ && at % kette::kSteps == 0) {
+                        playing_ = true;
+                        startArmed_ = false;
+                        resetArmed_ = true;
+                    }
+                    if (playing_) {
+                        const float densityCv = isInputEnabled(I_DENSITY) ? buffer.getSample(I_DENSITY, s) : 0.0f;
+                        const float chaosCv = isInputEnabled(I_CHAOS) ? buffer.getSample(I_CHAOS, s) : 0.0f;
+                        doStep(densityCv, chaosCv);
+                    } else {
+                        resetArmed_ = false;  // a reset while stopped only moves the count (gridStep_ = 0 above)
+                    }
+                    break;
                 }
-                break;
-            default:
-                internalPhase_ += stepsPerSample;
-                if (internalPhase_ >= 1.0) {
-                    internalPhase_ -= 1.0;
-                    tick = true;
-                }
-        }
-        // play / stop (the play setting, or the Run input when patched)
-        bool want = value(params_.play) > 0.5f;
-        if (isInputEnabled(I_RUN)) {
-            edge(buffer.getSample(I_RUN, s), runHigh_);
-            want = runHigh_;
-        }
-        if (want != playWanted_) {
-            playWanted_ = want;
-            if (!want) {
-                playing_ = false;
-                startArmed_ = false;
-            } else if (midiStarted || midiContinued) {
-                playing_ = true;  // MIDI start resets (resetArmed_), continue plays on from here
-            } else if (clock == CLK_INTERNAL) {
-                playing_ = true;  // own clock: bar 1, right away
-                resetArmed_ = true;
-                internalPhase_ = 1.0;
-            } else {
-                startArmed_ = true;  // outside clock: in on its next bar
+                case E::PULSE: break;  // Surge moves on STEP events
             }
         }
-        if (tick) {
-            if (resetArmed_) gridStep_ = 0;
-            const uint32_t at = gridStep_++;
-            if (!playing_ && startArmed_ && at % kette::kSteps == 0) {
-                playing_ = true;
-                startArmed_ = false;
-                resetArmed_ = true;
-            }
-            if (playing_) doStep(densityCv, chaosCv);
-            else resetArmed_ = false;  // a reset while stopped only moves the count (gridStep_ = 0 above)
-        }
+        perf_.setThrow(throwParam || throwHeld_);
 
         perf_.tick(frame);
         const float mix = frame.mix * level;
@@ -901,7 +852,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
                 hitCount_[b].fetch_add(1, std::memory_order_relaxed);
                 if (notesCh > 0) {
                     if (noteOn_[b] >= 0) midiOut.addEvent(MidiMessage::noteOff(noteChannel_[b], noteOn_[b]), s);
-                    const int note = std::clamp(int(normValue(*params_.note[b]) + 0.5f), 0, 127);
+                    const int note = std::clamp(int(normValue(*params_.io.note[size_t(b)]) + 0.5f), 0, 127);
                     const uint8 vel = uint8(std::clamp(int(frame.vel[b] * 127.0f + 0.5f), 1, 127));
                     midiOut.addEvent(MidiMessage::noteOn(notesCh, note, vel), s);
                     noteOn_[b] = note;

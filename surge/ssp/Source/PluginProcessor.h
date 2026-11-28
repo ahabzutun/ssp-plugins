@@ -11,6 +11,8 @@
 #include "kette/Performer.h"
 #include "StateLink.h"
 #include "CpuMeter.h"
+#include "drumio/DrumIO.h"
+#include "drumio/Params.h"
 #include "ssp/BaseProcessor.h"
 
 using namespace juce;
@@ -21,9 +23,6 @@ PARAMETER_ID(density)
 PARAMETER_ID(chaos)
 PARAMETER_ID(lock)
 PARAMETER_ID(seed)
-PARAMETER_ID(clocksrc)
-PARAMETER_ID(bpm)
-PARAMETER_ID(clkrate)
 PARAMETER_ID(level)
 PARAMETER_ID(swing)
 PARAMETER_ID(damage)
@@ -51,7 +50,6 @@ PARAMETER_ID(throwp)
 PARAMETER_ID(play)
 PARAMETER_ID(playbtn)
 // per box, 1..8 appended
-PARAMETER_ID(note)
 PARAMETER_ID(hit)
 PARAMETER_ID(tune)
 PARAMETER_ID(decay)
@@ -109,7 +107,11 @@ public:
         O_MAX
     };
 
-    enum ClockSource { CLK_AUTO, CLK_INTERNAL, CLK_INPUT, CLK_MIDI };
+    // drumio (common/drumio): clock, transport, notes and trigger inputs, as in every drum plugin
+    // of this repository. Voices are the 8 boxes; the control notes start at "Ctl notes" (default
+    // C1 = 24): run, reset, pause now, throw (held).
+    enum Control { CTL_PAUSE = drumio::CTL_FIRST_CUSTOM, CTL_THROW };
+    static const drumio::Layout& ioLayout();
 
     struct PluginParams {
         using Parameter = juce::RangedAudioParameter;
@@ -118,9 +120,6 @@ public:
         Parameter& chaos;
         Parameter& lock;
         Parameter& seed;
-        Parameter& clockSrc;
-        Parameter& bpm;
-        Parameter& clkRate;  // what one MIDI clock pulse is: 1/24 quarter, a 16th, an 8th, a quarter
         Parameter& level;
         Parameter& swing;
         Parameter& damage;
@@ -142,7 +141,6 @@ public:
         Parameter& throwHeld;
         Parameter& play;      // playing or stopped (saved); the clock keeps being counted while stopped
         Parameter& playBtn;   // momentary: each press toggles play (for MIDI learn)
-        std::array<Parameter*, kette::kBoxes> note{};
         std::array<Parameter*, kette::kBoxes> hit{};
         std::array<Parameter*, kette::kBoxes> tune{};
         std::array<Parameter*, kette::kBoxes> decay{};
@@ -152,6 +150,7 @@ public:
         std::array<Parameter*, kette::kBoxes> mode{};
         std::array<Parameter*, kette::kBoxes> start{};
         std::array<Parameter*, kette::kBoxes> send{};
+        drumio::Params io;  // mode, clock, BPM, clock units, notes; io.note[b] = box b's note
     } params_;
 
     static float value(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
@@ -168,14 +167,14 @@ public:
     int uiStep() const { return uiStep_.load(std::memory_order_relaxed); }
     uint32_t uiBar() const { return uiBar_.load(std::memory_order_relaxed); }
     uint32_t hitCount(int box) const { return hitCount_[box].load(std::memory_order_relaxed); }
-    ClockSource activeClock() const { return ClockSource(activeClock_.load(std::memory_order_relaxed)); }
+    drumio::Clock activeClock() const { return drumio::Clock(activeClock_.load(std::memory_order_relaxed)); }
 
     // The wiring, as the editor sees it (message thread). setGraph hands it to the audio
     // thread without blocking it, and it is what gets saved with the preset.
     kette::Graph graph();
     void setGraph(const kette::Graph& g);
 
-    // Fire a box by hand (soft buttons). Lands on the next step, like every other fire.
+    // Fire a box by hand (soft buttons): plays at once, in every mode.
     void hitBox(int box);
 
     // Everything a pattern holds besides the wiring, read from / written to the parameters.
@@ -194,7 +193,7 @@ public:
     void saveTakeAsync();
     String takeStatus();
     int uiPause() const { return uiPause_.load(std::memory_order_relaxed); }  // kette::PauseKind
-    float uiMidiBpm() const { return uiMidiBpm_.load(std::memory_order_relaxed); }
+    float uiMidiBpm() const { return uiMidiBpm_.load(std::memory_order_relaxed); }  // the outside clock's tempo, 0 = none
     int uiPlay() const { return uiPlay_.load(std::memory_order_relaxed); }  // 0 stopped, 1 playing, 2 starting
     void togglePlay();
 
@@ -222,7 +221,7 @@ public:
 
 protected:
     AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-    void midiNoteInput(unsigned note, unsigned velocity) override;
+    void midiNoteInput(unsigned note, unsigned velocity) override;  // unused: notes are read in handleIncomingMidiMessage
     void onMidiClock(double ts) override;
     void onMidiStart(double ts) override;
     void onMidiStop(double ts) override;
@@ -261,17 +260,15 @@ private:
     kette::Engine& engine_ = perf_.engine;
     kette::KitPlayer& player_ = perf_.player;
     float sampleRate_ = 48000.0f;
-    bool pauseHigh_ = false;
-    bool throwHigh_ = false;
-    bool runHigh_ = false;
+    drumio::DrumIO io_;
+    bool throwHeld_ = false;  // the throw control (note or Throw input) is held
+    bool patternOn_ = true;   // drumio mode: the start boxes light the chain
     // play / stop: the clock steps are counted all the time (gridStep_), so a start with an outside clock
     // waits for the next bar of that count and comes in on the beat
-    bool playing_ = true;
+    bool playing_ = false;  // the first block's RUN (the Play parameter) starts it
     bool startArmed_ = false;       // start on the next bar (outside clock)
-    bool playWanted_ = true;        // last seen wish (param / Run input), to see changes
     uint32_t gridStep_ = 0;
-    std::atomic<bool> midiContinue_{ false };
-    std::atomic<int> uiPlay_{ 1 };  // 0 stopped, 1 playing, 2 starting on the next bar
+    std::atomic<int> uiPlay_{ 0 };  // 0 stopped, 1 playing, 2 starting on the next bar
     std::atomic<bool> pauseAsked_{ false };
     std::atomic<uint8_t> returnBoxes_{ 0b101 };  // which boxes hit when the beat comes back
 
@@ -288,30 +285,11 @@ private:
     String takeStatus_;  // guarded by infoMutex_
     String patternName_;  // guarded by infoMutex_
 
-    // edge detection on the trigger-type inputs
-    bool clockHigh_ = false;
-    bool resetHigh_ = false;
-    bool fireHigh_[kette::kBoxes] = {};
-    bool resetArmed_ = false;  // reset waits for the next clock, as in the spec
-
-    // internal clock
-    double internalPhase_ = 0.0;
-    int samplesSinceMidiClock_ = 1 << 30;
+    bool resetArmed_ = false;  // reset waits for the next clock step, as in the spec
 
     // trigger outputs: samples left high
     int trigLeft_[kette::kBoxes] = {};
     int trigLength_ = 240;  // 5 ms at 48 kHz, set in prepareToPlay
-
-    // MIDI and soft buttons arrive on other threads: collected here, consumed at block start
-    std::atomic<int> midiClockTicks_{ 0 };
-    std::atomic<bool> midiStart_{ false };
-    std::atomic<uint32_t> fireMask_{ 0 };
-    std::atomic<uint32_t> fireVel_[kette::kBoxes] = {};  // velocity 1..127
-    int midiTickCount_ = 0;
-    int samplesSinceTick_ = 1 << 30;   // since the last MIDI clock pulse (block-accurate)
-    int tickInterval_ = 0;             // samples between the last two pulses
-    int subStepsLeft_ = 0;             // 8ths / quarters: steps still to play inside this pulse
-    double subStepIn_ = 0.0, subStepLen_ = 0.0;
 
     // graph: uiGraph_ is the editor's copy; changes are swapped into the engine on the audio thread
     std::mutex uiGraphMutex_;
@@ -335,7 +313,7 @@ private:
     std::atomic<int> uiStep_{ 0 };
     std::atomic<uint32_t> uiBar_{ 0 };
     std::atomic<uint32_t> hitCount_[kette::kBoxes] = {};
-    std::atomic<int> activeClock_{ CLK_INTERNAL };
+    std::atomic<int> activeClock_{ 0 };  // drumio::Clock
     std::atomic<int> uiPause_{ -1 };
     std::atomic<float> uiMidiBpm_{ 0.0f };  // tempo of the incoming MIDI clock, 0 = no pulses
 
