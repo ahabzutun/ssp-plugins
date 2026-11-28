@@ -4,6 +4,12 @@
 #include <cmath>
 #include <functional>
 
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 #include "CrashLog.h"
 #include "PluginEditor.h"
 #include "PluginMiniEditor.h"
@@ -325,6 +331,10 @@ void PluginProcessor::stepPack(int delta) {
 }
 
 void PluginProcessor::worker() {
+#if defined(__linux__)
+    // the worker only keeps 3 s buffers topped up: let the audio thread and the screen go first
+    setpriority(PRIO_PROCESS, int(syscall(SYS_gettid)), 10);
+#endif
     const double started = nowMs();
     bool autoLoaded = false;
     while (!quit_.load()) {

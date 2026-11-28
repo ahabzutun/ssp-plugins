@@ -30,6 +30,10 @@ namespace trip {
 
 constexpr int kRingFrames = 3 * 48000;   // 3 s per tap
 constexpr int kChunkFrames = 65536;      // one card read: 256 KB of 16-bit stereo
+constexpr int kRefillFrames = kRingFrames / 4;  // refill a ring only when this much is free: a few big
+                                                // reads instead of many tiny ones (each tiny read costs
+                                                // a seek, a syscall and card interrupts that delay the
+                                                // audio thread: at Speed 2 they made 77 % block peaks)
 
 class LoopSource {
 public:

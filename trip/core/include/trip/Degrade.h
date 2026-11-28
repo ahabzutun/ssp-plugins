@@ -4,18 +4,21 @@
 //   RATE   sample-and-hold down to 24 / 16 / 12 / 8 kHz after a deliberately cheap lowpass:
 //          narrowband, with some aliasing left in
 //   CODEC  spectral frames (1024 points, hop 512, sine window: 21 ms, the smeared attacks of long
-//          codec frames) in 25 bands. Per frame: bands far below the loudest one drop out, bins are
-//          quantised coarsely relative to their band (quiet bins vanish: the holes and the swirl),
-//          the top of the spectrum is cut as the bitrate falls. Each front / rear pair is coded as
-//          mid / side, the side much more coarsely: the stereo image collapses like joint stereo.
+//          codec frames) in 25 bands. Bands far below the loudest one drop out, and once out they
+//          stay out for 40-300 ms; at higher settings bands above 2 kHz also drop at random: the
+//          rectangular tiles of a starved codec. Bins are quantised coarsely relative to their band
+//          (quiet bins vanish: holes, swirl), the top closes in as the bitrate falls. Each front /
+//          rear pair is coded as mid / side, the side much more coarsely (joint stereo).
 //   LOSS   a digital connection failing, in the order a call fails:
 //          - first water: higher bins get scrambled phases and wobbling levels, small bands blink
 //            out (the "splishing" of a starved decoder)
 //          - 20 ms packets lost in bursts (Gilbert-Elliott); a lost packet is concealed the way
 //            decoders do it, the last good spectrum with new random phases, fading into silence
 //            if the burst lasts (a watery wash rather than a robot)
-//          - the jitter buffer running dry: stutters (8-40 ms repeated 2-8 times) and freezes (the
-//            last 30-250 ms looped for 0.2-1.5 s), then a jump back to live
+//          - the jitter buffer running dry: stutters (8-40 ms repeated 2-8 times, with hard edges
+//            from 0.6); from 0.35 spectral freezes (the last good spectrum held as a smeared, still
+//            wash for 0.3-2 s while its top edge glides); from 0.5 stuck-buffer tones (0.25-2 ms
+//            looped for 0.1-0.8 s: beeping harmonics over a dropout)
 //          - the pumping of a call app's noise gate and auto-gain
 //   MIX    dry / wet; the dry path is delayed by the frames' latency so the two don't comb
 //
@@ -61,7 +64,7 @@ public:
 private:
     using cfloat = std::complex<float>;
     void frame();                                   // one hop: analyse, degrade, resynthesise
-    void codec(cfloat* spec, float bandwidthHz, float rangeDb, float quant);
+    void codec(cfloat* spec, float bandwidthHz, float rangeDb, float quant, float tiles, int* hold);
     void water(cfloat* spec, float amount);         // the splishing
     void scramble(cfloat* spec, const cfloat* from, float gain);  // concealment: magnitudes, new phases
     void maybeGlitch(float loss);                   // at a hop: start a stutter or a freeze?
@@ -90,6 +93,13 @@ private:
     int concealFrames_ = 0;
     uint32_t lost_ = 0;
     uint32_t glitches_ = 0;
+    std::array<std::array<std::array<int, kBands>, 2>, 2> bandHold_{};  // frames a dropped band stays out
+    int freezeLeft_ = 0, freezeTotal_ = 0;          // spectral freeze, in frames
+    float freezeCut0_ = 8000.0f, freezeCut1_ = 8000.0f;  // its top edge glides from .. to (Hz)
+    bool loopHard_ = false;                         // no crossfades: clicks
+    float loopGain_ = 1.0f;
+    bool loopTone_ = false;                         // a stuck-buffer tone: softened by a lowpass
+    std::array<float, kChannels> toneLp_{};
     std::vector<cfloat> phasors_;                   // 256 unit phasors: random phases without sin/cos
     // the jitter buffer: the wet output's recent past, and a loop playing out of it
     static constexpr int kHist = 76800;             // 1.6 s

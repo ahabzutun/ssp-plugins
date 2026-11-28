@@ -173,6 +173,7 @@ int Tap::service(LoopSource& src, int maxFrames) {
     }
     int64_t written = written_.load(std::memory_order_relaxed);
     const int64_t space = int64_t(kRingFrames) - 8 - (written - released_.load(std::memory_order_acquire));
+    if (space < kRefillFrames && written > 0) return 0;  // still full enough: wait for a big read
     int64_t want = std::min<int64_t>(space, maxFrames);
     int total = 0;
     while (want > 0) {

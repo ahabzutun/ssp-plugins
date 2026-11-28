@@ -88,7 +88,7 @@ void Degrade::fft(cfloat* x, bool inverse) {
 
 // One spectrum (bins 0..N/2): cut above the bandwidth, drop bands far below the loudest one,
 // quantise each bin's magnitude in steps of its band's RMS times quant (phase kept).
-void Degrade::codec(cfloat* spec, float bandwidthHz, float rangeDb, float quant) {
+void Degrade::codec(cfloat* spec, float bandwidthHz, float rangeDb, float quant, float tiles, int* hold) {
     const float binHz = sampleRate_ / float(kN);
     const int cut = std::clamp(int(bandwidthHz / binHz), 1, kBins);
     for (int k = cut; k < kBins; ++k) spec[k] = cfloat();
@@ -102,11 +102,20 @@ void Degrade::codec(cfloat* spec, float bandwidthHz, float rangeDb, float quant)
         maxE = std::max(maxE, e);
     }
     const float floorE = maxE * std::pow(10.0f, -rangeDb / 10.0f);
+    const int above2k = int(2000.0f / binHz);
     for (int b = 0; b < kBands; ++b) {
         const int k0 = bandEdge_[size_t(b)], k1 = std::min(cut, bandEdge_[size_t(b + 1)]);
         if (k0 >= k1) continue;
-        // a band near the floor comes and goes from frame to frame: the flicker of a starved encoder
-        if (energy[b] <= floorE * (0.5f + rng_.uniform())) {
+        // a dropped band stays out for a while: tiles, not flicker
+        bool off = hold[b] > 0;
+        if (off) {
+            --hold[b];
+        } else if (energy[b] <= floorE * (0.5f + rng_.uniform()) ||
+                   (k0 >= above2k && rng_.uniform() < tiles)) {
+            off = true;
+            hold[b] = 1 + int(rng_.uniform() * (2.0f + 300.0f * tiles));  // 2..15 frames at full CODEC
+        }
+        if (off) {
             for (int k = k0; k < k1; ++k) spec[k] = cfloat();
             continue;
         }
@@ -147,18 +156,33 @@ void Degrade::scramble(cfloat* spec, const cfloat* from, float gain) {
     for (int k = 0; k < kBins; ++k) spec[k] = std::abs(from[k]) * gain * phasors_[rng_.next() & 255u];
 }
 
-// The jitter buffer running dry: at most one loop at a time. Stutters from LOSS 0.2 up, freezes
-// from 0.35 up, both more often the higher it goes.
+// The jitter buffer running dry, at a hop. Stutters from LOSS 0.2, spectral freezes from 0.35,
+// stuck-buffer tones from 0.5; all more often the higher it goes, one at a time.
 void Degrade::maybeGlitch(float loss) {
-    if (loopLeft_ > 0) return;
-    const float st = std::clamp((loss - 0.2f) / 0.8f, 0.0f, 1.0f), fr = std::clamp((loss - 0.35f) / 0.65f, 0.0f, 1.0f);
-    const float sr = sampleRate_;
-    if (rng_.uniform() < 0.006f * fr * fr * 2.0f) {           // freeze: up to ~1 a second at full LOSS
-        loopLen_ = int(sr * (0.03f + 0.22f * rng_.uniform()));
-        loopLeft_ = int(sr * (0.2f + 1.3f * rng_.uniform()));
-    } else if (rng_.uniform() < 0.035f * st) {                // stutter: up to ~3 a second
+    if (loopLeft_ > 0 || freezeLeft_ > 0) return;
+    const float st = std::clamp((loss - 0.2f) / 0.8f, 0.0f, 1.0f);
+    const float fr = std::clamp((loss - 0.35f) / 0.65f, 0.0f, 1.0f);
+    const float tn = std::clamp((loss - 0.5f) / 0.5f, 0.0f, 1.0f);
+    const float sr = sampleRate_, framesPerSec = sr / float(kHop);
+    if (rng_.uniform() < 0.012f * fr * fr) {  // spectral freeze: up to ~1 a second at full LOSS
+        freezeTotal_ = freezeLeft_ = std::max(2, int(framesPerSec * (0.3f + 1.7f * rng_.uniform())));
+        freezeCut0_ = 3000.0f + 7000.0f * rng_.uniform();
+        freezeCut1_ = std::clamp(freezeCut0_ * (0.3f + 1.7f * rng_.uniform()), 500.0f, 16000.0f);
+        ++glitches_;
+        return;
+    }
+    if (rng_.uniform() < 0.008f * tn) {  // stuck buffer: a tiny loop rings as a tone over a dropout
+        loopLen_ = 12 + int(rng_.next() % 84u);  // 0.25-2 ms: 500 Hz - 4 kHz
+        loopLeft_ = int(sr * (0.1f + 0.7f * rng_.uniform()));
+        loopHard_ = true;
+        loopGain_ = 0.3f;  // under the sound, as in a real dropout
+        loopTone_ = true;
+    } else if (rng_.uniform() < 0.035f * st) {  // stutter: up to ~3 a second
         loopLen_ = int(sr * (0.008f + 0.032f * rng_.uniform()));
         loopLeft_ = loopLen_ * (2 + int(rng_.next() % 7u));
+        loopHard_ = loss > 0.6f;
+        loopGain_ = 1.0f;
+        loopTone_ = false;
     } else {
         return;
     }
@@ -209,7 +233,18 @@ void Degrade::frame() {
 
     float gain = 1.0f;
     bool useLast = false;
-    if (packetLost_) {  // concealed: the last good magnitudes, new phases, fading
+    if (freezeLeft_ > 0) {  // spectral freeze: the last good spectrum, new phases, a gliding top
+        const float t = 1.0f - float(freezeLeft_) / float(freezeTotal_);
+        const float cutHz = freezeCut0_ + (freezeCut1_ - freezeCut0_) * t;
+        const int cut = std::clamp(int(cutHz / (sampleRate_ / float(kN))), 1, kBins);
+        for (int p = 0; p < 2; ++p)
+            for (int s = 0; s < 2; ++s) {
+                cfloat* sp = spec_[size_t(p)][size_t(s)].data();
+                scramble(sp, last_[size_t(p)][size_t(s)].data(), s == 0 ? 1.0f : 0.5f);
+                for (int k = cut; k < kBins; ++k) sp[k] = cfloat();
+            }
+        --freezeLeft_;
+    } else if (packetLost_) {  // concealed: the last good magnitudes, new phases, fading
         ++lost_;
         const float g = concealFrames_ < kConcealFrames ? conceal_ : 0.0f;
         for (int p = 0; p < 2; ++p)
@@ -223,10 +258,11 @@ void Degrade::frame() {
             const float bandwidth = 20000.0f * std::pow(4000.0f / 20000.0f, c);
             const float range = 90.0f - 65.0f * c;
             const float quant = 2.2f * std::pow(c, 1.3f);
+            const float tiles = 0.04f * c * c;  // random drops of bands above 2 kHz, per frame
             for (int p = 0; p < 2; ++p) {
-                codec(spec_[size_t(p)][0].data(), bandwidth, range, quant);
+                codec(spec_[size_t(p)][0].data(), bandwidth, range, quant, tiles, bandHold_[size_t(p)][0].data());
                 codec(spec_[size_t(p)][1].data(), bandwidth * (1.0f - 0.7f * c), range - 20.0f * c,
-                      quant * (1.0f + 2.0f * c));
+                      quant * (1.0f + 2.0f * c), tiles * 1.5f, bandHold_[size_t(p)][1].data());
             }
         }
         for (int p = 0; p < 2; ++p)
@@ -281,6 +317,9 @@ void Degrade::process(float* const* ch, int n) {
         packetFrame_ = 0;
         loopLeft_ = 0;
         loopMix_ = 0.0f;
+        freezeLeft_ = 0;
+        for (auto& pair : bandHold_)
+            for (auto& h : pair) h.fill(0);
         conceal_ = 1.0f;
         concealFrames_ = kConcealFrames;
         env_ = 0.0f;
@@ -320,7 +359,8 @@ void Degrade::process(float* const* ch, int n) {
         for (int c = 0; c < kChannels; ++c) hist_[size_t(c)][size_t(histPos_)] = wetOut[c];
         if (++histPos_ >= kHist) histPos_ = 0;
         const float loopTarget = loopLeft_ > 0 ? 1.0f : 0.0f;
-        loopMix_ += (loopTarget > loopMix_ ? 1.0f / 48.0f : -1.0f / 96.0f);  // in 1 ms, out in 2 ms
+        if (loopHard_) loopMix_ = loopTarget;  // a hard digital edge: the click is part of it
+        else loopMix_ += (loopTarget > loopMix_ ? 1.0f / 48.0f : -1.0f / 96.0f);  // in 1 ms, out in 2 ms
         loopMix_ = std::clamp(loopMix_, 0.0f, 1.0f);
         if (loopMix_ > 0.0f && loopLen_ > 0) {
             // around the loop's seam, 64 samples of crossfade from its end into its start
@@ -331,7 +371,11 @@ void Degrade::process(float* const* ch, int n) {
             for (int c = 0; c < kChannels; ++c) {
                 float v = hist_[size_t(c)][size_t(at)];
                 if (seam > 0.0f) v = v * (1.0f - seam) + hist_[size_t(c)][size_t(at2)] * seam;
-                wetOut[c] = wetOut[c] * (1.0f - loopMix_) + v * loopMix_;
+                if (loopTone_) {  // its harmonics fade out above ~6 kHz instead of reaching Nyquist
+                    toneLp_[size_t(c)] += 0.55f * (v - toneLp_[size_t(c)]);
+                    v = toneLp_[size_t(c)];
+                }
+                wetOut[c] = wetOut[c] * (1.0f - loopMix_) + v * loopGain_ * loopMix_;
             }
             if (++loopPos_ >= loopLen_) loopPos_ = 0;
         }
@@ -340,7 +384,7 @@ void Degrade::process(float* const* ch, int n) {
         if (pump > 0.0f) {
             level *= 0.25f;
             env_ += (level > env_ ? envAtt : envRel) * (level - env_);
-            const float want = std::clamp(0.25f / std::max(env_, 1e-4f), 0.3f, 2.5f);  // at most +8 dB: no clipping on the outputs
+            const float want = std::clamp(0.2f / std::max(env_, 1e-4f), 0.3f, 1.6f);  // at most +4 dB: no clipping on the outputs
             agc_ += agcA * (want - agc_);
             const float gateWant = env_ < 0.01f ? 0.05f : 1.0f;
             gate_ += (gateWant > gate_ ? gateOpen : gateClose) * (gateWant - gate_);

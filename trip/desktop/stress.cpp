@@ -2,9 +2,16 @@
 // real-time pace while the cursor jumps around, a worker thread filling the rings from the card
 // and swapping in new streams (pack changes), a UI thread reading the screen atomics.
 // Build it with -fsanitize=thread or address to find races.
-//   trip-stress <pack-dir> [seconds]
+//   trip-stress <pack-dir> [seconds] [speed]   speed given: the cursor stays still, render times are
+//                                              reported (avg / peak per block, wall and thread CPU)
 #include <atomic>
 #include <chrono>
+#include <ctime>
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -20,6 +27,7 @@ int main(int argc, char** argv) {
     }
     const std::string dir = argv[1];
     const double seconds = argc > 2 ? std::atof(argv[2]) : 30.0;
+    const float fixedSpeed = argc > 3 ? float(std::atof(argv[3])) : 0.0f;
     trip::Pack pack;
     std::string err;
     if (!trip::readPack(dir, pack, err)) {
@@ -32,6 +40,9 @@ int main(int argc, char** argv) {
     std::atomic<uint64_t> blocks{0};
 
     std::thread worker([&] {
+#if defined(__linux__)
+        setpriority(PRIO_PROCESS, int(syscall(SYS_gettid)), 10);  // as the plugin's worker
+#endif
         kette::Rng dice;
         dice.seed(5);
         auto offerAll = [&] {
@@ -84,8 +95,20 @@ int main(int argc, char** argv) {
         trip::Settings s;
         const auto t0 = std::chrono::steady_clock::now();
         uint64_t n = 0;
+        double wallSum = 0.0, wallPeak = 0.0, cpuSum = 0.0;
+        auto cpuNow = [] {
+            timespec t{};
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+            return double(t.tv_sec) + double(t.tv_nsec) * 1e-9;
+        };
+        if (fixedSpeed > 0.0f) {
+            s.x = 0.4f;
+            s.y = 0.4f;
+            s.speed = fixedSpeed;
+            e.set(s);
+        }
         while (!quit.load()) {
-            if (n % 20 == 0) {  // every ~50 ms: the cursor moves, sometimes far, sometimes a nudge
+            if (fixedSpeed <= 0.0f && n % 20 == 0) {  // every ~50 ms: the cursor moves, sometimes far, sometimes a nudge
                 if (r.uniform() < 0.5f) {
                     s.x = r.uniform();
                     s.y = r.uniform();
@@ -101,12 +124,27 @@ int main(int argc, char** argv) {
                 if (r.uniform() < 0.05f) e.scatter();
                 e.set(s);
             }
+            const auto w0 = std::chrono::steady_clock::now();
+            const double c0 = cpuNow();
             e.render(p, 128);
+            const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
+            cpuSum += cpuNow() - c0;
+            if (n > 1000) {  // after the slots have faded in
+                wallSum += wall;
+                wallPeak = std::max(wallPeak, wall);
+            }
             ++n;
             blocks.store(n);
             // stay near real time so the worker is a realistic match (128 samples = 2.67 ms)
-            const auto due = t0 + std::chrono::microseconds(int64_t(n * 2667 / 2));  // 2x real time
+            // real time when measuring, else 2x real time
+            const auto due = t0 + std::chrono::microseconds(int64_t(n * 2667 / (fixedSpeed > 0.0f ? 1 : 2)));
             std::this_thread::sleep_until(due);
+        }
+        if (fixedSpeed > 0.0f && n > 1000) {
+            const double block = 128.0 / 48000.0;
+            std::printf("speed %.2f: render wall avg %.1f %% peak %.1f %% of a block, thread cpu avg %.1f %%\n",
+                        double(fixedSpeed), 100.0 * wallSum / double(n - 1000) / block, 100.0 * wallPeak / block,
+                        100.0 * cpuSum / double(n) / block);
         }
     });
 

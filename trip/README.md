@@ -54,15 +54,18 @@ Left shift: **ABOUT** (main view) · **BACK** elsewhere. Both shifts together: t
 It sits after the filter, on all four channels, and is switched on with its button (it adds 21 ms of
 delay while on; switching crossfades).
 
-- **Codec:** the sound is coded in 21 ms frames and 25 bands. Turning it up, quiet bands drop out and
-  flicker, the remaining detail is quantised coarsely (holes, swirl, smeared attacks) and the top
-  closes in (about 9 kHz at 60 %, 4 kHz at 100 %). The two channels of each pair are coded as mid /
+- **Codec:** the sound is coded in 21 ms frames and 25 bands. Turning it up, quiet bands drop out
+  and stay out for 40-300 ms (and, higher up, bands above 2 kHz drop at random): the rectangular
+  tiles of a starved codec. The remaining detail is quantised coarsely (holes, swirl, smeared
+  attacks) and the top closes in (about 9 kHz at 60 %, 4 kHz at 100 %). Each pair is coded as mid /
   side, the side more coarsely, so the stereo image narrows like a low-bitrate MP3.
 - **Loss:** a connection failing, in the order calls fail. From the bottom: water (scrambled phases,
-  wobbling levels, bands blinking out); from 20 % stutters (a few ms repeated); from 25 % lost
-  packets, concealed as decoders do it (a watery wash that fades to silence if the gap lasts); from
-  35 % freezes (the sound stuck in a loop for up to 1.5 s, then a jump back); and the pumping of a
-  call app's noise gate and auto-gain (at most +8 dB).
+  wobbling levels, bands blinking out); from 20 % stutters (a few ms repeated, with hard clicky edges
+  from 60 %); from 25 % lost packets, concealed as decoders do it (a watery wash that fades to silence
+  if the gap lasts); from 35 % spectral freezes (the last good sound held as a still, smeared wash for
+  up to 2 s while its top edge glides); from 50 % stuck-buffer tones (a fraction of a millisecond
+  looping: beeping harmonics over a dropout); and the pumping of a call app's noise gate and auto-gain
+  (at most +4 dB).
 - **Rate:** a cheap filter and sample-and-hold down to 8 kHz, with some aliasing left in.
 - **Mix:** the dry signal is delayed to match, so mixing doesn't comb.
 
@@ -133,6 +136,8 @@ float, any sample rate; it is resampled to 48 kHz).
   (dark)? Is LEVEL up?
 - **"underruns" on the screen:** the card didn't deliver in time; the affected loop fades for a moment
   instead of clicking. A slow or nearly full card, or many big packs being copied at the same time.
+  (Loops are read in big batches, 0.75 s per playhead at a time, by a low-priority thread, so card
+  reading doesn't delay the audio, at any Speed.)
 - **A loop point is heard:** the recording gets louder or quieter towards its end, or is short; make
   the loop shorter (encoder 2 in MAKE) or trim the recording.
 - **The degrade does nothing:** its button (DEGRADE) switches it on; Mix at 0 is all dry.
