@@ -64,29 +64,34 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PackBrowser)
 };
 
-// Pack maker: the WAVs of one folder under samplesRoot() (the first 16, sorted) become a pack named
-// after the folder, built on the processor's maker thread, then loaded.
-//   encoder 1: folder   encoder 2: longest loop (whole .. 20 min)   encoder 3: crossfade
-//   right shift: MAKE (CANCEL while making)   left shift: BACK
+// Pack maker: a folder browser (from samplesRoot(), up to /media/BOOT). The WAVs of the folder
+// you are in (the first 16, sorted) become a pack named after it, built on the processor's maker
+// thread, then loaded.
+//   encoder turn / up-down: move   encoder push: open the folder (".." = up)
+//   encoder 2: longest loop (whole .. 20 min)   encoder 3: crossfade
+//   right shift: MAKE from this folder (CANCEL while making)   left shift: BACK
 class MakeView : public ssp::BaseEditor {
 public:
     explicit MakeView(PluginProcessor& p);
     void editorShown() override;
     void drawView(Graphics& g) override;
     void onEncoder(unsigned enc, float v) override;
+    void onEncoderSwitch(unsigned enc, bool v) override;
     void onUpButton(bool v) override;
     void onDownButton(bool v) override;
     void makeOrCancel();
 
 private:
+    void scan();            // the entries of dir_ and its WAVs
     void move(int delta);
+    void open();            // the selected entry
     PluginProcessor& processor_;
-    StringArray folders_;
+    String dir_;            // where we are
+    StringArray entries_;   // ".." first unless at the top, then subfolders
+    StringArray wavs_;      // of dir_
     int selected_ = 0, offset_ = 0;
-    int maxMinutes_ = 0;      // 0 = whole recordings (8 min read at most)
+    int maxMinutes_ = 0;    // 0 = whole recordings (8 min read at most)
     int xfadeSeconds_ = 4;
-    StringArray wavs_;        // of the selected folder
-    String wavsFor_;
     static constexpr int kRows = 8;
 };
 

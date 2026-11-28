@@ -487,30 +487,63 @@ void PackBrowser::drawView(Graphics& g) {
 
 // ================================================================ make view
 
+namespace {
+const String kTop = "/media/BOOT";  // the browser goes no higher
+}
+
 MakeView::MakeView(PluginProcessor& p) : ssp::BaseEditor(&p), processor_(p) {
     setSize(1600, 480);
+    dir_ = PluginProcessor::samplesRoot();
 }
 
 void MakeView::editorShown() {
     ssp::BaseEditor::editorShown();
-    folders_ = processor_.sampleFolders();
-    selected_ = jlimit(0, std::max(0, folders_.size() - 1), selected_);
-    wavsFor_.clear();
+    if (!File(dir_).isDirectory()) dir_ = PluginProcessor::samplesRoot();
+    scan();
+}
+
+void MakeView::scan() {
+    entries_.clear();
+    if (dir_ != kTop && dir_.startsWith(kTop)) entries_.add("..");
+    StringArray dirs;
+    for (const auto& d : File(dir_).findChildFiles(File::findDirectories, false))
+        if (!d.getFileName().startsWithChar('.')) dirs.add(d.getFullPathName());
+    dirs.sortNatural();
+    entries_.addArray(dirs);
+    wavs_ = PluginProcessor::wavsIn(dir_);
+    selected_ = 0;
+    offset_ = 0;
 }
 
 void MakeView::move(int delta) {
-    if (folders_.isEmpty()) return;
-    selected_ = jlimit(0, folders_.size() - 1, selected_ + delta);
+    if (entries_.isEmpty()) return;
+    selected_ = jlimit(0, entries_.size() - 1, selected_ + delta);
     if (selected_ < offset_) offset_ = selected_;
     if (selected_ >= offset_ + kRows) offset_ = selected_ - kRows + 1;
+}
+
+void MakeView::open() {
+    if (selected_ < 0 || selected_ >= entries_.size() || processor_.makeInfo().running) return;
+    const String came = dir_;
+    dir_ = entries_[selected_] == ".." ? File(dir_).getParentDirectory().getFullPathName() : entries_[selected_];
+    scan();
+    if (entries_.indexOf(came) >= 0) {  // going up: land on the folder we came from
+        selected_ = entries_.indexOf(came);
+        offset_ = std::max(0, selected_ - kRows / 2);
+    }
 }
 
 void MakeView::onEncoder(unsigned enc, float v) {
     const int d = v > 0.01f ? 1 : v < -0.01f ? -1 : 0;
     if (d == 0 || processor_.makeInfo().running) return;
-    if (enc == 0) move(d);
-    else if (enc == 1) maxMinutes_ = jlimit(0, 20, maxMinutes_ + d);
+    if (enc == 1) maxMinutes_ = jlimit(0, 20, maxMinutes_ + d);
     else if (enc == 2) xfadeSeconds_ = jlimit(1, 12, xfadeSeconds_ + d);
+    else move(d);  // encoders 1 and 4 browse
+}
+
+void MakeView::onEncoderSwitch(unsigned enc, bool v) {
+    ssp::BaseEditor::onEncoderSwitch(enc, v);
+    if (!v) open();  // on release
 }
 
 void MakeView::onUpButton(bool v) {
@@ -528,7 +561,7 @@ void MakeView::makeOrCancel() {
         processor_.cancelMake();
         return;
     }
-    if (selected_ < folders_.size()) processor_.startMake(folders_[selected_], float(maxMinutes_), float(xfadeSeconds_));
+    if (!wavs_.isEmpty()) processor_.startMake(dir_, float(maxMinutes_), float(xfadeSeconds_));
 }
 
 void MakeView::drawView(Graphics& g) {
@@ -539,49 +572,48 @@ void MakeView::drawView(Graphics& g) {
     g.drawText("MAKE A PACK", 20, 36, 260, 40, Justification::left);
     g.setColour(kQuiet);
     g.setFont(sans(20.0f));
-    g.drawText("enc 1 folder   enc 2 longest loop   enc 3 crossfade   MAKE builds and loads it", 290, 36, 900, 40,
-               Justification::left, true);
+    g.drawText("turn: choose   push: open folder   enc 2: longest loop   enc 3: crossfade   MAKE: from this folder",
+               290, 36, 1220, 40, Justification::left, true);
 
-    // folders
+    // where we are, and its folders
     const int rowH = 32, y0 = 84, listW = 560;
+    g.setFont(mono(20.0f));
+    g.setColour(kText);
+    g.drawText(dir_, 20, y0 - 4, listW + 20, 26, Justification::left, true);
     g.setFont(mono(22.0f));
-    if (folders_.isEmpty()) {
+    if (entries_.isEmpty()) {
         g.setColour(kQuiet);
-        g.drawText("no WAVs under " + PluginProcessor::samplesRoot(), 26, y0, listW, rowH, Justification::centredLeft);
+        g.drawText("(no folders here)", 26, y0 + 26, listW, rowH, Justification::centredLeft);
     }
-    for (int r = 0; r < kRows; ++r) {
+    for (int r = 0; r < kRows - 1; ++r) {
         const int i = offset_ + r;
-        if (i >= folders_.size()) break;
-        const int y = y0 + r * rowH;
+        if (i >= entries_.size()) break;
+        const int y = y0 + 26 + r * rowH;
         if (i == selected_) {
             g.setColour(kColour);
             g.fillRect(16, y, listW, rowH - 2);
             g.setColour(Colours::black);
         } else {
-            g.setColour(kText);
+            g.setColour(entries_[i] == ".." ? kQuiet : kText);
         }
-        const String rel = folders_[i].fromFirstOccurrenceOf(PluginProcessor::samplesRoot(), false, false);
-        g.drawText(rel.isEmpty() ? String("samples/") : "samples" + rel, 26, y, listW - 20, rowH,
-                   Justification::centredLeft, true);
+        const String name = entries_[i] == ".." ? String(".. (up)") : File(entries_[i]).getFileName() + "/";
+        g.drawText(name, 26, y, listW - 20, rowH, Justification::centredLeft, true);
     }
 
-    // settings, and what the selected folder gives
+    // settings, and the folder we are in
     const int sx = 620;
-    if (selected_ < folders_.size() && wavsFor_ != folders_[selected_]) {
-        wavsFor_ = folders_[selected_];
-        wavs_ = PluginProcessor::wavsIn(wavsFor_);
-    }
     g.setFont(mono(20.0f));
     g.setColour(kText);
     g.drawText("longest loop  " + (maxMinutes_ == 0 ? String("whole recording (8 min read at most)") : String(maxMinutes_) + " min"),
                sx, y0, 880, 26, Justification::left);
     g.drawText("crossfade     " + String(xfadeSeconds_) + " s", sx, y0 + 28, 880, 26, Justification::left);
-    g.setColour(kQuiet);
-    g.drawText(String(wavs_.size()) + " WAVs" + (wavs_.size() > trip::kSlots ? " (the first 16 are used)" : ""), sx,
-               y0 + 56, 880, 26, Justification::left);
+    g.setColour(wavs_.isEmpty() ? kQuiet : kColour);
+    g.drawText(wavs_.isEmpty() ? String("no WAVs in this folder: open one that has some")
+                               : String(wavs_.size()) + " WAVs here" + (wavs_.size() > trip::kSlots ? " (the first 16 are used)" : "") +
+                                     ": MAKE builds a pack from them",
+               sx, y0 + 56, 880, 26, Justification::left, true);
 
     if (info.running || info.lines.size() > 0 || info.status.isNotEmpty()) {
-        // progress / results
         const int py = y0 + 92;
         g.setColour(info.running ? kColour : info.status.startsWith("made") ? kColour : kAccent);
         g.drawText(info.status, sx, py, 880, 26, Justification::left, true);
@@ -597,7 +629,7 @@ void MakeView::drawView(Graphics& g) {
                 g.drawText(info.lines[i], sx, py + 30 + i * 20, 880, 20, Justification::left, true);
         }
     } else {
-        // the grid it would make
+        // the grid this folder would make
         g.setFont(sans(16.0f));
         const float cw = 214.0f, ch = 40.0f, gap = 4.0f, gy = float(y0 + 92);
         for (int k = 0; k < trip::kSlots; ++k) {

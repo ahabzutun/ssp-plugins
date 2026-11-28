@@ -459,21 +459,6 @@ StringArray PluginProcessor::wavsIn(const String& folder) {
     return out;
 }
 
-StringArray PluginProcessor::sampleFolders() const {
-    StringArray out;
-    const File root(samplesRoot());
-    if (!wavsIn(root.getFullPathName()).isEmpty()) out.add(root.getFullPathName());
-    for (const auto& d : root.findChildFiles(File::findDirectories, false)) {
-        if (d.getFileName().startsWithChar('.')) continue;
-        if (!wavsIn(d.getFullPathName()).isEmpty()) out.add(d.getFullPathName());
-        for (const auto& d2 : d.findChildFiles(File::findDirectories, false))
-            if (!d2.getFileName().startsWithChar('.') && !wavsIn(d2.getFullPathName()).isEmpty())
-                out.add(d2.getFullPathName());
-    }
-    out.sortNatural();
-    return out;
-}
-
 PluginProcessor::MakeInfo PluginProcessor::makeInfo() const {
     std::lock_guard<std::mutex> l(makeMutex_);
     MakeInfo m = make_;

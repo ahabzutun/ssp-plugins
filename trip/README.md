@@ -117,12 +117,13 @@ crossfaded into the head with a curve that suits how alike the two ends are. Loo
 the card while playing (about 28 MB of RAM whatever their length), so long recordings are fine and
 the longer they are the less you hear the repeat.
 
-- **On the module:** PACKS → *+ make a pack from a samples folder*. Encoder 1 picks a folder under
-  `/media/BOOT/samples` (and its subfolders, two levels down), encoder 2 the longest loop (whole
-  recordings, of which at most 8 minutes are read, or 1-20 minutes), encoder 3 the crossfade. The
-  first 16 WAVs (name order) become cells 1-16. The pack is named after the folder (`name-2` … if it
-  exists); afterwards the screen lists what came of each recording ("uneven" = its loop point may be
-  heard: a recording that gets much louder or quieter towards its end).
+- **On the module:** PACKS → *+ make a pack from a samples folder*. It opens in
+  `/media/BOOT/samples`: turn an encoder to choose a folder, push it to open the folder (*..* goes up,
+  as far as `/media/BOOT`). Encoder 2 sets the longest loop (whole recordings, of which at most 8
+  minutes are read, or 1-20 minutes), encoder 3 the crossfade. MAKE builds a pack from the folder you
+  are in: its first 16 WAVs (name order) become cells 1-16. The pack is named after the folder
+  (`name-2` … if it exists); afterwards the screen lists what came of each recording ("uneven" = its
+  loop point may be heard: a recording that gets much louder or quieter towards its end).
 - **On a computer:** `build-desktop/trip-pack <pack-folder> rec1.wav rec2.wav … [--max s]
   [--xfade s]`, then `scripts/deploy-packs.sh ssp-wifi <pack-folder>` (or copy the folder to the card).
   Same code as the module, same loops; it prints a report per loop.
