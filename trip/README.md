@@ -118,12 +118,15 @@ the card while playing (about 28 MB of RAM whatever their length), so long recor
 the longer they are the less you hear the repeat.
 
 - **On the module:** PACKS → *+ make a pack from a samples folder*. It opens in
-  `/media/BOOT/samples`: turn an encoder to choose a folder, push it to open the folder (*..* goes up,
-  as far as `/media/BOOT`). Encoder 2 sets the longest loop (whole recordings, of which at most 8
-  minutes are read, or 1-20 minutes), encoder 3 the crossfade. MAKE builds a pack from the folder you
-  are in: its first 16 WAVs (name order) become cells 1-16. The pack is named after the folder
-  (`name-2` … if it exists); afterwards the screen lists what came of each recording ("uneven" = its
-  loop point may be heard: a recording that gets much louder or quieter towards its end).
+  `/media/BOOT/samples` and lists folders and WAVs. Turn an encoder to move; push to open a folder
+  (*..* goes up, as far as `/media/BOOT`) or to pick a WAV (push again to unpick). Picks from any
+  folders become cells 1-16 in the order you pick them; *+ all WAVs here* adds a whole folder,
+  *x clear picks* starts over, the right side shows the grid they make. Encoder 2 sets the longest
+  loop (whole recordings, of which at most 8 minutes are read, or 1-20 minutes), encoder 3 the
+  crossfade; MAKE builds and loads the pack. It is named after the folder if all picks come from one,
+  else `picks-<date>-<time>` (never overwriting a pack); afterwards the screen lists what came of
+  each recording ("uneven" = its loop point may be heard: a recording that gets much louder or
+  quieter towards its end).
 - **On a computer:** `build-desktop/trip-pack <pack-folder> rec1.wav rec2.wav … [--max s]
   [--xfade s]`, then `scripts/deploy-packs.sh ssp-wifi <pack-folder>` (or copy the folder to the card).
   Same code as the module, same loops; it prints a report per loop.

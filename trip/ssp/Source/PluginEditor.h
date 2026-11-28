@@ -64,12 +64,13 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PackBrowser)
 };
 
-// Pack maker: a folder browser (from samplesRoot(), up to /media/BOOT). The WAVs of the folder
-// you are in (the first 16, sorted) become a pack named after it, built on the processor's maker
-// thread, then loaded.
-//   encoder turn / up-down: move   encoder push: open the folder (".." = up)
+// Pack maker: browse the card (from samplesRoot(), up to /media/BOOT) and pick up to 16 WAVs from
+// any folders; they become cells 1-16 in the order picked. Built on the processor's maker thread,
+// then loaded.
+//   encoder turn / up-down: move
+//   encoder push: open a folder (".." = up) / pick or unpick a WAV / "+ all WAVs here" / "x clear picks"
 //   encoder 2: longest loop (whole .. 20 min)   encoder 3: crossfade
-//   right shift: MAKE from this folder (CANCEL while making)   left shift: BACK
+//   right shift: MAKE from the picks (CANCEL while making)   left shift: BACK
 class MakeView : public ssp::BaseEditor {
 public:
     explicit MakeView(PluginProcessor& p);
@@ -82,17 +83,21 @@ public:
     void makeOrCancel();
 
 private:
-    void scan();            // the entries of dir_ and its WAVs
+    void scan();            // the entries of dir_
     void move(int delta);
-    void open();            // the selected entry
+    void push();            // act on the selected entry
+    String packName() const;
     PluginProcessor& processor_;
     String dir_;            // where we are
-    StringArray entries_;   // ".." first unless at the top, then subfolders
-    StringArray wavs_;      // of dir_
+    // entries: "#all" (+ all WAVs here), "#clear" (x clear picks), "..", folders, WAVs (full paths)
+    StringArray entries_;
+    StringArray wavsHere_;  // of dir_
+    StringArray picks_;     // cell order, at most 16
+    String note_;           // a short message (e.g. 16 picked already)
     int selected_ = 0, offset_ = 0;
     int maxMinutes_ = 0;    // 0 = whole recordings (8 min read at most)
     int xfadeSeconds_ = 4;
-    static constexpr int kRows = 8;
+    static constexpr int kRows = 9;
 };
 
 class AboutView : public ssp::BaseEditor {

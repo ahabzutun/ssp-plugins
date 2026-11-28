@@ -466,16 +466,16 @@ PluginProcessor::MakeInfo PluginProcessor::makeInfo() const {
     return m;
 }
 
-void PluginProcessor::startMake(const String& folder, float maxMinutes, float xfadeSeconds) {
+void PluginProcessor::startMake(const StringArray& wavs, const String& packName, float maxMinutes, float xfadeSeconds) {
     {
         std::lock_guard<std::mutex> l(makeMutex_);
         if (make_.running) return;
     }
     if (maker_.joinable()) maker_.join();
-    const StringArray wavs = wavsIn(folder);
     if (wavs.isEmpty()) return;
-    // the pack is named after the folder; an existing pack is never overwritten
-    String name = File(folder).getFileName().replaceCharacters(" /\\", "___");
+    // an existing pack is never overwritten
+    String name = packName.replaceCharacters(" /\\", "___");
+    if (name.isEmpty()) name = "pack";
     File target = File(packsRoot()).getChildFile(name);
     for (int i = 2; target.exists(); ++i) target = File(packsRoot()).getChildFile(name + "-" + String(i));
     {

@@ -110,10 +110,11 @@ public:
     };
     PackInfo packInfo() const;
 
-    // ---- making packs on the module (MAKE view): the WAVs of one folder become a pack
+    // ---- making packs on the module (MAKE view): picked WAVs become a pack
     static String samplesRoot();           // /media/BOOT/samples
     static StringArray wavsIn(const String& folder);  // its WAVs, sorted (the first 16 are used)
-    void startMake(const String& folder, float maxMinutes, float xfadeSeconds);
+    // up to 16 WAVs, in cell order, from anywhere; the pack is called name (made unique)
+    void startMake(const StringArray& wavs, const String& name, float maxMinutes, float xfadeSeconds);
     void cancelMake() { makeCancel_.store(true); }
     struct MakeInfo {
         bool running = false;

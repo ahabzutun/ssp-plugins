@@ -499,18 +499,23 @@ MakeView::MakeView(PluginProcessor& p) : ssp::BaseEditor(&p), processor_(p) {
 void MakeView::editorShown() {
     ssp::BaseEditor::editorShown();
     if (!File(dir_).isDirectory()) dir_ = PluginProcessor::samplesRoot();
+    const String keep = selected_ < entries_.size() ? entries_[selected_] : String();
     scan();
+    if (entries_.indexOf(keep) >= 0) move(entries_.indexOf(keep) - selected_);
 }
 
 void MakeView::scan() {
     entries_.clear();
+    wavsHere_ = PluginProcessor::wavsIn(dir_);
+    if (!wavsHere_.isEmpty()) entries_.add("#all");
+    if (!picks_.isEmpty()) entries_.add("#clear");
     if (dir_ != kTop && dir_.startsWith(kTop)) entries_.add("..");
     StringArray dirs;
     for (const auto& d : File(dir_).findChildFiles(File::findDirectories, false))
         if (!d.getFileName().startsWithChar('.')) dirs.add(d.getFullPathName());
     dirs.sortNatural();
     entries_.addArray(dirs);
-    wavs_ = PluginProcessor::wavsIn(dir_);
+    entries_.addArray(wavsHere_);
     selected_ = 0;
     offset_ = 0;
 }
@@ -522,14 +527,40 @@ void MakeView::move(int delta) {
     if (selected_ >= offset_ + kRows) offset_ = selected_ - kRows + 1;
 }
 
-void MakeView::open() {
+void MakeView::push() {
     if (selected_ < 0 || selected_ >= entries_.size() || processor_.makeInfo().running) return;
-    const String came = dir_;
-    dir_ = entries_[selected_] == ".." ? File(dir_).getParentDirectory().getFullPathName() : entries_[selected_];
-    scan();
-    if (entries_.indexOf(came) >= 0) {  // going up: land on the folder we came from
-        selected_ = entries_.indexOf(came);
-        offset_ = std::max(0, selected_ - kRows / 2);
+    const String e = entries_[selected_];
+    note_.clear();
+    auto keepSelection = [&](const String& entry) {  // rescan (the special rows change), stay put
+        scan();
+        const int i = entries_.indexOf(entry);
+        if (i >= 0) {
+            selected_ = i;
+            offset_ = std::max(0, selected_ - kRows / 2);
+        }
+    };
+    if (e == "#all") {
+        int added = 0;
+        for (const auto& w : wavsHere_)
+            if (!picks_.contains(w) && picks_.size() < trip::kSlots) picks_.add(w), ++added;
+        note_ = added < wavsHere_.size() ? "16 cells: not all of them fit" : String();
+        keepSelection(e);
+    } else if (e == "#clear") {
+        picks_.clear();
+        keepSelection("..");
+    } else if (e == ".." || File(e).isDirectory()) {
+        const String came = dir_;
+        dir_ = e == ".." ? File(dir_).getParentDirectory().getFullPathName() : e;
+        scan();
+        if (entries_.indexOf(came) >= 0) {  // going up: land on the folder we came from
+            selected_ = entries_.indexOf(came);
+            offset_ = std::max(0, selected_ - kRows / 2);
+        }
+    } else {  // a WAV: pick / unpick
+        if (picks_.contains(e)) picks_.removeString(e);
+        else if (picks_.size() < trip::kSlots) picks_.add(e);
+        else note_ = "16 cells are full: unpick one first";
+        keepSelection(e);
     }
 }
 
@@ -543,7 +574,7 @@ void MakeView::onEncoder(unsigned enc, float v) {
 
 void MakeView::onEncoderSwitch(unsigned enc, bool v) {
     ssp::BaseEditor::onEncoderSwitch(enc, v);
-    if (!v) open();  // on release
+    if (!v) push();  // on release
 }
 
 void MakeView::onUpButton(bool v) {
@@ -556,12 +587,27 @@ void MakeView::onDownButton(bool v) {
     if (!v && !processor_.makeInfo().running) move(1);
 }
 
+// all picks from one folder: that folder's name; else picks-<date>-<time>
+String MakeView::packName() const {
+    const String folder = File(picks_[0]).getParentDirectory().getFullPathName();
+    for (const auto& p : picks_)
+        if (File(p).getParentDirectory().getFullPathName() != folder)
+            return "picks-" + Time::getCurrentTime().formatted("%y%m%d-%H%M");
+    return File(folder).getFileName();
+}
+
 void MakeView::makeOrCancel() {
     if (processor_.makeInfo().running) {
         processor_.cancelMake();
         return;
     }
-    if (!wavs_.isEmpty()) processor_.startMake(dir_, float(maxMinutes_), float(xfadeSeconds_));
+    if (picks_.isEmpty()) {
+        note_ = "pick WAVs first: push on a WAV, or on + all WAVs here";
+        return;
+    }
+    processor_.startMake(picks_, packName(), float(maxMinutes_), float(xfadeSeconds_));
+    picks_.clear();
+    scan();
 }
 
 void MakeView::drawView(Graphics& g) {
@@ -572,75 +618,85 @@ void MakeView::drawView(Graphics& g) {
     g.drawText("MAKE A PACK", 20, 36, 260, 40, Justification::left);
     g.setColour(kQuiet);
     g.setFont(sans(20.0f));
-    g.drawText("turn: choose   push: open folder   enc 2: longest loop   enc 3: crossfade   MAKE: from this folder",
+    g.drawText("turn: choose   push: open folder / pick WAV   enc 2: longest loop   enc 3: crossfade   MAKE: from the picks",
                290, 36, 1220, 40, Justification::left, true);
 
-    // where we are, and its folders
-    const int rowH = 32, y0 = 84, listW = 560;
-    g.setFont(mono(20.0f));
+    // where we are: special rows, folders, WAVs
+    const int rowH = 30, y0 = 84, listW = 580;
+    g.setFont(mono(18.0f));
     g.setColour(kText);
-    g.drawText(dir_, 20, y0 - 4, listW + 20, 26, Justification::left, true);
-    g.setFont(mono(22.0f));
+    g.drawText(dir_, 20, y0 - 6, listW + 20, 24, Justification::left, true);
+    g.setFont(mono(21.0f));
     if (entries_.isEmpty()) {
         g.setColour(kQuiet);
-        g.drawText("(no folders here)", 26, y0 + 26, listW, rowH, Justification::centredLeft);
+        g.drawText("(empty)", 26, y0 + 22, listW, rowH, Justification::centredLeft);
     }
-    for (int r = 0; r < kRows - 1; ++r) {
+    for (int r = 0; r < kRows; ++r) {
         const int i = offset_ + r;
         if (i >= entries_.size()) break;
-        const int y = y0 + 26 + r * rowH;
+        const int y = y0 + 22 + r * rowH;
+        const String e = entries_[i];
+        const int pick = picks_.indexOf(e);
+        String name;
+        Colour col = kText;
+        if (e == "#all") name = "+ all WAVs here (" + String(wavsHere_.size()) + ")", col = kColour;
+        else if (e == "#clear") name = "x clear picks (" + String(picks_.size()) + ")", col = kAccent;
+        else if (e == "..") name = ".. (up)", col = kQuiet;
+        else if (File(e).isDirectory()) name = File(e).getFileName() + "/";
+        else name = (pick >= 0 ? "[" + String(pick + 1).paddedLeft(' ', 2) + "] " : "     ") + File(e).getFileName(),
+             col = pick >= 0 ? kColour : kQuiet.brighter(0.3f);
         if (i == selected_) {
             g.setColour(kColour);
             g.fillRect(16, y, listW, rowH - 2);
-            g.setColour(Colours::black);
-        } else {
-            g.setColour(entries_[i] == ".." ? kQuiet : kText);
+            col = Colours::black;
         }
-        const String name = entries_[i] == ".." ? String(".. (up)") : File(entries_[i]).getFileName() + "/";
+        g.setColour(col);
         g.drawText(name, 26, y, listW - 20, rowH, Justification::centredLeft, true);
     }
 
-    // settings, and the folder we are in
-    const int sx = 620;
-    g.setFont(mono(20.0f));
+    // settings and picks
+    const int sx = 640;
+    g.setFont(mono(19.0f));
     g.setColour(kText);
     g.drawText("longest loop  " + (maxMinutes_ == 0 ? String("whole recording (8 min read at most)") : String(maxMinutes_) + " min"),
-               sx, y0, 880, 26, Justification::left);
-    g.drawText("crossfade     " + String(xfadeSeconds_) + " s", sx, y0 + 28, 880, 26, Justification::left);
-    g.setColour(wavs_.isEmpty() ? kQuiet : kColour);
-    g.drawText(wavs_.isEmpty() ? String("no WAVs in this folder: open one that has some")
-                               : String(wavs_.size()) + " WAVs here" + (wavs_.size() > trip::kSlots ? " (the first 16 are used)" : "") +
-                                     ": MAKE builds a pack from them",
-               sx, y0 + 56, 880, 26, Justification::left, true);
+               sx, y0 - 6, 870, 24, Justification::left);
+    g.drawText("crossfade     " + String(xfadeSeconds_) + " s", sx, y0 + 18, 870, 24, Justification::left);
+    if (note_.isNotEmpty()) {
+        g.setColour(kAccent);
+        g.drawText(note_, sx, y0 + 42, 870, 24, Justification::left, true);
+    }
 
-    if (info.running || info.lines.size() > 0 || info.status.isNotEmpty()) {
-        const int py = y0 + 92;
+    const int py = y0 + 70;
+    if (info.running || (picks_.isEmpty() && (info.lines.size() > 0 || info.status.isNotEmpty()))) {
         g.setColour(info.running ? kColour : info.status.startsWith("made") ? kColour : kAccent);
-        g.drawText(info.status, sx, py, 880, 26, Justification::left, true);
+        g.drawText(info.status, sx, py, 870, 24, Justification::left, true);
         if (info.running) {
             g.setColour(kDim);
-            g.drawRect(sx, py + 32, 860, 16, 1);
+            g.drawRect(sx, py + 30, 850, 16, 1);
             g.setColour(kColour);
-            g.fillRect(sx + 2, py + 34, int(856.0f * info.progress), 12);
+            g.fillRect(sx + 2, py + 32, int(846.0f * info.progress), 12);
         } else {
             g.setFont(mono(16.0f));
             g.setColour(kQuiet);
-            for (int i = 0; i < std::min(info.lines.size(), 8); ++i)
-                g.drawText(info.lines[i], sx, py + 30 + i * 20, 880, 20, Justification::left, true);
+            for (int i = 0; i < std::min(info.lines.size(), 9); ++i)
+                g.drawText(info.lines[i], sx, py + 28 + i * 20, 870, 20, Justification::left, true);
         }
-    } else {
-        // the grid this folder would make
-        g.setFont(sans(16.0f));
-        const float cw = 214.0f, ch = 40.0f, gap = 4.0f, gy = float(y0 + 92);
-        for (int k = 0; k < trip::kSlots; ++k) {
-            const Rectangle<float> r(float(sx) + float(k % 4) * (cw + gap), gy + float(k / 4) * (ch + gap), cw, ch);
-            g.setColour(k < wavs_.size() ? kColour.withAlpha(0.5f) : kDim.withAlpha(0.4f));
-            g.drawRect(r, 1.0f);
-            if (k < wavs_.size()) {
-                g.setColour(kText);
-                g.drawText(String(k + 1) + " " + File(wavs_[k]).getFileNameWithoutExtension(), r.reduced(6.0f, 2.0f).toNearestInt(),
-                           Justification::centredLeft, true);
-            }
+        return;
+    }
+    // the grid the picks make
+    g.setColour(picks_.isEmpty() ? kQuiet : kColour);
+    g.drawText(picks_.isEmpty() ? String("no picks yet") : String(picks_.size()) + " picked -> pack \"" + packName() + "\"", sx,
+               py, 870, 24, Justification::left, true);
+    g.setFont(sans(16.0f));
+    const float cw = 212.0f, ch = 40.0f, gap = 4.0f, gy = float(py + 30);
+    for (int k = 0; k < trip::kSlots; ++k) {
+        const Rectangle<float> r(float(sx) + float(k % 4) * (cw + gap), gy + float(k / 4) * (ch + gap), cw, ch);
+        g.setColour(k < picks_.size() ? kColour.withAlpha(0.5f) : kDim.withAlpha(0.4f));
+        g.drawRect(r, 1.0f);
+        if (k < picks_.size()) {
+            g.setColour(kText);
+            g.drawText(String(k + 1) + " " + File(picks_[k]).getFileNameWithoutExtension(), r.reduced(6.0f, 2.0f).toNearestInt(),
+                       Justification::centredLeft, true);
         }
     }
 }
