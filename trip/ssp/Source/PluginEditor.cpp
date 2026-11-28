@@ -1,0 +1,564 @@
+#include "PluginEditor.h"
+
+#include <cmath>
+#include <complex>
+#include <cstdio>
+
+#include "ssp/controls/ParamButton.h"
+#include "ssp/controls/ParamControl.h"
+
+using pcontrol_type = ssp::LineParamControl;
+using bcontrol_type = ssp::ParamButton;
+
+namespace {
+
+const char* kPageNames[] = { "MORPH", "LOOPS", "ROOM", "FILTER", "DEGRADE" };
+constexpr int kPages = 5;
+const char* kClockNames[] = { "no clock", "clock in", "MIDI clock" };
+
+// drawing area: under the SSP's title line, above the parameter row (y 379), left of the
+// SSP's menu column (x 1530). The screen is 1600 x 480.
+constexpr int kFx = 14, kFy = 40, kFw = 1500, kFh = 334;
+// grid: 4 x 4 cells on the left
+constexpr float kGx = 14.0f, kGy = 46.0f, kCellW = 170.0f, kCellH = 72.0f, kGap = 6.0f;
+constexpr float kGridW = 4.0f * kCellW + 3.0f * kGap, kGridH = 4.0f * kCellH + 3.0f * kGap;
+// room: a circle in the middle
+constexpr float kRoomCx = 930.0f, kRoomCy = 198.0f, kRoomR = 128.0f;
+// status column on the right
+constexpr int kSx = 1110, kSw = kFx + kFw - kSx;
+
+const Colour kColour(0xff6fc3c8);  // keep in step with the descriptor colour in SSPApi.cpp
+const Colour kAccent(0xffff9a1f);
+const Colour kText(0xfffafbfb);
+const Colour kDim(0xff60656a);
+const Colour kQuiet(0xff9aa0a6);
+
+Font mono(float size) {
+    return Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain));
+}
+Font sans(float size, bool bold = false) {
+    return Font(FontOptions(size, bold ? Font::bold : Font::plain));
+}
+
+float plain(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
+
+}  // namespace
+
+// ================================================================ main view
+
+MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p) {
+    auto& pr = processor_.params_;
+    auto c = [](RangedAudioParameter& param, float coarse, float fine) {
+        return std::make_shared<pcontrol_type>(param, coarse, fine, kColour);
+    };
+    // one page per row of four encoders; order must match kPageNames
+    addParamPage(c(pr.x, 0.02f, 0.002f), c(pr.y, 0.02f, 0.002f), c(pr.spread, 0.02f, 0.005f),
+                 c(pr.glide, 0.1f, 0.01f));
+    addParamPage(c(pr.speed, 0.05f, 0.01f), c(pr.drift, 0.05f, 0.01f), c(pr.wander, 0.05f, 0.01f),
+                 c(pr.level, 0.05f, 0.01f));
+    addParamPage(c(pr.rotate, 0.01f, 0.001f), c(pr.width, 0.05f, 0.01f), c(pr.rear, 0.05f, 0.01f),
+                 c(pr.sync, 1.0f, 1.0f));
+    addParamPage(c(pr.mode, 0.05f, 0.01f), c(pr.cutoff, 0.01f, 0.002f), c(pr.res, 0.05f, 0.01f),
+                 c(pr.drive, 0.05f, 0.01f));
+    addParamPage(c(pr.codec, 0.05f, 0.01f), c(pr.loss, 0.05f, 0.01f), c(pr.rate, 1.0f, 1.0f),
+                 c(pr.dmix, 0.05f, 0.01f));
+
+    auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
+        return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);
+    };
+    addButtonPage(b(pr.hold, kColour, false), b(pr.jump, kAccent, true), b(pr.scatter, kAccent, true),
+                  b(pr.filterOn, kColour, false), b(pr.degradeOn, kColour, false), b(pr.prevPack, kColour, true),
+                  b(pr.nextPack, kColour, true), nullptr);
+}
+
+void MainView::drawGrid(Graphics& g) {
+    const auto& e = processor_.engine();
+    const auto info = processor_.packInfo();
+    for (int k = 0; k < trip::kSlots; ++k) {
+        const int col = k % 4, row = k / 4;
+        const Rectangle<float> r(kGx + float(col) * (kCellW + kGap), kGy + float(row) * (kCellH + kGap), kCellW, kCellH);
+        if (!e.slotFilled(k)) {
+            g.setColour(kDim.withAlpha(0.45f));
+            g.drawRect(r, 1.0f);
+            g.setFont(mono(16.0f));
+            g.drawText(String(k + 1), r.reduced(8.0f, 5.0f).toNearestInt(), Justification::topLeft);
+            continue;
+        }
+        const float level = e.slotLevel(k);
+        const bool heard = level > 0.02f;
+        g.setColour(kColour.withAlpha(0.08f + 0.55f * level));
+        g.fillRect(r);
+        g.setColour(heard ? kColour : kColour.withAlpha(0.35f));
+        g.drawRect(r, heard ? 2.0f : 1.0f);
+
+        // where the loop is: a bar along the bottom with its head
+        const float ph = e.slotPhase(k);
+        const float bx = r.getX() + 6.0f, bw = r.getWidth() - 12.0f, by = r.getBottom() - 9.0f;
+        g.setColour(kText.withAlpha(0.18f));
+        g.fillRect(bx, by, bw, 2.0f);
+        g.setColour(heard ? kText : kQuiet);
+        g.fillRect(bx, by, bw * ph, 2.0f);
+        g.fillRect(bx + bw * ph - 1.5f, by - 4.0f, 3.0f, 10.0f);
+
+        g.setFont(mono(15.0f));
+        g.setColour(level > 0.6f ? Colours::black.withAlpha(0.7f) : kQuiet);
+        g.drawText(String(k + 1), Rectangle<float>(r.getX() + 8.0f, r.getY() + 5.0f, 30.0f, 18.0f).toNearestInt(),
+                   Justification::topLeft);
+        g.setFont(sans(19.0f));
+        g.setColour(level > 0.6f ? Colours::black : kText);
+        g.drawFittedText(info.slotNames[size_t(k)],
+                         Rectangle<float>(r.getX() + 8.0f, r.getY() + 22.0f, r.getWidth() - 16.0f, 36.0f).toNearestInt(),
+                         Justification::topLeft, 2, 0.8f);
+    }
+
+    // the cursor (cell centres at 0, 1/3, 2/3, 1) and the square SPREAD reaches: the morph's
+    // weights are a tent in x times a tent in y, so they are above zero exactly inside it
+    const float cx = kGx + kCellW * 0.5f + e.cursorX() * 3.0f * (kCellW + kGap);
+    const float cy = kGy + kCellH * 0.5f + e.cursorY() * 3.0f * (kCellH + kGap);
+    const float spread = plain(processor_.params_.spread);
+    const float reach = 1.0f + 3.0f * spread;
+    const float rx = reach * (kCellW + kGap), ry = reach * (kCellH + kGap);
+    if (spread > 0.005f) {
+        Graphics::ScopedSaveState s(g);
+        g.reduceClipRegion(Rectangle<float>(kGx - 2.0f, kGy - 2.0f, kGridW + 4.0f, kGridH + 4.0f).toNearestInt());
+        g.setColour(kAccent.withAlpha(0.07f));
+        g.fillRoundedRectangle(cx - rx, cy - ry, 2.0f * rx, 2.0f * ry, 14.0f);
+        g.setColour(kAccent.withAlpha(0.45f));
+        g.drawRoundedRectangle(cx - rx, cy - ry, 2.0f * rx, 2.0f * ry, 14.0f, 1.5f);
+    }
+    g.setColour(kAccent);
+    g.drawLine(cx - 18.0f, cy, cx + 18.0f, cy, 2.0f);
+    g.drawLine(cx, cy - 18.0f, cx, cy + 18.0f, 2.0f);
+    g.fillEllipse(cx - 7.0f, cy - 7.0f, 14.0f, 14.0f);
+    // the cursor's target, when GLIDE is still taking it there
+    const float tx = kGx + kCellW * 0.5f + plain(processor_.params_.x) * 3.0f * (kCellW + kGap);
+    const float ty = kGy + kCellH * 0.5f + plain(processor_.params_.y) * 3.0f * (kCellH + kGap);
+    if (std::abs(tx - cx) + std::abs(ty - cy) > 6.0f && processor_.params_.hold.getValue() > 0.5f == false) {
+        g.setColour(kAccent.withAlpha(0.6f));
+        g.drawEllipse(tx - 9.0f, ty - 9.0f, 18.0f, 18.0f, 1.5f);
+    }
+}
+
+void MainView::drawRoom(Graphics& g) {
+    const auto& e = processor_.engine();
+    const float pi = MathConstants<float>::pi;
+    auto at = [&](float deg, float radius) {
+        const float a = deg * pi / 180.0f;
+        return Point<float>(kRoomCx + std::sin(a) * radius, kRoomCy - std::cos(a) * radius);
+    };
+
+    g.setColour(kDim.withAlpha(0.8f));
+    g.drawEllipse(kRoomCx - kRoomR, kRoomCy - kRoomR, 2.0f * kRoomR, 2.0f * kRoomR, 1.5f);
+    g.setColour(kDim.withAlpha(0.35f));
+    g.drawEllipse(kRoomCx - kRoomR * 0.5f, kRoomCy - kRoomR * 0.5f, kRoomR, kRoomR, 1.0f);
+
+    // speakers at the corners
+    g.setFont(mono(17.0f));
+    const char* names[4] = { "FL", "FR", "RL", "RR" };
+    const float sa[4] = { -45.0f, 45.0f, -135.0f, 135.0f };
+    for (int i = 0; i < 4; ++i) {
+        const auto p = at(sa[i], kRoomR + 22.0f);
+        g.setColour(kQuiet);
+        g.drawText(names[i], int(p.x) - 20, int(p.y) - 10, 40, 20, Justification::centred);
+        const auto q = at(sa[i], kRoomR);
+        g.fillRect(q.x - 4.0f, q.y - 4.0f, 8.0f, 8.0f);
+    }
+
+    // the room's rotation: a mark where "front" has turned to
+    const float rot = e.rotation();
+    {
+        const auto tip = at(rot, kRoomR - 4.0f), l = at(rot - 5.0f, kRoomR - 18.0f), r = at(rot + 5.0f, kRoomR - 18.0f);
+        Path tri;
+        tri.addTriangle(tip, l, r);
+        g.setColour(kAccent.withAlpha(0.8f));
+        g.fillPath(tri);
+    }
+
+    // sources: each loop's stereo pair (two dots WIDTH apart) at its angle, nearer the middle the more
+    // DISTANCE spreads it over all four speakers; the REAR copy mirrored behind, fainter
+    const float half = plain(processor_.params_.width) * 90.0f;
+    const float rear = plain(processor_.params_.rear);
+    for (int pass = 0; pass < 2; ++pass) {  // rear copies first, under the main ones
+        for (int k = 0; k < trip::kSlots; ++k) {
+            if (!e.slotFilled(k)) continue;
+            const float level = e.slotLevel(k);
+            const float radius = kRoomR * (0.9f - 0.65f * e.slotDistance(k));
+            const float base = e.slotAngle(k) + rot + (pass == 0 ? 180.0f : 0.0f);
+            const float alpha = pass == 0 ? 0.6f * rear * (0.25f + 0.75f * level) : 0.25f + 0.75f * level;
+            if (alpha < 0.03f) continue;
+            const float size = 3.0f + 10.0f * level;
+            const auto pl = at(base - half, radius), pr = at(base + half, radius);
+            g.setColour(kColour.withAlpha(alpha));
+            g.fillEllipse(pl.x - size, pl.y - size, 2.0f * size, 2.0f * size);
+            g.fillEllipse(pr.x - size, pr.y - size, 2.0f * size, 2.0f * size);
+            if (pass == 1 && level > 0.25f) {  // the cell number of what you hear, just inside its pair
+                g.setColour(kText.withAlpha(0.8f));
+                g.setFont(mono(14.0f));
+                const auto m = at(base, radius - 24.0f);
+                g.drawText(String(k + 1), int(m.x) - 14, int(m.y) - 8, 28, 16, Justification::centred);
+            }
+        }
+    }
+    g.setColour(kText);
+    g.fillEllipse(kRoomCx - 4.0f, kRoomCy - 4.0f, 8.0f, 8.0f);  // the listener, facing up
+}
+
+void MainView::drawFilter(Graphics& g, Rectangle<float> r) {
+    auto& pr = processor_.params_;
+    const bool on = pr.filterOn.getValue() > 0.5f;
+    g.setColour(kDim.withAlpha(0.5f));
+    g.drawRect(r, 1.0f);
+    // 0 dB line
+    const float dbTop = 24.0f, dbBottom = -36.0f;
+    auto yOf = [&](float db) {
+        return r.getY() + (dbTop - jlimit(dbBottom, dbTop, db)) / (dbTop - dbBottom) * r.getHeight();
+    };
+    g.setColour(kDim.withAlpha(0.4f));
+    g.drawHorizontalLine(int(yOf(0.0f)), r.getX(), r.getRight());
+
+    // the analog prototype of the engine's SVF: (wl + wb k s + wh s^2) / (s^2 + k s + 1)
+    float wl, wb, wh;
+    trip::Svf::modeWeights(plain(pr.mode), wl, wb, wh);
+    const float k = 2.0f - 1.96f * plain(pr.res);
+    const float fc = 20.0f * std::pow(1000.0f, plain(pr.cutoff));
+    Path curve;
+    constexpr int kPoints = 96;
+    for (int i = 0; i < kPoints; ++i) {
+        const float f = 20.0f * std::pow(1000.0f, float(i) / float(kPoints - 1));
+        const float w = f / fc;
+        const std::complex<float> s(0.0f, w);
+        const std::complex<float> h = (wl + wb * k * s + wh * s * s) / (s * s + k * s + 1.0f);
+        const float db = 20.0f * std::log10(std::abs(h) + 1e-6f);
+        const float x = r.getX() + r.getWidth() * float(i) / float(kPoints - 1);
+        if (i == 0) curve.startNewSubPath(x, yOf(db));
+        else curve.lineTo(x, yOf(db));
+    }
+    g.setColour(on ? kColour : kDim);
+    g.strokePath(curve, PathStrokeType(on ? 2.0f : 1.0f));
+    g.setFont(mono(16.0f));
+    g.setColour(on ? kQuiet : kDim);
+    g.drawText(on ? pr.mode.getCurrentValueAsText() + "  " + pr.cutoff.getCurrentValueAsText() : String("FILTER OFF"),
+               r.reduced(6.0f, 3.0f).toNearestInt(), Justification::topRight);
+}
+
+void MainView::drawStatus(Graphics& g) {
+    auto& pr = processor_.params_;
+    const auto info = processor_.packInfo();
+    int y = kFy + 6;
+    g.setFont(sans(28.0f, true));
+    g.setColour(kText);
+    g.drawText(info.name.isEmpty() ? "no pack" : info.name, kSx, y, kSw, 34, Justification::left, true);
+    y += 36;
+    g.setFont(mono(18.0f));
+    g.setColour(kQuiet);
+    g.drawText(String(info.loops) + " loops   right shift: PACKS", kSx, y, kSw, 22, Justification::left);
+    y += 26;
+    if (info.status.isNotEmpty()) {
+        g.setColour(info.loading ? kColour : kAccent);
+        g.drawFittedText(info.status, kSx, y, kSw, 42, Justification::topLeft, 2);
+    }
+    y += 46;
+
+    // the room's motion
+    const int sync = int(plain(pr.sync) + 0.5f);
+    const float rotHz = plain(pr.rotate);
+    String motion;
+    if (sync == 0) motion = std::abs(rotHz) < 1e-4f ? "room still" : "room turns " + pr.rotate.getCurrentValueAsText();
+    else if (std::abs(rotHz) < 1e-4f) motion = "room still (Rotate 0)";
+    else
+        motion = String(rotHz > 0.0f ? "room turns right, 1 per " : "room turns left, 1 per ") + pr.sync.getCurrentValueAsText();
+    g.setColour(kQuiet);
+    g.drawText(motion, kSx, y, kSw, 22, Justification::left, true);
+    y += 24;
+    const int clock = jlimit(0, 2, processor_.activeClock());
+    g.setColour(sync > 0 && clock == 0 ? kAccent : kQuiet);
+    g.drawText(String(kClockNames[clock]) + (sync > 0 && clock == 0 ? " - turning freely" : ""), kSx, y, kSw, 22,
+               Justification::left);
+    y += 24;
+    String flags;
+    if (pr.hold.getValue() > 0.5f) flags << "HOLD  ";
+    if (plain(pr.wander) > 0.0f) flags << "WANDER " << pr.wander.getCurrentValueAsText() << "  ";
+    const uint32_t under = processor_.engine().underruns();
+    if (under > 0) flags << "underruns " << int(under);
+    g.setColour(kAccent);
+    g.drawText(flags, kSx, y, kSw, 22, Justification::left, true);
+
+    drawFilter(g, Rectangle<float>(float(kSx), float(kFy + 212), float(kSw), 82.0f));
+
+    // page
+    const int page = std::min(int(paramPage_), kPages - 1);
+    g.setFont(sans(24.0f, true));
+    g.setColour(kText);
+    g.drawText(kPageNames[page], kSx, kFy + kFh - 34, 220, 30, Justification::left);
+    for (int i = 0; i < kPages; ++i) {
+        g.setColour(i == page ? kColour : kDim);
+        g.fillEllipse(float(kSx + 230 + i * 22), float(kFy + kFh - 24), 10.0f, 10.0f);
+    }
+    if (page == 4) {
+        g.setFont(mono(15.0f));
+        g.setColour(kQuiet);
+        g.drawText("sound in milestone 4", kSx + 350, kFy + kFh - 30, kSw - 350, 24, Justification::left, true);
+    }
+}
+
+void MainView::drawView(Graphics& g) {
+    ssp::LineParamEditor::drawView(g);
+    drawGrid(g);
+    drawRoom(g);
+    drawStatus(g);
+
+    // the SSP only runs modules that are patched: say so instead of looking broken
+    const uint32_t blocks = processor_.audioBlocks();
+    const double now = Time::getMillisecondCounterHiRes();
+    if (blocks != lastBlocks_) {
+        lastBlocks_ = blocks;
+        lastBlocksChange_ = now;
+    }
+    if (now - lastBlocksChange_ > 500.0) {
+        g.setColour(Colours::black.withAlpha(0.75f));
+        g.fillRect(kFx, kFy + 120, kFw, 70);
+        g.setColour(kAccent);
+        g.setFont(mono(34.0f));
+        g.drawText("not running - patch an output", kFx, kFy + 135, kFw, 40, Justification::centred);
+    }
+}
+
+// ================================================================ pack browser
+
+PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone)
+    : ssp::BaseEditor(&p), processor_(p), onDone_(std::move(onDone)) {
+    setSize(1600, 480);
+}
+
+void PackBrowser::scan() {
+    paths_.clear();
+    paths_.add({});  // (no pack)
+    paths_.addArray(processor_.packFolders());
+    cache_.clear();  // packs may have changed on the card
+    const String current = processor_.packInfo().path;
+    selected_ = std::max(0, paths_.indexOf(current));
+    offset_ = std::max(0, selected_ - kRows / 2);
+}
+
+void PackBrowser::editorShown() {
+    ssp::BaseEditor::editorShown();
+    scan();
+}
+
+void PackBrowser::move(int delta) {
+    selected_ = jlimit(0, paths_.size() - 1, selected_ + delta);
+    if (selected_ < offset_) offset_ = selected_;
+    if (selected_ >= offset_ + kRows) offset_ = selected_ - kRows + 1;
+}
+
+void PackBrowser::loadSelected() {
+    if (selected_ >= 0 && selected_ < paths_.size()) processor_.loadPackAsync(paths_[selected_]);
+    if (onDone_) onDone_();
+}
+
+void PackBrowser::onEncoder(unsigned, float v) {
+    if (v > 0.01f) move(1);
+    else if (v < -0.01f) move(-1);
+}
+
+void PackBrowser::onEncoderSwitch(unsigned enc, bool v) {
+    ssp::BaseEditor::onEncoderSwitch(enc, v);
+    if (!v) loadSelected();  // on release
+}
+
+void PackBrowser::onUpButton(bool v) {
+    ssp::BaseEditor::onUpButton(v);
+    if (!v) move(-1);
+}
+
+void PackBrowser::onDownButton(bool v) {
+    ssp::BaseEditor::onDownButton(v);
+    if (!v) move(1);
+}
+
+const PackBrowser::Preview& PackBrowser::preview(const String& path) {
+    auto it = cache_.find(path);
+    if (it != cache_.end()) return it->second;
+    Preview pv;
+    trip::Pack pack;
+    std::string err;
+    if (!trip::readPack(path.toStdString(), pack, err)) {
+        pv.error = String(err);
+    } else {
+        pv.ok = true;
+        for (int k = 0; k < trip::kSlots; ++k) {
+            const auto& s = pack.slots[size_t(k)];
+            if (s.empty()) continue;
+            pv.names[size_t(k)] = File(String(s.source.empty() ? s.loop : s.source)).getFileNameWithoutExtension();
+            // how long: the WAV header is enough
+            if (std::FILE* f = std::fopen((path.toStdString() + "/" + s.loop).c_str(), "rb")) {
+                trip::WavInfo w;
+                std::string e2;
+                if (trip::readWavInfo(f, w, e2) && w.sampleRate > 0) {
+                    pv.minutes[size_t(k)] = float(double(w.frames) / w.sampleRate / 60.0);
+                    pv.total += pv.minutes[size_t(k)];
+                    ++pv.loops;
+                } else {
+                    pv.names[size_t(k)] = "! " + pv.names[size_t(k)];
+                }
+                std::fclose(f);
+            } else {
+                pv.names[size_t(k)] = "! missing " + String(s.loop);
+            }
+        }
+    }
+    return cache_[path] = pv;
+}
+
+void PackBrowser::drawView(Graphics& g) {
+    ssp::BaseEditor::drawView(g);
+    g.setColour(kColour);
+    g.setFont(sans(30.0f, true));
+    g.drawText("PACKS", 20, 36, 200, 40, Justification::left);
+    g.setColour(kQuiet);
+    g.setFont(sans(20.0f));
+    g.drawText(PluginProcessor::packsRoot() + "    encoder: choose   push / LOAD: load   BACK", 150, 36, 900, 40,
+               Justification::left, true);
+
+    const String loaded = processor_.packInfo().path;
+    const int rowH = 32, y0 = 84, listW = 620;
+    g.setFont(mono(24.0f));
+    for (int r = 0; r < kRows; ++r) {
+        const int i = offset_ + r;
+        if (i >= paths_.size()) break;
+        const int y = y0 + r * rowH;
+        const bool isLoaded = paths_[i] == loaded;
+        if (i == selected_) {
+            g.setColour(kColour);
+            g.fillRect(16, y, listW, rowH - 2);
+            g.setColour(Colours::black);
+        } else {
+            g.setColour(i == 0 ? kQuiet : kText);
+        }
+        const String name = i == 0 ? String("(no pack)") : File(paths_[i]).getFileName();
+        g.drawText((isLoaded ? "> " : "  ") + name, 26, y, listW - 20, rowH, Justification::centredLeft, true);
+    }
+    if (paths_.size() == 1) {
+        g.setColour(kQuiet);
+        g.setFont(sans(20.0f));
+        g.drawFittedText("no packs yet: make one on the Mac with trip-pack and copy its folder to " +
+                             PluginProcessor::packsRoot(),
+                         26, y0 + rowH * 2, listW - 20, 60, Justification::topLeft, 2);
+    }
+
+    // preview of the selected pack: its grid
+    if (selected_ <= 0 || selected_ >= paths_.size()) return;
+    const Preview& pv = preview(paths_[selected_]);
+    const float px = 680.0f, py = 84.0f, cw = 200.0f, ch = 60.0f, gap = 6.0f;  // ends above the buttons (y 379)
+    if (!pv.ok) {
+        g.setColour(kAccent);
+        g.setFont(sans(22.0f));
+        g.drawFittedText(pv.error, int(px), int(py), 800, 60, Justification::topLeft, 2);
+        return;
+    }
+    for (int k = 0; k < trip::kSlots; ++k) {
+        const Rectangle<float> r(px + float(k % 4) * (cw + gap), py + float(k / 4) * (ch + gap), cw, ch);
+        const bool filled = pv.names[size_t(k)].isNotEmpty();
+        g.setColour(filled ? kColour.withAlpha(0.15f) : Colours::transparentBlack);
+        g.fillRect(r);
+        g.setColour(filled ? kColour.withAlpha(0.6f) : kDim.withAlpha(0.4f));
+        g.drawRect(r, 1.0f);
+        g.setFont(mono(14.0f));
+        g.setColour(kQuiet);
+        g.drawText(String(k + 1), r.reduced(6.0f, 4.0f).toNearestInt(), Justification::topLeft);
+        if (!filled) continue;
+        const float m = pv.minutes[size_t(k)];
+        g.drawText(m < 1.0f ? String(int(std::lround(m * 60.0f))) + " s" : String(m, 1) + " min",
+                   r.reduced(6.0f, 4.0f).toNearestInt(), Justification::topRight);
+        g.setFont(sans(18.0f));
+        g.setColour(kText);
+        g.drawFittedText(pv.names[size_t(k)], r.reduced(6.0f, 4.0f).withTrimmedTop(16.0f).toNearestInt(),
+                         Justification::topLeft, 2, 0.8f);
+    }
+    g.setFont(mono(18.0f));
+    g.setColour(kQuiet);
+    g.drawText(String(pv.loops) + " loops, " + String(pv.total, 1) + " min in all", int(px), int(py + 4 * (ch + gap)) - 2,
+               820, 22, Justification::left);
+}
+
+// ================================================================ about view
+
+AboutView::AboutView(PluginProcessor& p) : ssp::BaseEditor(&p) {
+}
+
+void AboutView::drawView(Graphics& g) {
+    ssp::BaseEditor::drawView(g);
+    g.setColour(kText);
+    g.setFont(sans(34.0f, true));
+    g.drawText("trip", kFx + 6, kFy + 10, kFw, 40, Justification::left);
+    g.setFont(sans(21.0f));
+    g.setColour(kQuiet);
+    g.drawMultiLineText(
+        "4-channel field recording morpher: 16 endless loops on a 4x4 grid, an X/Y morph through them,\n"
+        "a quad room, a filter and (milestone 4) a digital degrade.\n\n"
+        "packs: " + PluginProcessor::packsRoot() + "/<name>/pack.trip   (make them on the Mac with trip-pack)\n"
+        "MIDI: notes C3 - D#4 jump to the 16 cells, program change n loads pack n\n"
+        "outputs: Front L/R, Rear L/R (the room), Mix L/R (a stereo fold-down)\n"
+        "diagnostics: touch /tmp/trip-debug -> /tmp/trip-state.txt; crashes -> /media/BOOT/trip/crash.log\n\n"
+        "ahabzutun/ssp-plugins - AGPL-3.0 - built on TheTechnobear's SSP framework",
+        kFx + 6, kFy + 80, kFw - 12);
+}
+
+// ================================================================ editor
+
+PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
+    main_ = std::make_shared<MainView>(p);
+    packs_ = std::make_shared<PackBrowser>(p, [this] { setView(V_MAIN); });
+    about_ = std::make_shared<AboutView>(p);
+    addView(main_);
+    addView(packs_);
+    addView(about_);
+
+    leftBtn_.setVisible(false);
+    rightBtn_.setVisible(false);
+    addAndMakeVisible(rightShiftBtn_);
+    addAndMakeVisible(leftShiftBtn_);
+
+    setView(V_MAIN);
+    setSize(1600, 480);
+}
+
+void PluginEditor::setView(unsigned newView) {
+    base_type::setView(newView);
+    rightShiftBtn_.label(newView == V_MAIN ? "PACKS" : newView == V_PACKS ? "LOAD" : "");
+    rightShiftBtn_.setVisible(newView != V_ABOUT);
+    leftShiftBtn_.label(newView == V_MAIN ? "ABOUT" : "BACK");
+    leftShiftBtn_.setVisible(true);
+    rightShiftBtn_.toFront(false);
+    leftShiftBtn_.toFront(false);
+    repaint();
+}
+
+// True on a release that should act: its press was seen here not long ago, and the other shift
+// button was not held at any point in between (both together open / close MIDI learn).
+bool PluginEditor::shiftAct(double& mine, double other, bool v) {
+    const double now = Time::getMillisecondCounterHiRes() / 1000.0;
+    const bool otherHeld = other > 0.0 && now - other < kShiftHoldS;
+    if (v) {
+        shiftCombo_ = otherHeld;
+        mine = now;
+        return false;
+    }
+    const bool act = mine > 0.0 && now - mine < kShiftHoldS && !shiftCombo_ && !otherHeld;
+    mine = 0.0;
+    if (!otherHeld) shiftCombo_ = false;
+    return act;
+}
+
+void PluginEditor::onRightShiftButton(bool v) {
+    ssp::BaseEditor::onRightShiftButton(v);  // button highlight only
+    if (!shiftAct(rsAt_, lsAt_, v)) return;  // act on a lone release
+    if (view_ == V_MAIN) setView(V_PACKS);
+    else if (view_ == V_PACKS) packs_->loadSelected();  // goes back to the main view
+}
+
+void PluginEditor::onLeftShiftButton(bool v) {
+    ssp::BaseEditor::onLeftShiftButton(v);
+    if (!shiftAct(lsAt_, rsAt_, v)) return;
+    setView(view_ == V_MAIN ? V_ABOUT : V_MAIN);
+}
