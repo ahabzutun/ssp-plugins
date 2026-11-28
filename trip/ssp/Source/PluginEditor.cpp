@@ -323,18 +323,19 @@ void MainView::drawView(Graphics& g) {
 
 // ================================================================ pack browser
 
-PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone)
-    : ssp::BaseEditor(&p), processor_(p), onDone_(std::move(onDone)) {
+PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake)
+    : ssp::BaseEditor(&p), processor_(p), onDone_(std::move(onDone)), onMake_(std::move(onMake)) {
     setSize(1600, 480);
 }
 
 void PackBrowser::scan() {
     paths_.clear();
+    paths_.add("#make");
     paths_.add({});  // (no pack)
     paths_.addArray(processor_.packFolders());
     cache_.clear();  // packs may have changed on the card
     const String current = processor_.packInfo().path;
-    selected_ = std::max(0, paths_.indexOf(current));
+    selected_ = std::max(1, paths_.indexOf(current));
     offset_ = std::max(0, selected_ - kRows / 2);
 }
 
@@ -350,6 +351,10 @@ void PackBrowser::move(int delta) {
 }
 
 void PackBrowser::loadSelected() {
+    if (selected_ == 0) {
+        if (onMake_) onMake_();
+        return;
+    }
     if (selected_ >= 0 && selected_ < paths_.size()) processor_.loadPackAsync(paths_[selected_]);
     if (onDone_) onDone_();
 }
@@ -431,21 +436,22 @@ void PackBrowser::drawView(Graphics& g) {
             g.fillRect(16, y, listW, rowH - 2);
             g.setColour(Colours::black);
         } else {
-            g.setColour(i == 0 ? kQuiet : kText);
+            g.setColour(i == 0 ? kColour : i == 1 ? kQuiet : kText);
         }
-        const String name = i == 0 ? String("(no pack)") : File(paths_[i]).getFileName();
+        const String name = i == 0   ? String("+ make a pack from a samples folder")
+                            : i == 1 ? String("(no pack)")
+                                     : File(paths_[i]).getFileName();
         g.drawText((isLoaded ? "> " : "  ") + name, 26, y, listW - 20, rowH, Justification::centredLeft, true);
     }
-    if (paths_.size() == 1) {
+    if (paths_.size() == 2) {
         g.setColour(kQuiet);
         g.setFont(sans(20.0f));
-        g.drawFittedText("no packs yet: make one on the Mac with trip-pack and copy its folder to " +
-                             PluginProcessor::packsRoot(),
+        g.drawFittedText("no packs yet: make one from the first line, or on the Mac with trip-pack",
                          26, y0 + rowH * 2, listW - 20, 60, Justification::topLeft, 2);
     }
 
     // preview of the selected pack: its grid
-    if (selected_ <= 0 || selected_ >= paths_.size()) return;
+    if (selected_ <= 1 || selected_ >= paths_.size()) return;
     const Preview& pv = preview(paths_[selected_]);
     const float px = 680.0f, py = 84.0f, cw = 200.0f, ch = 60.0f, gap = 6.0f;  // ends above the buttons (y 379)
     if (!pv.ok) {
@@ -479,6 +485,134 @@ void PackBrowser::drawView(Graphics& g) {
                820, 22, Justification::left);
 }
 
+// ================================================================ make view
+
+MakeView::MakeView(PluginProcessor& p) : ssp::BaseEditor(&p), processor_(p) {
+    setSize(1600, 480);
+}
+
+void MakeView::editorShown() {
+    ssp::BaseEditor::editorShown();
+    folders_ = processor_.sampleFolders();
+    selected_ = jlimit(0, std::max(0, folders_.size() - 1), selected_);
+    wavsFor_.clear();
+}
+
+void MakeView::move(int delta) {
+    if (folders_.isEmpty()) return;
+    selected_ = jlimit(0, folders_.size() - 1, selected_ + delta);
+    if (selected_ < offset_) offset_ = selected_;
+    if (selected_ >= offset_ + kRows) offset_ = selected_ - kRows + 1;
+}
+
+void MakeView::onEncoder(unsigned enc, float v) {
+    const int d = v > 0.01f ? 1 : v < -0.01f ? -1 : 0;
+    if (d == 0 || processor_.makeInfo().running) return;
+    if (enc == 0) move(d);
+    else if (enc == 1) maxMinutes_ = jlimit(0, 20, maxMinutes_ + d);
+    else if (enc == 2) xfadeSeconds_ = jlimit(1, 12, xfadeSeconds_ + d);
+}
+
+void MakeView::onUpButton(bool v) {
+    ssp::BaseEditor::onUpButton(v);
+    if (!v && !processor_.makeInfo().running) move(-1);
+}
+
+void MakeView::onDownButton(bool v) {
+    ssp::BaseEditor::onDownButton(v);
+    if (!v && !processor_.makeInfo().running) move(1);
+}
+
+void MakeView::makeOrCancel() {
+    if (processor_.makeInfo().running) {
+        processor_.cancelMake();
+        return;
+    }
+    if (selected_ < folders_.size()) processor_.startMake(folders_[selected_], float(maxMinutes_), float(xfadeSeconds_));
+}
+
+void MakeView::drawView(Graphics& g) {
+    ssp::BaseEditor::drawView(g);
+    const auto info = processor_.makeInfo();
+    g.setColour(kColour);
+    g.setFont(sans(30.0f, true));
+    g.drawText("MAKE A PACK", 20, 36, 260, 40, Justification::left);
+    g.setColour(kQuiet);
+    g.setFont(sans(20.0f));
+    g.drawText("enc 1 folder   enc 2 longest loop   enc 3 crossfade   MAKE builds and loads it", 290, 36, 900, 40,
+               Justification::left, true);
+
+    // folders
+    const int rowH = 32, y0 = 84, listW = 560;
+    g.setFont(mono(22.0f));
+    if (folders_.isEmpty()) {
+        g.setColour(kQuiet);
+        g.drawText("no WAVs under " + PluginProcessor::samplesRoot(), 26, y0, listW, rowH, Justification::centredLeft);
+    }
+    for (int r = 0; r < kRows; ++r) {
+        const int i = offset_ + r;
+        if (i >= folders_.size()) break;
+        const int y = y0 + r * rowH;
+        if (i == selected_) {
+            g.setColour(kColour);
+            g.fillRect(16, y, listW, rowH - 2);
+            g.setColour(Colours::black);
+        } else {
+            g.setColour(kText);
+        }
+        const String rel = folders_[i].fromFirstOccurrenceOf(PluginProcessor::samplesRoot(), false, false);
+        g.drawText(rel.isEmpty() ? String("samples/") : "samples" + rel, 26, y, listW - 20, rowH,
+                   Justification::centredLeft, true);
+    }
+
+    // settings, and what the selected folder gives
+    const int sx = 620;
+    if (selected_ < folders_.size() && wavsFor_ != folders_[selected_]) {
+        wavsFor_ = folders_[selected_];
+        wavs_ = PluginProcessor::wavsIn(wavsFor_);
+    }
+    g.setFont(mono(20.0f));
+    g.setColour(kText);
+    g.drawText("longest loop  " + (maxMinutes_ == 0 ? String("whole recording (8 min read at most)") : String(maxMinutes_) + " min"),
+               sx, y0, 880, 26, Justification::left);
+    g.drawText("crossfade     " + String(xfadeSeconds_) + " s", sx, y0 + 28, 880, 26, Justification::left);
+    g.setColour(kQuiet);
+    g.drawText(String(wavs_.size()) + " WAVs" + (wavs_.size() > trip::kSlots ? " (the first 16 are used)" : ""), sx,
+               y0 + 56, 880, 26, Justification::left);
+
+    if (info.running || info.lines.size() > 0 || info.status.isNotEmpty()) {
+        // progress / results
+        const int py = y0 + 92;
+        g.setColour(info.running ? kColour : info.status.startsWith("made") ? kColour : kAccent);
+        g.drawText(info.status, sx, py, 880, 26, Justification::left, true);
+        if (info.running) {
+            g.setColour(kDim);
+            g.drawRect(sx, py + 32, 860, 16, 1);
+            g.setColour(kColour);
+            g.fillRect(sx + 2, py + 34, int(856.0f * info.progress), 12);
+        } else {
+            g.setFont(mono(16.0f));
+            g.setColour(kQuiet);
+            for (int i = 0; i < std::min(info.lines.size(), 8); ++i)
+                g.drawText(info.lines[i], sx, py + 30 + i * 20, 880, 20, Justification::left, true);
+        }
+    } else {
+        // the grid it would make
+        g.setFont(sans(16.0f));
+        const float cw = 214.0f, ch = 40.0f, gap = 4.0f, gy = float(y0 + 92);
+        for (int k = 0; k < trip::kSlots; ++k) {
+            const Rectangle<float> r(float(sx) + float(k % 4) * (cw + gap), gy + float(k / 4) * (ch + gap), cw, ch);
+            g.setColour(k < wavs_.size() ? kColour.withAlpha(0.5f) : kDim.withAlpha(0.4f));
+            g.drawRect(r, 1.0f);
+            if (k < wavs_.size()) {
+                g.setColour(kText);
+                g.drawText(String(k + 1) + " " + File(wavs_[k]).getFileNameWithoutExtension(), r.reduced(6.0f, 2.0f).toNearestInt(),
+                           Justification::centredLeft, true);
+            }
+        }
+    }
+}
+
 // ================================================================ about view
 
 AboutView::AboutView(PluginProcessor& p) : ssp::BaseEditor(&p) {
@@ -506,11 +640,13 @@ void AboutView::drawView(Graphics& g) {
 
 PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
     main_ = std::make_shared<MainView>(p);
-    packs_ = std::make_shared<PackBrowser>(p, [this] { setView(V_MAIN); });
+    packs_ = std::make_shared<PackBrowser>(p, [this] { setView(V_MAIN); }, [this] { setView(V_MAKE); });
     about_ = std::make_shared<AboutView>(p);
+    make_ = std::make_shared<MakeView>(p);
     addView(main_);
     addView(packs_);
     addView(about_);
+    addView(make_);
 
     leftBtn_.setVisible(false);
     rightBtn_.setVisible(false);
@@ -523,7 +659,7 @@ PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
 
 void PluginEditor::setView(unsigned newView) {
     base_type::setView(newView);
-    rightShiftBtn_.label(newView == V_MAIN ? "PACKS" : newView == V_PACKS ? "LOAD" : "");
+    rightShiftBtn_.label(newView == V_MAIN ? "PACKS" : newView == V_PACKS ? "LOAD" : newView == V_MAKE ? "MAKE" : "");
     rightShiftBtn_.setVisible(newView != V_ABOUT);
     leftShiftBtn_.label(newView == V_MAIN ? "ABOUT" : "BACK");
     leftShiftBtn_.setVisible(true);
@@ -552,11 +688,12 @@ void PluginEditor::onRightShiftButton(bool v) {
     ssp::BaseEditor::onRightShiftButton(v);  // button highlight only
     if (!shiftAct(rsAt_, lsAt_, v)) return;  // act on a lone release
     if (view_ == V_MAIN) setView(V_PACKS);
-    else if (view_ == V_PACKS) packs_->loadSelected();  // goes back to the main view
+    else if (view_ == V_PACKS) packs_->loadSelected();  // goes back to the main view (or on to MAKE)
+    else if (view_ == V_MAKE) make_->makeOrCancel();
 }
 
 void PluginEditor::onLeftShiftButton(bool v) {
     ssp::BaseEditor::onLeftShiftButton(v);
     if (!shiftAct(lsAt_, rsAt_, v)) return;
-    setView(view_ == V_MAIN ? V_ABOUT : V_MAIN);
+    setView(view_ == V_MAIN ? V_ABOUT : view_ == V_MAKE ? V_PACKS : V_MAIN);
 }

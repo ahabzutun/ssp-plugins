@@ -5,6 +5,7 @@ add_library(trip_core STATIC
         src/Engine.cpp
         src/LoopBuilder.cpp
         src/Pack.cpp
+        src/PackMaker.cpp
         src/Stream.cpp
         src/Wav.cpp)
 target_include_directories(trip_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

@@ -83,8 +83,9 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
 PluginProcessor::~PluginProcessor() {
     if (stateLink_) stateLink_->stop();
     quit_.store(true);
-    if (worker_.joinable()) worker_.join();
+    makeCancel_.store(true);
     if (maker_.joinable()) maker_.join();
+    if (worker_.joinable()) worker_.join();
     if (house_.joinable()) house_.join();
     job_.waiting.reset();
     crashlog::uninstall();
@@ -323,82 +324,6 @@ void PluginProcessor::stepPack(int delta) {
     loadPackAsync(folders[next]);
 }
 
-// ---------------------------------------------------------------- pack maker
-
-String PluginProcessor::samplesRoot() {
-    return "/media/BOOT/samples";
-}
-
-PluginProcessor::MakeInfo PluginProcessor::makeInfo() const {
-    std::lock_guard<std::mutex> l(packMutex_);
-    return make_;
-}
-
-void PluginProcessor::makePackAsync(const StringArray& files) {
-    if (files.isEmpty() || making_.exchange(true)) return;
-    if (maker_.joinable()) maker_.join();
-    {
-        std::lock_guard<std::mutex> l(packMutex_);
-        make_ = MakeInfo{ true, 0.0f, "starting" };
-    }
-    maker_ = std::thread([this, files] { makeJob(files); });
-}
-
-void PluginProcessor::makeJob(StringArray files) {
-    auto report = [this](float progress, const String& status, bool done = false) {
-        std::lock_guard<std::mutex> l(packMutex_);
-        make_ = MakeInfo{ !done, progress, status };
-    };
-    const String name = "pack-" + Time::getCurrentTime().formatted("%y%m%d-%H%M%S");
-    const File dir = File(packsRoot()).getChildFile(name);
-    if (!dir.getChildFile("loops").createDirectory()) {
-        report(0.0f, "cannot create " + dir.getFullPathName(), true);
-        making_.store(false);
-        return;
-    }
-    trip::Pack pack;
-    pack.seed = uint32_t(Time::currentTimeMillis() & 0x7fffffff);
-    for (int k = 0; k < trip::kSlots; ++k) pack.slots[size_t(k)].angle = trip::defaultAngle(k);
-    int built = 0;
-    String problems;
-    const int n = std::min(files.size(), trip::kSlots);
-    for (int k = 0; k < n && !quit_.load(); ++k) {
-        const File f(files[k]);
-        report(float(k) / float(n), String(k + 1) + "/" + String(n) + ": " + f.getFileName());
-        std::string err;
-        trip::Audio src, loop;
-        trip::LoopReport rep;
-        // at most kMakeMaxSeconds of each recording: decoding a whole long take at once would not fit
-        if (!trip::loadWavFile(files[k].toStdString(), src, err, 0.0, kMakeMaxSeconds) ||
-            !trip::buildLoop(std::move(src), trip::LoopParams{}, loop, rep, err)) {
-            problems << f.getFileName() << ": " << String(err) << "  ";
-            continue;
-        }
-        char loopName[32];
-        std::snprintf(loopName, sizeof loopName, "loops/%02d.wav", k + 1);
-        if (!trip::writeWav16(dir.getChildFile(loopName).getFullPathName().toStdString(), loop, err)) {
-            problems << String(err) << "  ";
-            continue;
-        }
-        auto& slot = pack.slots[size_t(k)];
-        slot.loop = loopName;
-        slot.source = files[k].toStdString();
-        slot.length = kMakeMaxSeconds;
-        slot.xfade = double(rep.xfade) / trip::kRate;
-        ++built;
-    }
-    std::string err;
-    if (built == 0 || !trip::writePack(dir.getFullPathName().toStdString(), pack, err)) {
-        report(1.0f, "no pack made. " + problems + String(err), true);
-        making_.store(false);
-        return;
-    }
-    report(1.0f, "made " + name + ": " + String(built) + " loops" + (problems.isEmpty() ? String() : ". " + problems), true);
-    fprintf(stderr, "trip: made pack %s (%d loops)\n", dir.getFullPathName().toRawUTF8(), built);
-    loadPackAsync(dir.getFullPathName());
-    making_.store(false);
-}
-
 void PluginProcessor::worker() {
     const double started = nowMs();
     bool autoLoaded = false;
@@ -508,6 +433,86 @@ void PluginProcessor::packJobStep() {
     }
     fprintf(stderr, "trip: pack '%s' playing\n", job_.dir.c_str());
     if (stateLink_) stateLink_->announce();  // the grid macros remember what is loaded now
+}
+
+// ---------------------------------------------------------------- making packs
+
+String PluginProcessor::samplesRoot() {
+    return "/media/BOOT/samples";
+}
+
+StringArray PluginProcessor::wavsIn(const String& folder) {
+    StringArray out;
+    for (const auto& f : File(folder).findChildFiles(File::findFiles, false, "*.wav;*.WAV"))
+        if (!f.getFileName().startsWithChar('.')) out.add(f.getFullPathName());
+    out.sortNatural();
+    return out;
+}
+
+StringArray PluginProcessor::sampleFolders() const {
+    StringArray out;
+    const File root(samplesRoot());
+    if (!wavsIn(root.getFullPathName()).isEmpty()) out.add(root.getFullPathName());
+    for (const auto& d : root.findChildFiles(File::findDirectories, false)) {
+        if (d.getFileName().startsWithChar('.')) continue;
+        if (!wavsIn(d.getFullPathName()).isEmpty()) out.add(d.getFullPathName());
+        for (const auto& d2 : d.findChildFiles(File::findDirectories, false))
+            if (!d2.getFileName().startsWithChar('.') && !wavsIn(d2.getFullPathName()).isEmpty())
+                out.add(d2.getFullPathName());
+    }
+    out.sortNatural();
+    return out;
+}
+
+PluginProcessor::MakeInfo PluginProcessor::makeInfo() const {
+    std::lock_guard<std::mutex> l(makeMutex_);
+    MakeInfo m = make_;
+    m.progress = makeProgress_.load();
+    return m;
+}
+
+void PluginProcessor::startMake(const String& folder, float maxMinutes, float xfadeSeconds) {
+    {
+        std::lock_guard<std::mutex> l(makeMutex_);
+        if (make_.running) return;
+    }
+    if (maker_.joinable()) maker_.join();
+    const StringArray wavs = wavsIn(folder);
+    if (wavs.isEmpty()) return;
+    // the pack is named after the folder; an existing pack is never overwritten
+    String name = File(folder).getFileName().replaceCharacters(" /\\", "___");
+    File target = File(packsRoot()).getChildFile(name);
+    for (int i = 2; target.exists(); ++i) target = File(packsRoot()).getChildFile(name + "-" + String(i));
+    {
+        std::lock_guard<std::mutex> l(makeMutex_);
+        make_ = MakeInfo{};
+        make_.running = true;
+        make_.target = target.getFullPathName();
+        make_.status = "making " + target.getFileName() + " from " + String(std::min(wavs.size(), trip::kSlots)) + " recordings";
+    }
+    makeCancel_.store(false);
+    makeProgress_.store(0.0f);
+    std::vector<std::string> files;
+    for (const auto& w : wavs) files.push_back(w.toStdString());
+    trip::MakeOptions o;
+    o.loop.maxSec = double(maxMinutes) * 60.0;
+    o.loop.xfadeSec = double(xfadeSeconds);
+    o.maxReadSec = 8.0 * 60.0;  // a long take can't fill the RAM
+    o.seed = uint32_t(Time::currentTimeMillis() & 0xffff) + 1u;
+    const std::string dir = target.getFullPathName().toStdString();
+    maker_ = std::thread([this, dir, files, o] {
+        const trip::MakeResult r = trip::makePack(dir, files, o, &makeProgress_, &makeCancel_);
+        {
+            std::lock_guard<std::mutex> l(makeMutex_);
+            make_.running = false;
+            for (size_t k = 0; k < files.size() && k < size_t(trip::kSlots); ++k)
+                make_.lines.add(String(int(k + 1)) + "  " + String(r.slotLines[k]));
+            make_.status = r.ok ? "made " + File(String(dir)).getFileName() + ": " + String(r.loops) + " loops - loading it"
+                                : "not made: " + String(r.error);
+        }
+        fprintf(stderr, "trip: make %s: %s\n", dir.c_str(), r.ok ? "ok" : r.error.c_str());
+        if (r.ok && !quit_.load()) loadPackAsync(String(dir));
+    });
 }
 
 // ---------------------------------------------------------------- state

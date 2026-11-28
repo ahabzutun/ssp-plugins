@@ -33,7 +33,7 @@ private:
 // The preview shows the selected pack's 16 cells and how long its loops are.
 class PackBrowser : public ssp::BaseEditor {
 public:
-    PackBrowser(PluginProcessor& p, std::function<void()> onDone);
+    PackBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake);
     void editorShown() override;
     void drawView(Graphics& g) override;
     void onEncoder(unsigned enc, float v) override;
@@ -56,12 +56,38 @@ private:
     const Preview& preview(const String& path);  // read once per pack, cached
 
     PluginProcessor& processor_;
-    std::function<void()> onDone_;
-    StringArray paths_;  // [0] = "" (no pack)
+    std::function<void()> onDone_, onMake_;
+    StringArray paths_;  // [0] = "#make" (+ make a pack), [1] = "" (no pack), then the packs
     int selected_ = 0, offset_ = 0;
     std::map<String, Preview> cache_;
     static constexpr int kRows = 9;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PackBrowser)
+};
+
+// Pack maker: the WAVs of one folder under samplesRoot() (the first 16, sorted) become a pack named
+// after the folder, built on the processor's maker thread, then loaded.
+//   encoder 1: folder   encoder 2: longest loop (whole .. 20 min)   encoder 3: crossfade
+//   right shift: MAKE (CANCEL while making)   left shift: BACK
+class MakeView : public ssp::BaseEditor {
+public:
+    explicit MakeView(PluginProcessor& p);
+    void editorShown() override;
+    void drawView(Graphics& g) override;
+    void onEncoder(unsigned enc, float v) override;
+    void onUpButton(bool v) override;
+    void onDownButton(bool v) override;
+    void makeOrCancel();
+
+private:
+    void move(int delta);
+    PluginProcessor& processor_;
+    StringArray folders_;
+    int selected_ = 0, offset_ = 0;
+    int maxMinutes_ = 0;      // 0 = whole recordings (8 min read at most)
+    int xfadeSeconds_ = 4;
+    StringArray wavs_;        // of the selected folder
+    String wavsFor_;
+    static constexpr int kRows = 8;
 };
 
 class AboutView : public ssp::BaseEditor {
@@ -70,9 +96,10 @@ public:
     void drawView(Graphics& g) override;
 };
 
-// Views: main, packs, about.
+// Views: main, packs, make, about.
 //   main : right shift PACKS, left shift ABOUT
 //   packs: right shift LOAD,  left shift BACK
+//   make : right shift MAKE / CANCEL, left shift BACK (to the packs)
 //   about: left shift BACK
 //   both shifts together: the host's system (MIDI learn) screen
 class PluginEditor : public ssp::BaseViewEditor {
@@ -93,11 +120,12 @@ protected:
     void drawView(Graphics& g) override { ssp::BaseEditor::drawView(g); }
 
 private:
-    enum { V_MAIN, V_PACKS, V_ABOUT };
+    enum { V_MAIN, V_PACKS, V_ABOUT, V_MAKE };
     PluginProcessor& processor_;
     std::shared_ptr<MainView> main_;
     std::shared_ptr<PackBrowser> packs_;
     std::shared_ptr<AboutView> about_;
+    std::shared_ptr<MakeView> make_;
     // Both shift buttons together open / close the host's system screen; their releases must
     // not also act here. A shift button counts as held only within kShiftHoldS of its press:
     // the SSP forgets button states when a plugin's screen is hidden, so a release can get lost.

@@ -14,6 +14,7 @@
 #include "ssp/BaseProcessor.h"
 #include "trip/Engine.h"
 #include "trip/Pack.h"
+#include "trip/PackMaker.h"
 
 using namespace juce;
 
@@ -109,16 +110,20 @@ public:
     };
     PackInfo packInfo() const;
 
-    // ---- pack maker (any thread; building runs on its own thread)
+    // ---- making packs on the module (MAKE view): the WAVs of one folder become a pack
     static String samplesRoot();           // /media/BOOT/samples
-    static constexpr double kMakeMaxSeconds = 300.0;  // longest part of a recording a loop keeps on the module
-    void makePackAsync(const StringArray& files);     // up to 16 WAVs in grid order -> a new pack, then loads it
+    StringArray sampleFolders() const;     // folders (up to two levels down) that hold WAVs, sorted
+    static StringArray wavsIn(const String& folder);  // its WAVs, sorted (the first 16 are used)
+    void startMake(const String& folder, float maxMinutes, float xfadeSeconds);
+    void cancelMake() { makeCancel_.store(true); }
     struct MakeInfo {
-        bool making = false;
-        float progress = 0.0f;  // 0..1
-        String status;
+        bool running = false;
+        float progress = 0.0f;
+        String target, status;
+        StringArray lines;  // per recording: what came of it
     };
     MakeInfo makeInfo() const;
+
 
     // ---- for the UI
     const trip::Engine& engine() const { return engine_; }
@@ -153,10 +158,6 @@ private:
     void startPackJob(const String& folder);
     void packJobStep();
     std::thread worker_;
-    void makeJob(StringArray files);
-    std::thread maker_;
-    std::atomic<bool> making_{ false };
-    MakeInfo make_;  // guarded by packMutex_
 
     // Housekeeping (100 ms, own thread: the SSP host runs no JUCE message loop): releases
     // momentary buttons; every 2 s diagnostics and MIDI reconnect by name.
@@ -208,6 +209,13 @@ private:
     } job_;                      // worker thread only
     bool engineHasPack_ = false; // worker thread only
     kette::Rng startDice_;       // worker thread only
+
+    // pack maker thread
+    std::thread maker_;
+    std::atomic<bool> makeCancel_{ false };
+    std::atomic<float> makeProgress_{ 0.0f };
+    mutable std::mutex makeMutex_;
+    MakeInfo make_;
 
     // to the UI / diagnostics
     std::atomic<int> activeClock_{ 0 };
