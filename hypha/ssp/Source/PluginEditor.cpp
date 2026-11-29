@@ -78,32 +78,40 @@ void MainView::drawView(Graphics& g) {
     drawStatus(g);
 }
 
-void MainView::drawField(Graphics& g) {
+schwarm::CloudView MainView::cloudView() const {
     auto& pr = processor_.params_;
     schwarm::CloudView view;
     view.yaw = val(pr.view) * 0.01745329f;
     view.tilt = val(*pr.tilt) * 0.01745329f;
-    view.depth = jlimit(0.0f, 1.0f, snap_.depth);
-    const double t0 = Time::getMillisecondCounterHiRes();
-    const bool gpu = t0 - lastGL_ < 300.0 && !gl_.failed() && !processor_.forceCpuDrawing();
-    if (t0 - lastBuild_ >= 45.0 || gpu != builtForGpu_) {
-        if (gpu) {
-            cloud_.setGeometry(&geo_);
-            cloud_.render(snap_, view, nullptr, kFw, kFh, kFw);
-        } else {
-            cloud_.setGeometry(nullptr);
-            Image::BitmapData bd(image_, Image::BitmapData::writeOnly);
-            cloud_.render(snap_, view, reinterpret_cast<uint32_t*>(bd.data), kFw, kFh, bd.lineStride / 4);
-        }
-        buildMs_ += (float(Time::getMillisecondCounterHiRes() - t0) - buildMs_) * 0.1f;
-        lastBuild_ = t0;
-        builtForGpu_ = gpu;
-        processor_.reportDrawing(gpu, buildMs_);
-    }
+    return view;
+}
+
+// the GPU draws the cloud while the host's GL pass keeps coming (it stops when the editor is
+// hidden) and nothing switched it off
+bool MainView::gpuWanted() const {
+    return Time::getMillisecondCounterHiRes() - lastGL_ < 300.0 && !gl_.failed() && !processor_.forceCpuDrawing();
+}
+
+void MainView::drawField(Graphics& g) {
+    const bool gpu = gpuWanted();
     if (gpu) {
+        // built and drawn in drawGL; here only the panel's background under it
+        builtForGpu_ = true;
         g.setColour(Colour(0xff111111));  // the SSP UI's background: no visible frame
         g.fillRect(kFx, kFy, kFw, kFh);
     } else {
+        const double t0 = Time::getMillisecondCounterHiRes();
+        if (t0 - lastBuild_ >= 45.0 || builtForGpu_) {
+            auto view = cloudView();
+            view.depth = jlimit(0.0f, 1.0f, snap_.depth);
+            cloud_.setGeometry(nullptr);
+            Image::BitmapData bd(image_, Image::BitmapData::writeOnly);
+            cloud_.render(snap_, view, reinterpret_cast<uint32_t*>(bd.data), kFw, kFh, bd.lineStride / 4);
+            buildMs_ += (float(Time::getMillisecondCounterHiRes() - t0) - buildMs_) * 0.1f;
+            lastBuild_ = t0;
+            builtForGpu_ = false;
+            processor_.reportDrawing(false, buildMs_);
+        }
         g.drawImageAt(image_, kFx, kFy);
     }
 
@@ -122,12 +130,27 @@ void MainView::drawField(Graphics& g) {
     }
 }
 
+// Every frame while the editor is shown. On the GPU path the cloud's geometry is rebuilt here
+// (~20 times a second, from a snapshot of its own) rather than in the software paint, so the
+// paint can be gated.
 void MainView::drawGL(int width, int height) {
-    lastGL_ = Time::getMillisecondCounterHiRes();
+    const double t0 = Time::getMillisecondCounterHiRes();
+    lastGL_ = t0;
+    if (!builtForGpu_ || gl_.failed() || processor_.forceCpuDrawing()) return;  // the paint draws pixels
+    if (t0 - lastBuild_ >= 45.0) {
+        processor_.uiSnapshot(glSnap_);
+        auto view = cloudView();
+        view.depth = jlimit(0.0f, 1.0f, glSnap_.depth);
+        cloud_.setGeometry(&geo_);
+        cloud_.render(glSnap_, view, nullptr, kFw, kFh, kFw);
+        buildMs_ += (float(Time::getMillisecondCounterHiRes() - t0) - buildMs_) * 0.1f;
+        lastBuild_ = t0;
+        processor_.reportDrawing(true, buildMs_);
+    }
     // the editor is 1600 x 480 and fills the screen; lines stay between the title and the
     // parameter row, left of the menu column
     static const int clip[4] = { 0, 38, 1528, 376 - 38 };
-    if (builtForGpu_) gl_.draw(geo_, float(kFx), float(kFy), 1600, 480, clip, width, height);
+    gl_.draw(geo_, float(kFx), float(kFy), 1600, 480, clip, width, height);
 }
 
 // MYCEL-style status in the panel's corners
@@ -165,14 +188,16 @@ void MainView::drawStatus(Graphics& g) {
     label(g, String(kPageNames[page]) + "  " + String(page + 1) + "/" + String(kPages), x0, bottom - 22, 400, 22,
           Justification::centredLeft, kTextDim);
 
-    // bottom middle: the phrase in Auto
+    // middle, one line above the bottom one (the page's line; the voices / clock text on the bottom
+    // line can reach to the middle): the phrase in Auto
     if (s.autoOn) {
-        const int dx = kFx + kFw / 2 - 150;
+        const int dx = kFx + kFw / 2 - 150, y = bottom - 22;
         for (int i = 0; i < schwarm::kPhraseSteps; ++i) {
             g.setColour(i == s.phraseStep ? kText : (i % 4 == 0 ? kTextDim : kTextDim.withAlpha(0.45f)));
-            g.fillEllipse(float(dx + i * 18), float(bottom + 6), 10.0f, 10.0f);
+            g.fillEllipse(float(dx + i * 18), float(y + 6), 10.0f, 10.0f);
         }
-        label(g, "PHRASE " + String(s.phraseIndex), dx + 300, bottom, 160, 22, Justification::centredLeft, kTextDim);
+        label(g, "PHRASE " + String(s.phraseIndex), dx + schwarm::kPhraseSteps * 18 + 12, y, 160, 22,
+              Justification::centredLeft, kTextDim);
     }
 
     // bottom right: voices, clock

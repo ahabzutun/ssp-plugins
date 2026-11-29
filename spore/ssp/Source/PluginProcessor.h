@@ -189,6 +189,11 @@ public:
     bool midiStopped() const { return midiStopped_.load(std::memory_order_relaxed); }
     static int rateTicks(int choice);  // the Rate choice in clock ticks (24 per quarter note)
 
+    // the editor's whole software repaint (framework included), smoothed: for the debug file
+    void reportRender(float ms) { renderMs_.store(renderMs_.load(std::memory_order_relaxed) * 0.9f + ms * 0.1f, std::memory_order_relaxed); }
+    std::atomic<float> renderMs_{ 0.0f };
+    void reportOverlay(float ms) { overlayMs_.store(overlayMs_.load(std::memory_order_relaxed) * 0.9f + ms * 0.1f, std::memory_order_relaxed); }
+    std::atomic<float> overlayMs_{ 0.0f };  // the main view's moving parts, every frame
 protected:
     AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void midiNoteInput(unsigned note, unsigned velocity) override;

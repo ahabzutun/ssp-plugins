@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 
+#include "GateClient.h"
+
 #include "ahz/Wav.h"
 
 #include <chrono>
@@ -575,6 +577,13 @@ void PluginProcessor::writeDebugState() {
     t << "audio blocks " << int(audioBlocks()) << "  cpu " << String(cpuLoad() * 100.0f, 1) << "% of the block time\n";
     t << "map '" << m.name << "' " << m.path << "  lanes " << m.lanes << "  " << String(m.seconds, 2) << " s  fundamental "
       << String(m.fundamental, 1) << " Hz  " << m.status << "\n";
+    {
+        auto& f = sspkit::frameStats();  // the screen, since the last dump (2 s)
+        t << "screen per 2 s: frames " << f.calls.exchange(0) << ", repainted " << f.painted.exchange(0) << " ("
+          << String(renderMs_.load(), 1) << " ms each), overlays " << f.overlays.exchange(0) << " ("
+          << String(overlayMs_.load(), 1) << " ms each)\n";
+        f.draws.exchange(0), f.forced.exchange(0), f.visCalls.exchange(0), f.passed.exchange(0);
+    }
     t << "inputs patched:";
     for (int i = 0; i < I_MAX; ++i)
         if (isInputEnabled(unsigned(i))) t << " " << getInputBusName(i);

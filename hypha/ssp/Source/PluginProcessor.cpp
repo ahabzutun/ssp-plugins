@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 
+#include "GateClient.h"
+
 #include "ahz/Wav.h"
 
 #include <cstdio>
@@ -436,6 +438,12 @@ void PluginProcessor::writeDebugState() {
     t << "hold gate " << int(holdGateUi_.load()) << "  follow active " << int(followUi_.load()) << "\n";
     t << "screen: cloud drawn by " << (drawGpu_.load() ? "GPU" : "CPU") << ", built in " << String(drawMs_.load(), 2)
       << " ms (about 20 times a second)\n";
+    {
+        auto& f = sspkit::frameStats();  // the screen, since the last dump (2 s)
+        t << "screen per 2 s: frames " << f.calls.exchange(0) << ", repainted " << f.painted.exchange(0) << " ("
+          << String(renderMs_.load(), 1) << " ms each), GL passes " << f.passed.exchange(0) << "\n";
+        f.draws.exchange(0), f.forced.exchange(0), f.visCalls.exchange(0), f.overlays.exchange(0);
+    }
     t << "inputs patched:";
     for (int i = 0; i < I_MAX; ++i)
         if (isInputEnabled(i)) t << " " << getInputBusName(i);

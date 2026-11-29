@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 #include "MakeView.h"
 #include "MapBrowser.h"
 #include "GateClient.h"
@@ -17,10 +19,25 @@ class MainView : public ssp::LineParamEditor {
 public:
     explicit MainView(PluginProcessor& p);
     void drawView(Graphics& g) override;
+    void overlay(unsigned char* buffer, int width, int height);  // the moving parts, every frame
+    bool overlayActive() const;  // overlay() is running: the software paint leaves the moving parts to it
+    bool takeRepaint() { return std::exchange(repaintNow_, false); }  // overlay() took over: paint once
 
 private:
+    struct Room {
+        float extent, cx, cy, sx, sy;  // room units shown from the centre; centre and scale in pixels
+    };
+    Room roomGeometry() const;
+    void drawRoomMoving(Graphics& g, const PluginProcessor::Snapshot& s, Rectangle<float>* dirty);
+    void drawBarsMoving(Graphics& g, const PluginProcessor::Snapshot& s);
+
     PluginProcessor& processor_;
-    PluginProcessor::Snapshot snap_;
+    PluginProcessor::Snapshot snap_;  // the software paint's
+    PluginProcessor::Snapshot live_;  // overlay()'s
+    Image room_, bars_;               // overlay layers, transparent
+    Rectangle<int> roomDirty_;        // in room_: what the last overlay drew
+    double lastOverlay_ = -1e9;
+    bool repaintNow_ = false;
     // where each partial was over the last frames, drawn as a fading trail
     static constexpr int kTrail = 10;
     std::array<std::array<Point<float>, kTrail>, spore::kLanes> trail_{};
@@ -46,11 +63,22 @@ class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
-    // repaint gate: the main view's trails and pulse rings move one step per paint, so it paints
-    // every frame; maps, maker and about wait for a change or 100 ms
-    double minFrameMs() override { return view_ == V_MAIN ? 0.0 : 100.0; }
-    // repaint gate: repaint as soon as a parameter (encoder, MIDI, CV, recall) or the view changed
-    bool changedSinceLastPaint() override { return watch_.changed(processor_, double(view_)); }
+    // repaint gate: the main view's moving parts (dots, trails, bars) are drawn by overlay() on every
+    // frame, so its software paint waits for a change or 100 ms like the other views; until the
+    // overlay runs it paints every frame (not while the module isn't running: nothing moves then)
+    double minFrameMs() override {
+        return view_ == V_MAIN && !main_->overlayActive() && !processor_.cpuMeter().idle() ? 0.0 : 100.0;
+    }
+    // repaint as soon as a parameter (encoder, MIDI, CV, recall) or the view changed, and once when
+    // overlay() takes the moving parts over (the last paint still holds them)
+    void reportRender(float ms) override { processor_.reportRender(ms); }
+    bool changedSinceLastPaint() override {
+        const bool takeOver = view_ == V_MAIN && main_->takeRepaint();
+        return watch_.changed(processor_, double(view_)) || takeOver;
+    }
+    void overlay(unsigned char* buffer, int width, int height) override {
+        if (view_ == V_MAIN) main_->overlay(buffer, width, height);
+    }
 
 protected:
     using base_type = ssp::BaseViewEditor;

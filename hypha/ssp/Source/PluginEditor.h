@@ -19,7 +19,10 @@ class MainView : public ssp::LineParamEditor {
 public:
     explicit MainView(PluginProcessor& p);
     void drawView(Graphics& g) override;
-    void drawGL(int width, int height);  // the host's OpenGL pass (UI thread, after drawView)
+    void drawGL(int width, int height);  // the host's OpenGL pass (UI thread, every frame)
+    // the cloud is drawn by the GPU: built and drawn in drawGL every frame, so the software paint
+    // (status, parameters) can wait like the other views. False: built as pixels in the paint.
+    bool cloudOnGpu() const { return builtForGpu_; }
 
 private:
     void drawField(Graphics& g);
@@ -29,8 +32,11 @@ private:
     schwarm::Snapshot snap_;
     schwarm::Cloud cloud_;
     Image image_;
-    // the cloud is rebuilt ~20 times a second; drawn by the GPU when the host calls draw(),
-    // else as pixels into image_
+    // the cloud is rebuilt ~20 times a second: on the GPU path in drawGL (from its own snapshot),
+    // else as pixels into image_ in the software paint
+    schwarm::CloudView cloudView() const;
+    bool gpuWanted() const;
+    schwarm::Snapshot glSnap_;
     schwarm::CloudGeometry geo_;
     CloudGL gl_;
     double lastGL_ = -1e9, lastBuild_ = -1e9;
@@ -48,10 +54,12 @@ class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
-    // repaint gate: the main view builds the cloud's geometry in its software paint, so it paints
-    // every frame; the pack browser and maker wait for a change or 100 ms
-    double minFrameMs() override { return view_ == V_MAIN ? 0.0 : 100.0; }
+    // repaint gate: the cloud moves every frame. Drawn by the GPU it is built in drawGL and the
+    // software paint waits for a change or 100 ms, as in the pack browser and maker; drawn as
+    // pixels (no GL, /tmp/hypha-nogl) the main view paints every frame.
+    double minFrameMs() override { return view_ == V_MAIN && !main_->cloudOnGpu() ? 0.0 : 100.0; }
     // repaint gate: repaint as soon as a parameter (encoder, MIDI, CV, recall) or the view changed
+    void reportRender(float ms) override { processor_.reportRender(ms); }
     bool changedSinceLastPaint() override { return watch_.changed(processor_, double(view_)); }
 
 protected:

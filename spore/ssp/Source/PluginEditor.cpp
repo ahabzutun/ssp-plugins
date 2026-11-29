@@ -21,6 +21,9 @@ constexpr int kFx = 14, kFy = 40, kFw = 1500, kFh = 334;
 // the room (left) and the partial bars (right)
 constexpr int kRoomW = 1000, kBarsX = kFx + kRoomW + 20, kBarsW = kFx + kFw - kBarsX;
 constexpr float kRoomExtent = 1.6f;  // room units shown from the centre to each edge (at Scale <= 1)
+constexpr float kBarsTop = float(kFy + 40), kBarsH = float(kFh - 90);
+// the moving bars' layer: the bars, the bell, the playhead under them (kBarsTop + kBarsH + 6 .. + 16)
+constexpr int kBarsLayerY = kFy + 40, kBarsLayerH = kFh - 90 + 17;
 
 const Colour kColour(0xffd8c070);  // spore ochre; keep in step with the descriptor colour in SSPApi.cpp
 const Colour kAccent(0xffff9a1f);
@@ -61,17 +64,19 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
                   b(pr.freeze, kAccent, false), b(pr.quad, kAccent, false), b(pr.pulse, kAccent, false), b(pr.saveBtn, kColour, true), nullptr);
 }
 
+// The software paint: the room's frame and speakers, all text, the parameters. While overlay() runs
+// (every frame, the main view shown on the SSP) the moving parts are left to it and this paint is
+// gated to 100 ms; otherwise (just opened, the screen tool) it draws them too.
 void MainView::drawView(Graphics& g) {
     ssp::LineParamEditor::drawView(g);
     processor_.uiSnapshot(snap_);
+    const bool live = overlayActive();
     const auto map = processor_.mapInfo();
 
     // ---- room: listener in the middle, speakers at (+-1, +-1), front at the top ----
     // Scale above 1 spreads partials beyond the speakers: zoom out so they stay in view
-    auto& scaleP = processor_.params_.scale;
-    const float extent = kRoomExtent * std::max(1.0f, scaleP.convertFrom0to1(scaleP.getValue()));
-    const float cx = kFx + kRoomW * 0.5f, cy = kFy + kFh * 0.5f;
-    const float sx = kRoomW * 0.5f / extent, sy = kFh * 0.5f / extent;
+    const Room room = roomGeometry();
+    const float extent = room.extent, cx = room.cx, cy = room.cy, sx = room.sx, sy = room.sy;
     g.saveState();
     g.reduceClipRegion(kFx, kFy, kRoomW, kFh);  // trails and pulse rings stay inside the room
     g.setColour(kGrid);
@@ -87,77 +92,13 @@ void MainView::drawView(Graphics& g) {
         g.setFont(mono(18.0f));
         g.drawText(String(k + 1), int(px) + (x < 0 ? -34 : 14), int(py) - 10, 20, 20, Justification::centred);
     }
-    float maxAmp = 1e-4f;
-    for (const auto& l : snap_.lanes) maxAmp = std::max(maxAmp, l.amp);
-    trailHead_ = (trailHead_ + 1) % kTrail;
-    for (int i = 0; i < spore::kLanes; ++i) {
-        const auto& l = snap_.lanes[size_t(i)];
-        const float px = cx + jlimit(-extent, extent, l.x) * sx;
-        const float py = cy - jlimit(-extent, extent, l.y) * sy;
-        auto& tr = trail_[size_t(i)];
-        if (!trailOn_[size_t(i)]) tr.fill({ px, py });  // first sight: no streak from the corner
-        tr[size_t(trailHead_)] = { px, py };
-        const bool sounding = l.amp > 1e-5f;
-        trailOn_[size_t(i)] = sounding;
-        if (!sounding) continue;
-        const float a = std::sqrt(l.amp / maxAmp);  // 0..1
-        const Colour col = kColour.interpolatedWith(kText, jlimit(0.0f, 1.0f, l.noise));
-        // trail: oldest faintest
-        for (int k = 1; k < kTrail; ++k) {
-            const auto& p0 = tr[size_t((trailHead_ + k) % kTrail)];
-            const auto& p1 = tr[size_t((trailHead_ + k + 1) % kTrail)];
-            g.setColour(col.withAlpha(0.25f * a * float(k) / kTrail));
-            g.drawLine(p0.x, p0.y, p1.x, p1.y, 1.0f + 2.0f * a);
-        }
-        const float r = 3.0f + 9.0f * a;
-        g.setColour(col.withAlpha(0.35f + 0.65f * a));
-        g.fillEllipse(px - r, py - r, 2 * r, 2 * r);
-        if (l.pulse > 0.05f) {  // a pulse: a ring that widens as it fades
-            const float rr = r + 4.0f + 18.0f * (1.0f - l.pulse);
-            g.setColour(kAccent.withAlpha(l.pulse));
-            g.drawEllipse(px - rr, py - rr, 2 * rr, 2 * rr, 2.0f);
-        }
-    }
-
+    if (!live) drawRoomMoving(g, snap_, nullptr);
     g.restoreState();
 
-    // ---- partial bars: lane 1 left .. 64 right; playhead along the bottom ----
-    const float bw = float(kBarsW) / spore::kLanes;
-    const float barsTop = float(kFy + 40), barsH = float(kFh - 90);
-    for (int i = 0; i < spore::kLanes; ++i) {
-        const auto& l = snap_.lanes[size_t(i)];
-        const float a = jlimit(0.0f, 1.0f, std::sqrt(l.amp / maxAmp));
-        const float h = a * barsH;
-        g.setColour(l.pulse > 0.05f ? kColour.interpolatedWith(kAccent, l.pulse)
-                                    : kColour.interpolatedWith(kText, jlimit(0.0f, 1.0f, l.noise)));
-        if (h > 0.5f) g.fillRect(kBarsX + i * bw + 1.0f, barsTop + barsH - h, std::max(1.0f, bw - 2.0f), h);
-    }
-    if (snap_.frozen) {  // the frozen spectrum: still outlines; the filled bars show how it sounds now
-        float fzMax = 1e-6f;
-        for (float a : snap_.fzA) fzMax = std::max(fzMax, a);
-        g.setColour(kText.withAlpha(0.5f));
-        for (int i = 0; i < spore::kLanes; ++i) {
-            const float h = std::sqrt(snap_.fzA[size_t(i)] / fzMax) * barsH;
-            if (h > 0.5f) g.drawRect(kBarsX + i * bw + 1.0f, barsTop + barsH - h, std::max(1.0f, bw - 2.0f), h, 1.0f);
-        }
-    }
-    if (snap_.pulses) {  // the pulse probability bell over the bars
-        Path bell;
-        for (int i = 0; i < spore::kLanes; ++i) {
-            const float x = kBarsX + (i + 0.5f) * bw, y = barsTop + barsH - snap_.chance[size_t(i)] * barsH;
-            if (i == 0) bell.startNewSubPath(x, y);
-            else bell.lineTo(x, y);
-        }
-        g.setColour(kAccent.withAlpha(0.8f));
-        g.strokePath(bell, PathStrokeType(2.0f));
-    }
+    // ---- partial bars (lane 1 left .. 64 right), playhead along the bottom: moving ----
     g.setColour(kGrid);
-    g.drawLine(float(kBarsX), barsTop + barsH + 1.0f, float(kBarsX + kBarsW), barsTop + barsH + 1.0f, 1.0f);
-    if (snap_.duration > 0.0f && !snap_.frozen) {  // frozen: no playhead
-        const float u = std::fmod(std::max(0.0f, snap_.playhead), snap_.duration) / snap_.duration;
-        g.setColour(snap_.gate ? kAccent : kDim);
-        g.fillRect(kBarsX + u * (kBarsW - 4), barsTop + barsH + 6.0f, 4.0f, 10.0f);
-    }
+    g.drawLine(float(kBarsX), kBarsTop + kBarsH + 1.0f, float(kBarsX + kBarsW), kBarsTop + kBarsH + 1.0f, 1.0f);
+    if (!live) drawBarsMoving(g, snap_);
 
     // ---- text: page, map, field / outputs, CPU ----
     g.setFont(mono(24.0f));
@@ -213,6 +154,172 @@ void MainView::drawView(Graphics& g) {
         g.setFont(mono(34.0f));
         g.drawText("not running - patch Out 1 / Out 2", kFx, kFy + 60, kRoomW, 40, Justification::centred);
     }
+}
+
+MainView::Room MainView::roomGeometry() const {
+    // Scale above 1 spreads partials beyond the speakers: zoom out so they stay in view
+    auto& scaleP = processor_.params_.scale;
+    Room r;
+    r.extent = kRoomExtent * std::max(1.0f, scaleP.convertFrom0to1(scaleP.getValue()));
+    r.cx = kFx + kRoomW * 0.5f, r.cy = kFy + kFh * 0.5f;
+    r.sx = kRoomW * 0.5f / r.extent, r.sy = kFh * 0.5f / r.extent;
+    return r;
+}
+
+// The partials in the room: fading trails, dots, pulse rings. Moves one trail step per call.
+// dirty (if given): grows to everything drawn.
+void MainView::drawRoomMoving(Graphics& g, const PluginProcessor::Snapshot& s, Rectangle<float>* dirty) {
+    const Room room = roomGeometry();
+    const float extent = room.extent, cx = room.cx, cy = room.cy, sx = room.sx, sy = room.sy;
+    auto mark = [&](float x0, float y0, float x1, float y1, float pad) {
+        if (dirty) *dirty = dirty->getUnion(Rectangle<float>::leftTopRightBottom(std::min(x0, x1) - pad, std::min(y0, y1) - pad,
+                                                                                  std::max(x0, x1) + pad, std::max(y0, y1) + pad));
+    };
+    float maxAmp = 1e-4f;
+    for (const auto& l : s.lanes) maxAmp = std::max(maxAmp, l.amp);
+    trailHead_ = (trailHead_ + 1) % kTrail;
+    for (int i = 0; i < spore::kLanes; ++i) {
+        const auto& l = s.lanes[size_t(i)];
+        const float px = cx + jlimit(-extent, extent, l.x) * sx;
+        const float py = cy - jlimit(-extent, extent, l.y) * sy;
+        auto& tr = trail_[size_t(i)];
+        if (!trailOn_[size_t(i)]) tr.fill({ px, py });  // first sight: no streak from the corner
+        tr[size_t(trailHead_)] = { px, py };
+        const bool sounding = l.amp > 1e-5f;
+        trailOn_[size_t(i)] = sounding;
+        if (!sounding) continue;
+        const float a = std::sqrt(l.amp / maxAmp);  // 0..1
+        const Colour col = kColour.interpolatedWith(kText, jlimit(0.0f, 1.0f, l.noise));
+        // trail: oldest faintest
+        for (int k = 1; k < kTrail; ++k) {
+            const auto& p0 = tr[size_t((trailHead_ + k) % kTrail)];
+            const auto& p1 = tr[size_t((trailHead_ + k + 1) % kTrail)];
+            g.setColour(col.withAlpha(0.25f * a * float(k) / kTrail));
+            g.drawLine(p0.x, p0.y, p1.x, p1.y, 1.0f + 2.0f * a);
+            mark(p0.x, p0.y, p1.x, p1.y, 3.0f);
+        }
+        const float r = 3.0f + 9.0f * a;
+        g.setColour(col.withAlpha(0.35f + 0.65f * a));
+        g.fillEllipse(px - r, py - r, 2 * r, 2 * r);
+        mark(px, py, px, py, r + 1.0f);
+        if (l.pulse > 0.05f) {  // a pulse: a ring that widens as it fades
+            const float rr = r + 4.0f + 18.0f * (1.0f - l.pulse);
+            g.setColour(kAccent.withAlpha(l.pulse));
+            g.drawEllipse(px - rr, py - rr, 2 * rr, 2 * rr, 2.0f);
+            mark(px, py, px, py, rr + 2.0f);
+        }
+    }
+
+}
+
+// The partial bars, the frozen outlines, the pulse bell, the playhead.
+void MainView::drawBarsMoving(Graphics& g, const PluginProcessor::Snapshot& s) {
+    const float bw = float(kBarsW) / spore::kLanes;
+    const float barsTop = kBarsTop, barsH = kBarsH;
+    float maxAmp = 1e-4f;
+    for (const auto& l : s.lanes) maxAmp = std::max(maxAmp, l.amp);
+    for (int i = 0; i < spore::kLanes; ++i) {
+        const auto& l = s.lanes[size_t(i)];
+        const float a = jlimit(0.0f, 1.0f, std::sqrt(l.amp / maxAmp));
+        const float h = a * barsH;
+        g.setColour(l.pulse > 0.05f ? kColour.interpolatedWith(kAccent, l.pulse)
+                                    : kColour.interpolatedWith(kText, jlimit(0.0f, 1.0f, l.noise)));
+        if (h > 0.5f) g.fillRect(kBarsX + i * bw + 1.0f, barsTop + barsH - h, std::max(1.0f, bw - 2.0f), h);
+    }
+    if (s.frozen) {  // the frozen spectrum: still outlines; the filled bars show how it sounds now
+        float fzMax = 1e-6f;
+        for (float a : s.fzA) fzMax = std::max(fzMax, a);
+        g.setColour(kText.withAlpha(0.5f));
+        for (int i = 0; i < spore::kLanes; ++i) {
+            const float h = std::sqrt(s.fzA[size_t(i)] / fzMax) * barsH;
+            if (h > 0.5f) g.drawRect(kBarsX + i * bw + 1.0f, barsTop + barsH - h, std::max(1.0f, bw - 2.0f), h, 1.0f);
+        }
+    }
+    if (s.pulses) {  // the pulse probability bell over the bars
+        Path bell;
+        for (int i = 0; i < spore::kLanes; ++i) {
+            const float x = kBarsX + (i + 0.5f) * bw, y = barsTop + barsH - s.chance[size_t(i)] * barsH;
+            if (i == 0) bell.startNewSubPath(x, y);
+            else bell.lineTo(x, y);
+        }
+        g.setColour(kAccent.withAlpha(0.8f));
+        g.strokePath(bell, PathStrokeType(2.0f));
+    }
+    if (s.duration > 0.0f && !s.frozen) {  // frozen: no playhead
+        const float u = std::fmod(std::max(0.0f, s.playhead), s.duration) / s.duration;
+        g.setColour(s.gate ? kAccent : kDim);
+        g.fillRect(kBarsX + u * (kBarsW - 4), barsTop + barsH + 6.0f, 4.0f, 10.0f);
+    }
+
+}
+
+bool MainView::overlayActive() const {
+    return Time::getMillisecondCounterHiRes() - lastOverlay_ < 500.0;
+}
+
+namespace {
+// layer (premultiplied ARGB: B G R A in memory, as the host's buffer) over buffer at (x0, y0)
+void blendLayer(const Image& layer, Rectangle<int> area, int x0, int y0, unsigned char* buffer, int width) {
+    if (area.isEmpty()) return;
+    const Image::BitmapData bd(layer, Image::BitmapData::readOnly);
+    for (int y = area.getY(); y < area.getBottom(); ++y) {
+        const uint8_t* src = bd.getPixelPointer(area.getX(), y);
+        uint8_t* d = buffer + (size_t(y0 + y) * size_t(width) + size_t(x0 + area.getX())) * 4;
+        for (int x = area.getWidth(); x > 0; --x, src += 4, d += 4) {
+            const unsigned a = src[3];
+            if (a == 0) continue;
+            const unsigned k = 255 - a;
+            d[0] = uint8_t(src[0] + (d[0] * k + 127) / 255);
+            d[1] = uint8_t(src[1] + (d[1] * k + 127) / 255);
+            d[2] = uint8_t(src[2] + (d[2] * k + 127) / 255);
+        }
+    }
+}
+}  // namespace
+
+// Every frame the host asks for (~17 a second), after the editor image is in the host's buffer
+// (painted or the gate's copy of the last paint, which holds no moving parts while this runs): the
+// moving parts drawn into two transparent layers and blended in. The room's layer is cleared and
+// blended only where the last and this frame drew.
+void MainView::overlay(unsigned char* buffer, int width, int height) {
+    if (!buffer || width != 1600 || height != 480) return;
+    // not running: nothing moves, and the software paint says so across the room
+    if (processor_.cpuMeter().idle()) {
+        lastOverlay_ = -1e9;
+        return;
+    }
+    if (!overlayActive()) {  // first frame: the paint under this still holds the moving parts
+        lastOverlay_ = Time::getMillisecondCounterHiRes();
+        repaintNow_ = true;
+        return;
+    }
+    const double t0 = Time::getMillisecondCounterHiRes();
+    lastOverlay_ = t0;
+    processor_.uiSnapshot(live_);
+    if (room_.isNull()) {
+        room_ = Image(Image::ARGB, kRoomW, kFh, true, SoftwareImageType());
+        bars_ = Image(Image::ARGB, kBarsW, kBarsLayerH, true, SoftwareImageType());
+    }
+    room_.clear(roomDirty_);
+    Rectangle<float> drawn;
+    {
+        Graphics g(room_);
+        g.setOrigin(-kFx, -kFy);
+        drawRoomMoving(g, live_, &drawn);
+    }
+    const auto now = drawn.translated(-float(kFx), -float(kFy)).getSmallestIntegerContainer().expanded(2)
+                         .getIntersection(room_.getBounds());
+    blendLayer(room_, now.getUnion(roomDirty_).getIntersection(room_.getBounds()), kFx, kFy, buffer, width);
+    roomDirty_ = now;
+    bars_.clear(bars_.getBounds());
+    {
+        Graphics g(bars_);
+        g.setOrigin(-kBarsX, -kBarsLayerY);
+        drawBarsMoving(g, live_);
+    }
+    blendLayer(bars_, bars_.getBounds(), kBarsX, kBarsLayerY, buffer, width);
+    processor_.reportOverlay(float(Time::getMillisecondCounterHiRes() - t0));
+    sspkit::frameStats().overlays.fetch_add(1, std::memory_order_relaxed);
 }
 
 // ---- about view ----
