@@ -12,8 +12,8 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kPageNames[] = { "MORPH", "LOOPS", "ROOM", "FILTER", "DEGRADE" };  // DEGRADE: on with its button
-constexpr int kPages = 5;
+const char* kPageNames[] = { "MORPH", "LOOPS", "ROOM", "FILTER", "DEGRADE", "MIDI" };  // DEGRADE: on with its button
+constexpr int kPages = 6;
 const char* kClockNames[] = { "no clock", "clock in", "MIDI clock" };
 
 // drawing area: under the SSP's title line, above the parameter row (y 379), left of the
@@ -62,6 +62,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
                  c(pr.drive, 0.05f, 0.01f));
     addParamPage(c(pr.codec, 0.05f, 0.01f), c(pr.loss, 0.05f, 0.01f), c(pr.rate, 1.0f, 1.0f),
                  c(pr.dmix, 0.05f, 0.01f));
+    addParamPage(c(pr.gridNotes, 1.0f, 1.0f), c(pr.progChange, 1.0f, 1.0f), nullptr, nullptr);
 
     auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
         return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);

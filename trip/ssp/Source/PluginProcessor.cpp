@@ -124,7 +124,9 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       filterOn(*apvt.getParameter(ID::filteron)),
       degradeOn(*apvt.getParameter(ID::degradeon)),
       prevPack(*apvt.getParameter(ID::prevpack)),
-      nextPack(*apvt.getParameter(ID::nextpack)) {
+      nextPack(*apvt.getParameter(ID::nextpack)),
+      gridNotes(*apvt.getParameter(ID::gridnotes)),
+      progChange(*apvt.getParameter(ID::progchange)) {
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -206,6 +208,9 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     }));
     // Parameters added after the first release go HERE, at the end: the SSP stores MIDI mappings
     // by parameter position, so inserting one earlier moves every mapping after it.
+    // MIDI page: both off by default, so other modules' notes on the same hub don't move the cursor
+    params.add(std::make_unique<BaseBoolParameter>(ID::gridnotes, "Grid notes", false));
+    params.add(std::make_unique<BaseBoolParameter>(ID::progchange, "Prog change", false));
     return params;
 }
 
@@ -265,14 +270,28 @@ void PluginProcessor::handleIncomingMidiMessage(MidiInput* source, const MidiMes
     if (quit_.load()) return;
     if (stateLink_ && stateLink_->handleMidi(message)) return;
     const bool ours = midiChannel() == 0 || message.getChannel() == midiChannel();
-    if (ours && message.isNoteOn() && message.getVelocity() > 0) {
+    const int ch = jlimit(0, 16, message.getChannel());
+    if (message.isNoteOn() && message.getVelocity() > 0) {
         const int cell = message.getNoteNumber() - kGridNoteBase;
-        if (cell >= 0 && cell < trip::kSlots) jumpToCell(cell);
+        if (cell >= 0 && cell < trip::kSlots) {
+            gridNotesSeen_[size_t(ch)].fetch_add(1, std::memory_order_relaxed);
+            // only when switched on (MIDI page): notes for other modules must not move the cursor
+            if (ours && params_.gridNotes.getValue() > 0.5f) {
+                jumpToCell(cell);
+                gridJumps_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
     }
-    if (ours && message.isProgramChange()) {
-        const StringArray folders = packFolders();
-        const int n = message.getProgramChangeNumber();
-        if (n < folders.size()) loadPackAsync(folders[n]);
+    if (message.isProgramChange()) {
+        progChangesSeen_[size_t(ch)].fetch_add(1, std::memory_order_relaxed);
+        if (ours && params_.progChange.getValue() > 0.5f) {
+            const StringArray folders = packFolders();
+            const int n = message.getProgramChangeNumber();
+            if (n < folders.size()) {
+                loadPackAsync(folders[n]);
+                packLoadsByMidi_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
     }
     BaseProcessor::handleIncomingMidiMessage(source, message);  // clock, start, CCs (MIDI learn)
 }
@@ -593,7 +612,16 @@ void PluginProcessor::writeDebugState() {
     t << "\noutputs patched:";
     for (int i = 0; i < O_MAX; ++i)
         if (isOutputEnabled(unsigned(i))) t << " " << getOutputBusName(i);
-    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel() << "\n";
+    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel()
+      << "  grid notes " << (params_.gridNotes.getValue() > 0.5f ? "on" : "off") << "  prog change "
+      << (params_.progChange.getValue() > 0.5f ? "on" : "off") << "\n";
+    t << "notes C3-D#4 seen, by channel:";
+    for (int c = 0; c <= 16; ++c)
+        if (const uint32_t n = gridNotesSeen_[size_t(c)].load()) t << " ch" << c << "=" << int(n);
+    t << "  -> cursor jumps " << int(gridJumps_.load()) << "\nprogram changes seen:";
+    for (int c = 0; c <= 16; ++c)
+        if (const uint32_t n = progChangesSeen_[size_t(c)].load()) t << " ch" << c << "=" << int(n);
+    t << "  -> pack loads " << int(packLoadsByMidi_.load()) << "\n";
     File("/tmp/trip-state.txt").replaceWithText(t);
 }
 

@@ -39,6 +39,7 @@ Up / down change the page; the four encoders change the four values (push while 
 | ROOM | **Rotate** turns the room (Hz, ± = direction) | **Width** how far apart a recording's two channels sit (0-180 deg) | **Rear** a copy of each recording, half a loop later, behind you | **Sync** free, or one turn per 1-16 bars of the clock |
 | FILTER | **Mode** LP → BP → HP → notch, morphing | **Cutoff** 20 Hz - 20 kHz | **Res** | **Drive** saturation before the filter |
 | DEGRADE | **Codec** a lower and lower bitrate | **Loss** a connection failing | **Rate** 48 / 24 / 16 / 12 / 8 kHz | **Mix** dry / wet |
+| MIDI | **Grid notes** notes C3 - D#4 jump to the cells (off by default) | **Prog change** program change n loads pack n (off by default) | | |
 
 Soft buttons:
 
@@ -92,8 +93,10 @@ delay while on; switching crossfades).
 
 ## MIDI
 
-- **Notes C3 - D#4** (middle C = C4 = 60): jump to cells 1-16 (with GLIDE).
-- **Program change n:** load pack n (in name order).
+- **Notes C3 - D#4** (middle C = C4 = 60): jump to cells 1-16 (with GLIDE), when **Grid notes** is
+  on (MIDI page; off by default, so notes meant for other modules don't move the cursor).
+- **Program change n:** load pack n (in name order), when **Prog change** is on (off by default).
+- Both listen to Trip's MIDI channel; on channel 0 (omni) to every channel.
 - **MIDI clock:** the room's Sync when nothing is patched to Clock; MIDI Start re-anchors it.
 - Everything else through the SSP's MIDI learn. Give Trip its own channel (omni = channel 0 takes all).
 - The MIDI input is remembered by its name, so it reconnects when USB devices come up in another order.
@@ -151,7 +154,8 @@ float, any sample rate; it is resampled to 48 kHz).
 From a shell on the SSP (`ssh root@ssp-wifi`):
 
 - `touch /tmp/trip-debug` → `/tmp/trip-state.txt` every 2 s: CPU, card MB/s, underruns, frames the
-  degrade lost, the 16 cells (level / loop position), patched inputs and outputs, MIDI. `rm` to stop.
+  degrade lost, the 16 cells (level / loop position), patched inputs and outputs, MIDI (device,
+  channel, notes C3 - D#4 and program changes seen per channel, what they did). `rm` to stop.
 - `touch /tmp/trip-snap` → the next screen frame in `/tmp/trip-screen.raw` (1600 × 480, BGRA).
 - A crash of the SSP's audio host while Trip is loaded → `/media/BOOT/trip/crash.log` (signal, pc / lr,
   backtrace, module map). `arm-linux-gnueabihf-addr2line -f -C -e build-ssp/trip.so <pc - trip.so's

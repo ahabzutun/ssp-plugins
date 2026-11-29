@@ -53,6 +53,9 @@ PARAMETER_ID(filteron)  // toggle
 PARAMETER_ID(degradeon) // toggle
 PARAMETER_ID(prevpack)  // momentary
 PARAMETER_ID(nextpack)  // momentary
+// added after the first test builds (appended: MIDI mappings are kept by position)
+PARAMETER_ID(gridnotes)   // notes C3-D#4 jump to the cells (off by default)
+PARAMETER_ID(progchange)  // program change n loads pack n (off by default)
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -88,6 +91,7 @@ public:
         Parameter &mode, &cutoff, &res, &drive;
         Parameter &codec, &loss, &rate, &dmix;
         Parameter &hold, &jump, &scatter, &filterOn, &degradeOn, &prevPack, &nextPack;
+        Parameter &gridNotes, &progChange;
     } params_;
 
     static BusesProperties getBusesProperties() {
@@ -221,6 +225,9 @@ private:
     std::atomic<int> activeClock_{ 0 };
     std::atomic<uint32_t> audioBlocks_{ 0 };
     std::atomic<uint32_t> cardFrames_{ 0 };  // read by the worker since the last dump
+    // diagnostics: what MIDI arrives (notes in the grid range / program changes), per channel
+    std::array<std::atomic<uint32_t>, 17> gridNotesSeen_{}, progChangesSeen_{};
+    std::atomic<uint32_t> gridJumps_{ 0 }, packLoadsByMidi_{ 0 };
 
     std::unique_ptr<StateLink> stateLink_;  // made last, stopped first
 
