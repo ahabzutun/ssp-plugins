@@ -68,8 +68,7 @@ list(TRANSFORM COMMON_SRC REPLACE "^\\.\\./common" "${TB_COMMON}")
 
 target_include_directories(THRUM PRIVATE
         ${TB_COMMON}
-        ${TB_SSP_ROOT}/external/readerwriterqueue
-        ${KETTE_ROOT}/ssp/Source)   # StateLink.h (shared with Surge and Hypha)
+        ${TB_SSP_ROOT}/external/readerwriterqueue)
 
 target_sources(THRUM
         PUBLIC
@@ -78,7 +77,6 @@ target_sources(THRUM
         Source/PluginEditor.cpp
         Source/PluginMiniEditor.cpp
         Source/PluginProcessor.cpp
-        ${KETTE_ROOT}/ssp/Source/StateLink.cpp
         ${COMMON_SRC})
 
 target_compile_definitions(THRUM
@@ -90,5 +88,9 @@ target_compile_definitions(THRUM
 target_link_libraries(THRUM PRIVATE
         thrum_core
         juce::juce_audio_utils)
+
+# common/sspkit: StateLink, CpuMeter (shared by every module)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../common/sspkit/sspkit.cmake)
+sspkit_add(THRUM)
 
 set_target_properties(THRUM_VST3 PROPERTIES PREFIX "")

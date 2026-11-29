@@ -66,7 +66,6 @@ target_sources(SURGE
         Source/BoxView.cpp
         Source/PatternBrowser.cpp
         Source/MakeView.cpp
-        Source/StateLink.cpp
         Source/WireView.cpp
         Source/PluginMiniEditor.cpp
         Source/PluginProcessor.cpp
@@ -82,5 +81,9 @@ target_link_libraries(SURGE PRIVATE
         kette_core
         drumio
         juce::juce_audio_utils)
+
+# common/sspkit: StateLink, CpuMeter (shared by every module)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../common/sspkit/sspkit.cmake)
+sspkit_add(SURGE)
 
 set_target_properties(SURGE_VST3 PROPERTIES PREFIX "")

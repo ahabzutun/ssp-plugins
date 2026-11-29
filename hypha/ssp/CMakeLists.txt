@@ -77,7 +77,6 @@ target_sources(HYPHA
         Source/PluginEditor.cpp
         Source/PackBrowser.cpp
         Source/MakeView.cpp
-        Source/StateLink.cpp
         Source/PluginProcessor.cpp
         Source/CloudGL.cpp
         ${COMMON_SRC})
@@ -92,5 +91,9 @@ target_link_libraries(HYPHA PRIVATE
         schwarm_core
         epoxy
         juce::juce_audio_utils)
+
+# common/sspkit: StateLink, CpuMeter (shared by every module)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../common/sspkit/sspkit.cmake)
+sspkit_add(HYPHA)
 
 set_target_properties(HYPHA_VST3 PROPERTIES PREFIX "")

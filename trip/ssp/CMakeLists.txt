@@ -68,8 +68,7 @@ list(TRANSFORM COMMON_SRC REPLACE "^\\.\\./common" "${TB_COMMON}")
 
 target_include_directories(TRIP PRIVATE
         ${TB_COMMON}
-        ${TB_SSP_ROOT}/external/readerwriterqueue
-        ${KETTE_ROOT}/ssp/Source)   # StateLink.h (shared with Surge and Hypha)
+        ${TB_SSP_ROOT}/external/readerwriterqueue)
 
 target_sources(TRIP
         PUBLIC
@@ -78,7 +77,6 @@ target_sources(TRIP
         Source/PluginEditor.cpp
         Source/PluginMiniEditor.cpp
         Source/PluginProcessor.cpp
-        ${KETTE_ROOT}/ssp/Source/StateLink.cpp
         ${COMMON_SRC})
 
 target_compile_definitions(TRIP
@@ -90,6 +88,10 @@ target_compile_definitions(TRIP
 target_link_libraries(TRIP PRIVATE
         trip_core
         juce::juce_audio_utils)
+
+# common/sspkit: StateLink, CpuMeter (shared by every module)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../common/sspkit/sspkit.cmake)
+sspkit_add(TRIP)
 
 set_target_properties(TRIP_VST3 PROPERTIES PREFIX "")
 
