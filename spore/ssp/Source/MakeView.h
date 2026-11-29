@@ -1,57 +1,32 @@
 #pragma once
 
 #include <functional>
-#include <map>
-#include <vector>
 
 #include "PluginProcessor.h"
-#include "ssp/editors/BaseEditor.h"
+#include "WavPicker.h"
 
-// Make a map on the module: pick one WAV under PluginProcessor::samplesRoot(), analyse it, save it
-// as <maps>/<name>.utu and load it.
+// Make a map on the module (common/sspkit/WavPicker, one file): pick one WAV under
+// PluginProcessor::samplesRoot(), analyse it, save it as <maps>/<name>.utu and load it.
 //   encoder 1 / up-down : move through the list; push: open folder / pick the file
 //   encoder 2           : resolution (Hz between partials)
 //   encoder 3           : floor (dB below the loudest peak)
-//   encoder 4           : longest part of the file to use (s)
-// The outer editor maps the shift buttons to Make and Back.
-class MakeView : public ssp::BaseEditor {
+//   encoder 4           : how many seconds of the file to use
+class MakeView : public sspkit::WavPicker {
 public:
     MakeView(PluginProcessor& p, std::function<void()> onMade);
 
-    void editorShown() override;
-    void drawView(Graphics& g) override;
-
-    void onEncoder(unsigned enc, float v) override;
-    void onEncoderSwitch(unsigned enc, bool v) override;
-    void onUpButton(bool v) override;
-    void onDownButton(bool v) override;
-
-    void make();  // right shift
+protected:
+    String title() const override { return "NEW MAP"; }
+    bool startMake(const StringArray& files) override { return processor_.makeMapAsync(files[0], settings_); }
+    MakeState makeState() const override;
+    bool madeCleanly(const String& status) const override { return status.startsWith("made"); }
+    bool isSetting(unsigned enc) const override { return enc >= 1; }
+    void changeSetting(unsigned enc, int d) override;
+    void drawPanel(Graphics& g, const MakeState& info) override;
+    String help() const override;
 
 private:
-    using base_type = ssp::BaseEditor;
-
-    struct Entry {
-        enum Kind { UP, FOLDER, WAV } kind;
-        File file;
-    };
-
-    void scan();
-    void move(int delta);
-    void activate();
-    double seconds(const File& f);
-
     PluginProcessor& processor_;
-    std::function<void()> onMade_;
-    File folder_;
-    std::vector<Entry> entries_;
-    String picked_;  // full path of the chosen WAV
-    std::map<String, double> lengths_;
     spore::AnalyseSettings settings_;
-    int selected_ = 0;
-    int offset_ = 0;
-    bool wasBusy_ = false;
-    static constexpr int kRows = 9;
-
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MakeView)
 };

@@ -324,10 +324,22 @@ void MainView::drawView(Graphics& g) {
 
 // ================================================================ pack browser
 
-PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake)
-    : ssp::BaseEditor(&p), processor_(p), onDone_(std::move(onDone)), onMake_(std::move(onMake)) {
-    setSize(1600, 480);
+namespace {
+sspkit::ListBrowser::Style packStyle() {
+    sspkit::ListBrowser::Style s;
+    s.accent = kColour;
+    s.grey = kQuiet;
+    s.titleW = 200;
+    s.pathX = 150, s.pathW = 900;
+    s.rowFont = 24;
+    s.y0 = 84;
+    s.listW = 620;
+    return s;
 }
+}  // namespace
+
+PackBrowser::PackBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake)
+    : sspkit::ListBrowser(&p, "PACKS", packStyle()), processor_(p), onDone_(std::move(onDone)), onMake_(std::move(onMake)) {}
 
 void PackBrowser::scan() {
     paths_.clear();
@@ -335,49 +347,50 @@ void PackBrowser::scan() {
     paths_.add({});  // (no pack)
     paths_.addArray(processor_.packFolders());
     cache_.clear();  // packs may have changed on the card
-    const String current = processor_.packInfo().path;
-    selected_ = std::max(1, paths_.indexOf(current));
-    offset_ = std::max(0, selected_ - kRows / 2);
+    cursor_.centre(std::max(1, paths_.indexOf(processor_.packInfo().path)));
 }
 
-void PackBrowser::editorShown() {
-    ssp::BaseEditor::editorShown();
-    scan();
+String PackBrowser::subtitle() const {
+    return PluginProcessor::packsRoot() + "    encoder: choose   push / LOAD: load   BACK";
 }
 
-void PackBrowser::move(int delta) {
-    selected_ = jlimit(0, paths_.size() - 1, selected_ + delta);
-    if (selected_ < offset_) offset_ = selected_;
-    if (selected_ >= offset_ + kRows) offset_ = selected_ - kRows + 1;
+sspkit::ListBrowser::Row PackBrowser::row(int i) const {
+    const bool isLoaded = paths_[i] == processor_.packInfo().path;
+    const String name = i == 0   ? String("+ make a pack from a samples folder")
+                        : i == 1 ? String("(no pack)")
+                                 : File(paths_[i]).getFileName();
+    return { (isLoaded ? "> " : "  ") + name, i == 0 ? kColour : i == 1 ? kQuiet : kText };
 }
 
-void PackBrowser::loadSelected() {
-    if (selected_ == 0) {
+void PackBrowser::activate(int i) {
+    if (i == 0) {
         if (onMake_) onMake_();
         return;
     }
-    if (selected_ >= 0 && selected_ < paths_.size()) processor_.loadPackAsync(paths_[selected_]);
+    processor_.loadPackAsync(paths_[i]);
     if (onDone_) onDone_();
 }
 
-void PackBrowser::onEncoder(unsigned, float v) {
-    if (v > 0.01f) move(1);
-    else if (v < -0.01f) move(-1);
+// Deletes the pack folder, but only one directly inside packsRoot(), and not the loaded pack: its
+// loops stream from the card while it plays.
+String PackBrowser::deleteEntry(int i) {
+    const File dir(paths_[i]);
+    const File root(PluginProcessor::packsRoot());
+    const String name = dir.getFileName();
+    if (!dir.isDirectory() || dir.getParentDirectory() != root)
+        return "not deleted: " + name + " is not in " + root.getFullPathName();
+    if (dir.getFullPathName() == processor_.packInfo().path)
+        return "not deleted: " + name + " is loaded - load (no pack) or another pack first";
+    if (!dir.deleteRecursively()) return "could not delete " + name;
+    fprintf(stderr, "trip: deleted pack %s\n", dir.getFullPathName().toRawUTF8());
+    return "deleted " + name;
 }
 
-void PackBrowser::onEncoderSwitch(unsigned enc, bool v) {
-    ssp::BaseEditor::onEncoderSwitch(enc, v);
-    if (!v) loadSelected();  // on release
-}
-
-void PackBrowser::onUpButton(bool v) {
-    ssp::BaseEditor::onUpButton(v);
-    if (!v) move(-1);
-}
-
-void PackBrowser::onDownButton(bool v) {
-    ssp::BaseEditor::onDownButton(v);
-    if (!v) move(1);
+void PackBrowser::drawEmptyHint(Graphics& g, int y) {
+    g.setColour(kQuiet);
+    g.setFont(sans(20.0f));
+    g.drawFittedText("no packs yet: make one from the first line, or on the Mac with trip-pack", 26, y, 600, 60,
+                     Justification::topLeft, 2);
 }
 
 const PackBrowser::Preview& PackBrowser::preview(const String& path) {
@@ -414,46 +427,10 @@ const PackBrowser::Preview& PackBrowser::preview(const String& path) {
     return cache_[path] = pv;
 }
 
-void PackBrowser::drawView(Graphics& g) {
-    ssp::BaseEditor::drawView(g);
-    g.setColour(kColour);
-    g.setFont(sans(30.0f, true));
-    g.drawText("PACKS", 20, 36, 200, 40, Justification::left);
-    g.setColour(kQuiet);
-    g.setFont(sans(20.0f));
-    g.drawText(PluginProcessor::packsRoot() + "    encoder: choose   push / LOAD: load   BACK", 150, 36, 900, 40,
-               Justification::left, true);
-
-    const String loaded = processor_.packInfo().path;
-    const int rowH = 32, y0 = 84, listW = 620;
-    g.setFont(mono(24.0f));
-    for (int r = 0; r < kRows; ++r) {
-        const int i = offset_ + r;
-        if (i >= paths_.size()) break;
-        const int y = y0 + r * rowH;
-        const bool isLoaded = paths_[i] == loaded;
-        if (i == selected_) {
-            g.setColour(kColour);
-            g.fillRect(16, y, listW, rowH - 2);
-            g.setColour(Colours::black);
-        } else {
-            g.setColour(i == 0 ? kColour : i == 1 ? kQuiet : kText);
-        }
-        const String name = i == 0   ? String("+ make a pack from a samples folder")
-                            : i == 1 ? String("(no pack)")
-                                     : File(paths_[i]).getFileName();
-        g.drawText((isLoaded ? "> " : "  ") + name, 26, y, listW - 20, rowH, Justification::centredLeft, true);
-    }
-    if (paths_.size() == 2) {
-        g.setColour(kQuiet);
-        g.setFont(sans(20.0f));
-        g.drawFittedText("no packs yet: make one from the first line, or on the Mac with trip-pack",
-                         26, y0 + rowH * 2, listW - 20, 60, Justification::topLeft, 2);
-    }
-
-    // preview of the selected pack: its grid
-    if (selected_ <= 1 || selected_ >= paths_.size()) return;
-    const Preview& pv = preview(paths_[selected_]);
+// the selected pack's grid
+void PackBrowser::drawPreview(Graphics& g, int i) {
+    if (i <= 1) return;
+    const Preview& pv = preview(paths_[i]);
     const float px = 680.0f, py = 84.0f, cw = 200.0f, ch = 60.0f, gap = 6.0f;  // ends above the buttons (y 379)
     if (!pv.ok) {
         g.setColour(kAccent);

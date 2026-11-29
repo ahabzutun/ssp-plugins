@@ -12,9 +12,12 @@ SSP-side code shared by every module in this repository. One copy here; modules 
 | `MidiByName.h` | MIDI input by name: `toXml` / `fromXml` around the base class's, `reconnect(id)` every 2 s |
 | `ShiftKeys.h` | the two shift buttons: `left(v)` / `right(v)` are true on a lone release (both together = MIDI learn) |
 | `HandOver.h` | kits / packs / maps from a worker to the audio thread: `offer(next)` on the worker, `apply(install)` on the audio thread; never frees or blocks there |
+| `ListCursor.h` | selection + scroll of a 9-row list: `move`, `centre`, `keep` (stay on the same entry after a rescan), `clamp` |
+| `ListBrowser.h/.cpp` | the browser screen (kits, patterns, packs, maps): title, path, rows, preview, status, soft-button labels, DELETE → SURE? |
+| `WavPicker.h/.cpp` | the maker screen: browse the card, pick WAVs (or a whole folder), module settings on spare encoders, MAKE with progress |
 | `sspkit.cmake` | `sspkit_add(<target>)`: include path + sources |
 
-`HandOver`, `ShiftKeys` and `Housekeeper` are plain C++ with tests (also under AddressSanitizer and
+`HandOver`, `ShiftKeys`, `Housekeeper` and `ListCursor` are plain C++ with tests (also under AddressSanitizer and
 ThreadSanitizer, and on the SSP): `cmake -S common/sspkit/tests -B build-sspkit -G Ninja && cmake
 --build build-sspkit && ./build-sspkit/sspkit-tests`.
 
@@ -80,6 +83,42 @@ Diagnostics: `touch /tmp/<name>-snap` on the SSP → the next frame goes to `/tm
 | Trip | 100 ms; buttons / encoders only |
 | Thrum | 250 ms; parameter serial; GR bars + dot as overlay |
 | template | 100 ms; parameters + view |
+
+## Browser and maker screens
+
+`ListBrowser` and `WavPicker` are `ssp::BaseEditor`s that do the drawing, the cursor, the encoders and
+the shift keys; a module says only what is in the list and what happens on a push. Colours and the
+title / path / row geometry come from a `Style`, so each module keeps its own look.
+
+```cpp
+class KitBrowser : public sspkit::ListBrowser {
+    void scan() override;                       // fill your list (on open, after a delete)
+    int count() const override;
+    Row row(int i) const override;              // text, colour, header?
+    void activate(int i) override;              // encoder push / LOAD
+    Status status() const override;             // bottom line, or {} for none
+    // optional: subtitle, drawPreview, drawButtons, onSoftButton, fixedEntries,
+    //           emptyHint / drawEmptyHint, deletable / deleteEntry / entryName
+};
+
+class MakeView : public sspkit::WavPicker {
+    String title() const override;
+    void startMake(const StringArray& files) override;  // hand the picks to the maker thread
+    MakeState makeState() const override;                // busy, progress, status
+    // optional: isSetting / changeSetting / drawSettings (encoders 2-4), plan, help, drawPanel
+};
+```
+
+| module | browser | maker |
+|---|---|---|
+| Surge | kits, patterns (`KitBrowser`, `PatternBrowser`) | `MakeView` |
+| Frond | kits | `MakeView` |
+| Hypha | packs | `MakeView` (+ fragments on encoder 4) |
+| Spore | maps | `MakeView` (one file, own panel) |
+| Trip | packs (16-cell preview) | own `MakeView` (not yet on `WavPicker`) |
+
+`tools/screens` renders all of these on the Mac; ports were checked pixel for pixel against the code
+before them.
 
 ## Toolchain
 

@@ -2,6 +2,7 @@
 // Also built with -fsanitize=address and -fsanitize=thread (see CMakeLists.txt).
 #include "HandOver.h"
 #include "Housekeeper.h"
+#include "ListCursor.h"
 #include "ShiftKeys.h"
 
 #include <atomic>
@@ -92,6 +93,41 @@ int main() {
         CHECK(!s.right(false, 50.3));                                               // right was part of the pair
         CHECK(!s.right(true, 60.0) && s.right(false, 60.1));                        // and the pair is forgotten after
         CHECK(!s.left(true, 70.0) && !s.right(true, 76.0) && s.right(false, 76.1));  // left's press timed out
+    }
+
+    // ---- ListCursor
+    {
+        sspkit::ListCursor c;
+        c.move(1, 0);  // empty list: nothing happens
+        CHECK(c.selected == 0 && c.offset == 0);
+        for (int i = 0; i < 12; ++i) c.move(1, 20);
+        CHECK(c.selected == 12 && c.offset == 4);  // the selection stays in the last row
+        c.move(-9, 20);
+        CHECK(c.selected == 3 && c.offset == 3);
+        c.move(-10, 20);
+        CHECK(c.selected == 0 && c.offset == 0);
+        c.move(100, 20);
+        CHECK(c.selected == 19 && c.offset == 11);
+        auto header = [](int i) { return i == 5; };
+        c.centre(4);
+        CHECK(c.selected == 4 && c.offset == 0);
+        c.move(1, 20, header);  // steps over the header at 5
+        CHECK(c.selected == 6);
+        c.move(-1, 20, header);
+        CHECK(c.selected == 4);
+        c.centre(15);
+        CHECK(c.offset == 11);
+        c.keep(15, 10);  // the list got shorter: the last entry, scrolled up to it (top row)
+        CHECK(c.selected == 9 && c.offset == 9);
+        c.offset = 2;
+        c.keep(7, 10);   // still in view: scroll kept
+        CHECK(c.selected == 7 && c.offset == 2);
+        c.offset = 0;
+        c.keep(12, 20);  // out of view below: centred
+        CHECK(c.selected == 12 && c.offset == 8);
+        c.selected = 3, c.offset = 2;
+        c.clamp(0);
+        CHECK(c.selected == 0 && c.offset == 0);
     }
 
     // ---- Housekeeper: ticks, and stop() doesn't wait out the period

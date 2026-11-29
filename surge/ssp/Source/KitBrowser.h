@@ -1,37 +1,40 @@
 #pragma once
 
+#include <array>
 #include <functional>
 #include <vector>
 
+#include "ListBrowser.h"
 #include "PluginProcessor.h"
-#include "ssp/editors/BaseEditor.h"
 
-// Kit chooser: lists the folders under PluginProcessor::kitsRoot(), shows which WAV
-// would go to which box, and loads the chosen one. The second line opens the kit maker.
+// Kit chooser (common/sspkit/ListBrowser): lists the folders under PluginProcessor::kitsRoot(),
+// shows which WAV would go to which box, and loads the chosen one. The second line opens the kit
+// maker.
 //   any encoder / up-down buttons : move through the list
 //   encoder push                  : load
-//   soft button 1                 : patterns
-//   soft button 8                 : delete the selected kit (push twice: the first push only asks)
-// The outer editor maps the shift buttons to Load and Back.
-class KitBrowser : public ssp::BaseEditor {
+//   soft button 1                 : PATTERNS
+//   soft button 8                 : DELETE, push again (SURE?) to delete the kit folder
+class KitBrowser : public sspkit::ListBrowser {
 public:
     KitBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake,
                std::function<void()> onPatterns);
 
-    void editorShown() override;
-    void drawView(Graphics& g) override;
-
-    void onEncoder(unsigned enc, float v) override;
-    void onEncoderSwitch(unsigned enc, bool v) override;
-    void onUpButton(bool v) override;
-    void onDownButton(bool v) override;
-    void onButton(unsigned btn, bool v) override;
-
-    void loadSelected();
+protected:
+    void scan() override;
+    int count() const override { return int(entries_.size()); }
+    Row row(int i) const override;
+    void activate(int i) override;
+    String subtitle() const override { return PluginProcessor::kitsRoot(); }
+    void drawPreview(Graphics& g, int i) override;
+    void drawButtons(Graphics& g) override;
+    Status status() const override;
+    void onSoftButton(unsigned btn, bool v) override;
+    int fixedEntries() const override { return 2; }
+    String emptyHint() const override;
+    bool deletable(int i) const override;
+    String deleteEntry(int i) override;
 
 private:
-    using base_type = ssp::BaseEditor;
-
     struct Entry {
         String name;
         String path;  // "" = test sounds
@@ -39,19 +42,9 @@ private:
         bool make = false;  // "+ new kit": opens the maker instead of loading
     };
 
-    void scan();
-    void move(int delta);
-    bool deletable(int i) const;
-    void deleteSelected();
-
     PluginProcessor& processor_;
     std::function<void()> onDone_, onMake_, onPatterns_;
     std::vector<Entry> entries_;
-    int selected_ = 0;
-    int offset_ = 0;
-    int armed_ = -1;  // entry waiting for the second DELETE push
-    String note_;     // what the last delete did
-    static constexpr int kRows = 9;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(KitBrowser)
 };

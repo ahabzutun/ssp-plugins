@@ -3,6 +3,7 @@
 #include <map>
 
 #include "GateClient.h"
+#include "ListBrowser.h"
 #include "ShiftKeys.h"
 #include "PluginProcessor.h"
 #include "ssp/editors/BaseEditor.h"
@@ -30,19 +31,28 @@ private:
     double lastBlocksChange_ = 0;  // ms; audio counts as stopped after 500 ms without a block
 };
 
-// Pack chooser: the folders under PluginProcessor::packsRoot() with a pack.trip.
+// Pack chooser (common/sspkit/ListBrowser): the folders under PluginProcessor::packsRoot() with a
+// pack.trip.
 //   encoders / up-down: move     encoder push or right shift (LOAD): load     left shift: BACK
+//   soft button 8: DELETE, push again to delete the pack folder (not the loaded pack)
 // The preview shows the selected pack's 16 cells and how long its loops are.
-class PackBrowser : public ssp::BaseEditor {
+class PackBrowser : public sspkit::ListBrowser {
 public:
     PackBrowser(PluginProcessor& p, std::function<void()> onDone, std::function<void()> onMake);
-    void editorShown() override;
-    void drawView(Graphics& g) override;
-    void onEncoder(unsigned enc, float v) override;
-    void onEncoderSwitch(unsigned enc, bool v) override;
-    void onUpButton(bool v) override;
-    void onDownButton(bool v) override;
-    void loadSelected();
+
+protected:
+    void scan() override;
+    int count() const override { return paths_.size(); }
+    Row row(int i) const override;
+    void activate(int i) override;
+    String subtitle() const override;
+    void drawPreview(Graphics& g, int i) override;
+    Status status() const override { return {}; }  // no status line: the grid says it
+    int fixedEntries() const override { return 2; }
+    void drawEmptyHint(Graphics& g, int y) override;
+    bool deletable(int i) const override { return i >= 2 && i < paths_.size(); }
+    String deleteEntry(int i) override;
+    String entryName(int i) const override { return File(paths_[i]).getFileName(); }
 
 private:
     struct Preview {
@@ -53,16 +63,12 @@ private:
         int loops = 0;
         float total = 0.0f;  // minutes
     };
-    void scan();
-    void move(int delta);
     const Preview& preview(const String& path);  // read once per pack, cached
 
     PluginProcessor& processor_;
     std::function<void()> onDone_, onMake_;
     StringArray paths_;  // [0] = "#make" (+ make a pack), [1] = "" (no pack), then the packs
-    int selected_ = 0, offset_ = 0;
     std::map<String, Preview> cache_;
-    static constexpr int kRows = 9;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PackBrowser)
 };
 

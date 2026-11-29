@@ -1,0 +1,243 @@
+// Renders a module's browser / maker screens to PNGs, by driving its real editor the way the SSP's
+// buttons would. For before/after comparisons of UI changes; see README.md. Not part of any plugin.
+//   screens <out-dir>      (tools/screens/render.sh builds and runs it)
+#include "PluginProcessor.h"
+
+#define private public
+#define protected public
+#include "PluginEditor.h"
+#undef private
+#undef protected
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+using namespace juce;
+
+static void shot(PluginEditor& ed, const String& dir, const String& name) {
+    Image img(Image::ARGB, 1600, 480, true);
+    {
+        Graphics g(img);
+        g.fillAll(Colours::black);
+        ed.paintEntireComponent(g, true);
+    }
+    File f(dir + "/" + name + ".png");
+    f.deleteFile();
+    FileOutputStream out(f);
+    PNGImageFormat().writeImageToStream(img, out);
+    std::printf("%s\n", f.getFullPathName().toRawUTF8());
+}
+
+// one push and release, as the SSP sends them
+template <class V> static void push(V& v, unsigned enc) { v.onEncoderSwitch(enc, true); v.onEncoderSwitch(enc, false); }
+template <class V> static void turn(V& v, int n) { for (int i = 0; i < std::abs(n); ++i) v.onEncoder(0, n > 0 ? 1.0f : -1.0f); }
+template <class V> static void button(V& v, unsigned b) { v.onButton(b, true); v.onButton(b, false); }
+template <class V> static void turnEnc(V& v, unsigned enc, int n) {
+    for (int i = 0; i < std::abs(n); ++i) v.onEncoder(enc, n > 0 ? 1.0f : -1.0f);
+}
+// an empty folder: what the browser says when there is nothing to choose
+static void emptyFolder(const char* path) {
+    File(path).deleteRecursively();
+    File(path).createDirectory();
+}
+
+int main(int argc, char** argv) {
+    ScopedJuceInitialiser_GUI gui;
+    const String dir = argc > 1 ? argv[1] : "/tmp/screens/out";
+    File(dir).createDirectory();
+    auto* proc = new PluginProcessor();
+    auto* ed = new PluginEditor(*proc);
+    ed->setSize(1600, 480);
+    auto show = [&](unsigned v) {
+        ed->setView(v);
+    };
+#if SCREENS_MOD_surge
+    show(PluginEditor::V_KITS);
+    shot(*ed, dir, "kits-0");
+    turn(*ed->kits_, 2);
+    shot(*ed, dir, "kits-1-kit");
+    button(*ed->kits_, 7);
+    shot(*ed, dir, "kits-2-armed");
+    turn(*ed->kits_, 1);
+    shot(*ed, dir, "kits-3-moved");
+    turn(*ed->kits_, -10);
+    turn(*ed->kits_, 1);
+    show(PluginEditor::V_MAKE);
+    shot(*ed, dir, "make-0");
+    push(*ed->make_, 0);  // into drums/
+    shot(*ed, dir, "make-1-folder");
+    turn(*ed->make_, 2);
+    push(*ed->make_, 0);  // pick a-float
+    turn(*ed->make_, 2);
+    push(*ed->make_, 0);  // pick b-16
+    shot(*ed, dir, "make-2-picked");
+    push(*ed->make_, 1);  // + the rest of the folder
+    shot(*ed, dir, "make-3-folder-picked");
+    turn(*ed->make_, -20);
+    push(*ed->make_, 0);  // up, lands on drums/
+    shot(*ed, dir, "make-4-up");
+    turn(*ed->make_, 2);
+    push(*ed->make_, 0);  // pick top.wav as well
+    shot(*ed, dir, "make-5-root-pick");
+    turn(*ed->make_, -1);
+    push(*ed->make_, 0);  // into pads/: a file over a minute (m:ss)
+    shot(*ed, dir, "make-6-pads");
+    show(PluginEditor::V_PATTERNS);
+    shot(*ed, dir, "patterns-0");
+    turn(*ed->patterns_, 1);
+    shot(*ed, dir, "patterns-1");
+    button(*ed->patterns_, 7);
+    shot(*ed, dir, "patterns-2-armed");
+    for (int i = 0; i < 30; ++i) turn(*ed->patterns_, 1);
+    shot(*ed, dir, "patterns-3-end");
+    // destructive, last: delete a pattern near the end, then a kit
+    turn(*ed->patterns_, -3);
+    button(*ed->patterns_, 7);
+    button(*ed->patterns_, 7);
+    shot(*ed, dir, "patterns-4-deleted");
+    button(*ed->patterns_, 7);
+    button(*ed->patterns_, 3);  // another button disarms
+    shot(*ed, dir, "patterns-5-disarmed");
+    show(PluginEditor::V_KITS);
+    turn(*ed->kits_, -10);
+    turn(*ed->kits_, 2);  // "empty one"
+    button(*ed->kits_, 7);
+    button(*ed->kits_, 7);
+    shot(*ed, dir, "kits-4-deleted");
+    emptyFolder("/tmp/BOOT/surge/kits");
+    show(PluginEditor::V_MAIN);
+    show(PluginEditor::V_KITS);
+    shot(*ed, dir, "kits-5-empty");
+#elif SCREENS_MOD_frond
+    show(PluginEditor::V_KITS);
+    shot(*ed, dir, "kits-0");
+    turn(*ed->kits_, 1);
+    shot(*ed, dir, "kits-1-make");
+    turn(*ed->kits_, 1);
+    shot(*ed, dir, "kits-2-micro");
+    turn(*ed->kits_, 1);
+    shot(*ed, dir, "kits-3-kit");
+    turn(*ed->kits_, 1);
+    shot(*ed, dir, "kits-4-over-header");
+    turn(*ed->kits_, 2);
+    shot(*ed, dir, "kits-5-surge");
+    turn(*ed->kits_, -1);
+    shot(*ed, dir, "kits-6-back");
+    for (int i = 0; i < 30; ++i) turn(*ed->kits_, 1);
+    shot(*ed, dir, "kits-7-end");
+    ed->make_->setMode(PluginProcessor::MAKE_DRUMS);
+    show(PluginEditor::V_MAKE);
+    shot(*ed, dir, "make-0");
+    push(*ed->make_, 0);
+    turn(*ed->make_, 2);
+    push(*ed->make_, 0);
+    turn(*ed->make_, 2);
+    push(*ed->make_, 0);
+    shot(*ed, dir, "make-1-picked");
+    push(*ed->make_, 1);
+    shot(*ed, dir, "make-2-folder-picked");
+    show(PluginEditor::V_KITS);
+    ed->make_->setMode(PluginProcessor::MAKE_MICRO);
+    show(PluginEditor::V_MAKE);
+    shot(*ed, dir, "make-3-micro");
+#elif SCREENS_MOD_hypha
+    show(PluginEditor::V_PACKS);
+    shot(*ed, dir, "packs-0");
+    turn(*ed->packs_, -1);
+    shot(*ed, dir, "packs-1-make");
+    turn(*ed->packs_, 2);
+    shot(*ed, dir, "packs-2-broken");
+    turn(*ed->packs_, 1);
+    shot(*ed, dir, "packs-3-forest");
+    turn(*ed->packs_, 1);
+    shot(*ed, dir, "packs-4-long");
+    button(*ed->packs_, 7);
+    shot(*ed, dir, "packs-5-armed");
+    show(PluginEditor::V_MAKE);
+    shot(*ed, dir, "make-0");
+    push(*ed->make_, 0);
+    turn(*ed->make_, 2);
+    push(*ed->make_, 0);
+    turn(*ed->make_, 2);
+    push(*ed->make_, 0);
+    shot(*ed, dir, "make-1-picked");
+    turnEnc(*ed->make_, 3, -5);  // fragments
+    push(*ed->make_, 3);         // a settings encoder's push does nothing
+    shot(*ed, dir, "make-2-fragments");
+    push(*ed->make_, 1);
+    turn(*ed->make_, -20);
+    push(*ed->make_, 0);
+    turn(*ed->make_, 1);
+    push(*ed->make_, 0);  // pads/
+    turn(*ed->make_, 1);
+    push(*ed->make_, 0);
+    turn(*ed->make_, -1);
+    push(*ed->make_, 0);  // up
+    turn(*ed->make_, 1);
+    push(*ed->make_, 0);  // top.wav: 7+ picks
+    shot(*ed, dir, "make-3-many");
+    show(PluginEditor::V_PACKS);
+    turn(*ed->packs_, 20);
+    button(*ed->packs_, 7);
+    button(*ed->packs_, 7);
+    shot(*ed, dir, "packs-6-deleted");
+    emptyFolder("/tmp/BOOT/hypha/packs");
+    show(PluginEditor::V_MAIN);
+    show(PluginEditor::V_PACKS);
+    shot(*ed, dir, "packs-7-empty");
+#elif SCREENS_MOD_spore
+    show(PluginEditor::V_MAPS);
+    shot(*ed, dir, "maps-0");
+    turn(*ed->maps_, -1);
+    shot(*ed, dir, "maps-1-make");
+    turn(*ed->maps_, 2);
+    shot(*ed, dir, "maps-2-bell");
+    turn(*ed->maps_, 1);
+    shot(*ed, dir, "maps-3-sub");
+    button(*ed->maps_, 7);
+    shot(*ed, dir, "maps-4-armed");
+    button(*ed->maps_, 7);
+    shot(*ed, dir, "maps-5-deleted");
+    show(PluginEditor::V_MAKE);
+    shot(*ed, dir, "make-0");
+    push(*ed->make_, 0);  // drums/
+    turn(*ed->make_, 2);
+    push(*ed->make_, 0);  // pick one
+    shot(*ed, dir, "make-1-picked");
+    turn(*ed->make_, 2);
+    push(*ed->make_, 0);  // another replaces it
+    push(*ed->make_, 1);  // encoder 2 is a setting: its push does nothing
+    shot(*ed, dir, "make-2-replaced");
+    turnEnc(*ed->make_, 1, -3);
+    turnEnc(*ed->make_, 2, 2);
+    turnEnc(*ed->make_, 3, 5);
+    shot(*ed, dir, "make-3-settings");
+    push(*ed->make_, 0);  // unpick
+    shot(*ed, dir, "make-4-unpicked");
+    emptyFolder("/tmp/BOOT/spore/maps");
+    show(PluginEditor::V_MAIN);
+    show(PluginEditor::V_MAPS);
+    shot(*ed, dir, "maps-6-empty");
+#elif SCREENS_MOD_trip
+    show(PluginEditor::V_PACKS);
+    shot(*ed, dir, "packs-0");
+    turn(*ed->packs_, -1);
+    shot(*ed, dir, "packs-1-make");
+    turn(*ed->packs_, 2);
+    shot(*ed, dir, "packs-2-first");
+    turn(*ed->packs_, 1);
+    shot(*ed, dir, "packs-3-second");
+    turn(*ed->packs_, 1);
+    shot(*ed, dir, "packs-4-third");
+    button(*ed->packs_, 7);
+    shot(*ed, dir, "packs-6-delete-armed");
+    button(*ed->packs_, 7);
+    shot(*ed, dir, "packs-7-deleted");
+    emptyFolder("/tmp/BOOT/trip/packs");
+    show(PluginEditor::V_MAIN);
+    show(PluginEditor::V_PACKS);
+    shot(*ed, dir, "packs-5-empty");
+#endif
+    delete ed;
+    delete proc;
+    return 0;
+}
