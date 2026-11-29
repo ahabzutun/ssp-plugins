@@ -190,7 +190,7 @@ void WireView::drawPanel(Graphics& g, const kette::Graph& graph, const PluginPro
     g.drawText("WIRES", 730, 8, 130, 40, Justification::left);
     g.setColour(Colours::grey);
     g.setFont(Font(FontOptions(22, Font::plain)));
-    g.drawText(info.name, 860, 8, 620, 40, Justification::left, true);
+    g.drawText(info.name, 860, 8, 370, 40, Justification::left, true);  // ends before the CPU meter (x 1240+)
 
     // the selected wire in words
     g.setColour(Colours::white);

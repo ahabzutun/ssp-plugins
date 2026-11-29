@@ -53,8 +53,10 @@ protected:
     // BaseViewEditor::drawView draws the current view, and JUCE paints it again as a visible child:
     // every view was drawn twice per frame. Here only the child paint draws it.
     void drawView(Graphics& g) override { ssp::BaseEditor::drawView(g); }
-    // the CPU meter in the title line, over every view (left of the SURGE / kit panel at x 910)
-    void paintOverChildren(Graphics& g) override { drawCpuMeter(g, processor_.cpuMeter(), 890); }
+    // the CPU meter in the title line, over every view. Main view: left of the SURGE title;
+    // elsewhere where the other modules have it (the WIRES / BOX titles start at x 730, under the
+    // main view's spot)
+    void paintOverChildren(Graphics& g) override { drawCpuMeter(g, processor_.cpuMeter(), view_ == V_MAIN ? 890 : 1490); }
     void setView(unsigned newView) override;
     void onRightShiftButton(bool v) override;
     void onLeftShiftButton(bool v) override;

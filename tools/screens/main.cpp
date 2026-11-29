@@ -40,6 +40,19 @@ static void emptyFolder(const char* path) {
     File(path).createDirectory();
 }
 
+// Feeds the CPU meter blocks that take as long as they last (peak 100 %) and some idle ones, so it
+// shows its widest text. Needs the meter to have seen a quarter second of blocks.
+[[maybe_unused]] static void busyMeter(CpuMeter& m) {
+    m.prepare(48000.0);
+    for (int i = 0; i < 400; ++i) {
+        CpuMeter::Scope s(m, 64);  // 1.33 ms of audio
+        if (i % 20 == 0) {
+            const auto end = CpuMeter::Clock::now() + std::chrono::microseconds(1400);
+            while (CpuMeter::Clock::now() < end) {}
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     ScopedJuceInitialiser_GUI gui;
     const String dir = argc > 1 ? argv[1] : "/tmp/screens/out";
@@ -103,6 +116,16 @@ int main(int argc, char** argv) {
     button(*ed->kits_, 7);
     button(*ed->kits_, 7);
     shot(*ed, dir, "kits-4-deleted");
+    // title lines with a kit and a busy CPU meter (its widest text): main, WIRES, BOX
+    ed->processor_.loadKitAsync("/tmp/BOOT/surge/kits/rust kit");
+    Thread::sleep(1000);
+    busyMeter(const_cast<CpuMeter&>(ed->processor_.cpuMeter()));
+    show(PluginEditor::V_MAIN);
+    shot(*ed, dir, "title-main");
+    show(PluginEditor::V_WIRES);
+    shot(*ed, dir, "title-wires");
+    show(PluginEditor::V_BOX);
+    shot(*ed, dir, "title-box");
     emptyFolder("/tmp/BOOT/surge/kits");
     show(PluginEditor::V_MAIN);
     show(PluginEditor::V_KITS);

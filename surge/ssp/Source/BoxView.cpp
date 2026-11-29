@@ -105,7 +105,7 @@ void BoxView::drawView(Graphics& g) {
     g.drawText("BOX " + String(box_ + 1), 730, 8, 150, 40, Justification::left);
     g.setColour(Colours::grey);
     g.setFont(Font(FontOptions(22, Font::plain)));
-    g.drawText(shortSample(info, box_), 880, 8, 600, 40, Justification::left, true);
+    g.drawText(shortSample(info, box_), 880, 8, 350, 40, Justification::left, true);  // ends before the CPU meter (x 1240+)
 
     // all eight boxes, the chosen one outlined (4 x 150 px from x 16 end at 616)
     for (int b = 0; b < kBoxes; ++b) {
