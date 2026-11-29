@@ -50,10 +50,18 @@ A **drum** module plays through [`common/drumio`](common/drumio/): one shared cl
 Clock input, auto), mode (sequencer / triggers / both), MIDI notes (drum map or pitched, control
 notes) and trigger inputs, as in Surge and Frond. Its README shows the few lines a plugin needs.
 
-Every module shares [`common/sspkit`](common/sspkit/) (the state link for the Pi's grid macros, the
-CPU meter, the screen repaint gate) and [`common/audio`](common/audio/) (WAV reading/writing, file
-helpers), and the cross-compile toolchain in `common/toolchain`. Fix a shared thing there once, not
-in each module.
+Every module shares:
+
+| folder | what |
+|---|---|
+| [`common/sspkit`](common/sspkit/) | the screen repaint gate, CPU meter, browser and maker screens (`ListBrowser`, `WavPicker`), state link for the Pi's grid macros, hand-over to the audio thread, MIDI by name, housekeeping |
+| [`common/audio`](common/audio/) | WAV reading / writing, file helpers |
+| `common/cmake` | `ssp-plugin.cmake` (the framework, Surge's core, `ssp_plugin(...)`: a module's `ssp/CMakeLists.txt` lists only its own sources), `desktop.cmake` |
+| `common/scripts` | `build-ssp.sh`, `deploy.sh` (each module's `scripts/` call them with its name) |
+| `common/toolchain` | the cross-compile toolchain (each module's `toolchain/` links to it) |
+| [`tools/screens`](tools/screens/) | renders a module's screens on the Mac, to check UI changes |
+
+Fix a shared thing there once, not in each module.
 
 ## Credits
 

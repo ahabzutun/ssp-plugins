@@ -37,12 +37,7 @@ kitSlot_.apply([this](kette::Kit* k) { player_.setKit(k); });  // nothing may re
 sspkit::ShiftKeys shift_;  // onRightShiftButton: if (!shift_.right(v)) return;
 ```
 
-Use it from a module's `ssp/CMakeLists.txt`, after `juce_add_plugin`:
-
-```cmake
-include(${CMAKE_CURRENT_SOURCE_DIR}/../../common/sspkit/sspkit.cmake)
-sspkit_add(MYPLUGIN)
-```
+`ssp_plugin(...)` in `common/cmake/ssp-plugin.cmake` adds it to every module (`sspkit_add`).
 
 ## Repaint gate
 

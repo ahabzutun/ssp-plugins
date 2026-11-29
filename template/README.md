@@ -23,7 +23,7 @@ the sound with your module's own and grow the rest.
 | `core/` | the engine and the content (`Sound.h`: load, make): plain C++17, no JUCE, no SSP; real-time safe |
 | `desktop/` | native tests (`<name>-tests`) and an offline renderer (`<name>-render`, optionally with a sound) |
 | `ssp/` | the plugin on TheTechnobear's framework: processor, editor, sound browser, maker, compact editor, entry points |
-| `scripts/` | `test.sh`, `build-ssp.sh`, `deploy.sh` |
+| `scripts/` | `test.sh`; `build-ssp.sh`, `deploy.sh` (call `common/scripts` with the module's name) |
 | `toolchain/` | cross-compile from macOS (a link to `common/toolchain`) |
 
 Shared code it uses, never copies (see `common/sspkit/README.md`):
@@ -39,6 +39,8 @@ Shared code it uses, never copies (see `common/sspkit/README.md`):
 | `common/sspkit` `Housekeeper`, `MidiByName`, `ShiftKeys` | 100 ms housekeeping, MIDI reconnect by name, shift buttons |
 | `common/audio` (`ahz`) | WAV reading / writing, files |
 
-It builds against `../surge/core` (`kette_core`: `kette::Rng`, and it brings `common/audio`) and
-TheTechnobear's SSP checkout next to the repository; `KETTE_ROOT` and `TB_SSP_ROOT` override both.
+Its `ssp/CMakeLists.txt` and `desktop/CMakeLists.txt` list only the module's own parts; the rest is
+`common/cmake` (`ssp_plugin(...)`, `desktop.cmake`): TheTechnobear's SSP checkout next to the
+repository and Surge's core (`kette_core`: `kette::Rng`, and it brings `common/audio`);
+`TB_SSP_ROOT` and `KETTE_ROOT` override both.
 `tools/screens/render.sh template` draws its screens on the Mac.
