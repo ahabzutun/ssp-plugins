@@ -8,6 +8,9 @@
 #include <atomic>
 #include <thread>
 
+#include "HandOver.h"
+#include "Housekeeper.h"
+#include "MidiByName.h"
 #include "StateLink.h"
 #include "frond/Engine.h"
 #include "frond/Kits.h"
@@ -294,10 +297,8 @@ private:
     void applyPendingKit();
     bool loadKitByName(const String& name);
     static String uniqueKitName(String base);
-    // kit hand-over: worker -> pendingKit_ -> audio (activeKit_) -> retired_ -> worker frees it
-    std::atomic<kette::Kit*> pendingKit_{ nullptr };
-    std::atomic<kette::Kit*> retired_[4] = {};
-    kette::Kit* activeKit_ = nullptr;  // audio thread only
+    // kit hand-over, worker -> audio thread, never freed there (common/sspkit/HandOver.h)
+    sspkit::HandOver<kette::Kit> kitSlot_;  // common/sspkit/HandOver.h
     std::thread loader_, maker_;
     std::mutex loaderMutex_;  // loads come from the UI, the maker and the state link
     std::atomic<bool> making_{ false };
@@ -306,13 +307,11 @@ private:
     MakeInfo make_;  // guarded by infoMutex_
     std::atomic<int> auditionSlot_{ 0 };
     void writeDebugState();
-    std::thread house_;
+    sspkit::Housekeeper house_;  // common/sspkit/Housekeeper.h
     std::atomic<bool> quit_{ false };
 
     // MIDI input by name: ALSA ids ("24-0") change when USB devices come up in another order
-    static String midiInNameFor(const String& id);
-    static String midiInIdFor(const String& name);
-    String midiInName_;
+    sspkit::MidiByName midiIn_;  // common/sspkit/MidiByName.h
 
     frond::Engine engine_;
     float sampleRate_ = 48000.0f;

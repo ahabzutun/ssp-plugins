@@ -21,8 +21,6 @@ constexpr int kMaxEvents = 512;
 
 const char* kPackTag = "SCHWARM_PACK";
 const char* kPhraseTag = "SCHWARM_PHRASE";
-const char* kMidiInTag = "MIDI_IN";           // written by ssp::BaseProcessor
-const char* kMidiInNameTag = "MIDI_IN_NAME";  // added here
 
 bool edge(float v, bool& high) {
     if (!high && v > kTrigThreshold) {
@@ -47,13 +45,9 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     events_.reserve(kMaxEvents);
     init();
     midiTransportInput(true);  // MIDI start (e.g. I2M.START) resets; off by default in the base class
-    house_ = std::thread([this] {
-        int tick = 0;
-        while (!quit_.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            releaseTriggers();
-            if (++tick % 20 == 0 && !quit_.load()) housekeeping();
-        }
+    house_.start(100, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        releaseTriggers();
+        if (tick % 20 == 0) housekeeping();
     });
     StateLink::Hooks hooks;
     hooks.current = [this] {
@@ -98,13 +92,10 @@ bool PluginProcessor::loadPackByName(const String& name) {
 PluginProcessor::~PluginProcessor() {
     if (stateLink_) stateLink_->stop();  // no more loads from the Pi; destroyed after the loaders are joined
     quit_.store(true);
-    if (house_.joinable()) house_.join();
+    house_.stop();
     if (maker_.joinable()) maker_.join();
     if (loader_.joinable()) loader_.join();
     // audio has stopped by now: free whatever is left in the hand-over chain
-    delete pendingPack_.exchange(nullptr);
-    for (auto& slot : retired_) delete slot.exchange(nullptr);
-    delete activePack_;
 }
 
 PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
@@ -392,9 +383,8 @@ void PluginProcessor::loadPackJob(String folder) {
     }
 
     // free packs the audio thread has handed back, then publish (nullptr clears the pack)
-    for (auto& slot : retired_) delete slot.exchange(nullptr, std::memory_order_acq_rel);
     Pack* publish = pack ? pack.release() : new Pack();  // an empty pack = silence
-    delete pendingPack_.exchange(publish, std::memory_order_acq_rel);
+    packSlot_.offer(publish);  // frees what came back, then publishes
 
     fprintf(stderr, "hypha: loaded '%s': %d fragments, %.1f s%s%s\n", folder.toRawUTF8(), done.fragments,
             done.seconds, done.status.isEmpty() ? "" : ", error: ", done.status.toRawUTF8());
@@ -406,18 +396,10 @@ void PluginProcessor::loadPackJob(String folder) {
 }
 
 void PluginProcessor::applyPendingPack() {
-    Pack* p = pendingPack_.exchange(nullptr, std::memory_order_acq_rel);
-    if (!p) return;
-    engine_.setPack(p->fragments.empty() ? nullptr : p);  // the engine stops reading the old pack here
-    engineFragments_.store(int(p->fragments.size()), std::memory_order_relaxed);
-    Pack* old = activePack_;
-    activePack_ = p;
-    if (!old) return;
-    for (auto& slot : retired_) {  // never free on the audio thread
-        Pack* expected = nullptr;
-        if (slot.compare_exchange_strong(expected, old, std::memory_order_acq_rel)) return;
-    }
-    // all slots full (several loads while audio stalled): leak rather than block
+    packSlot_.apply([this](schwarm::Pack* p) {  // then the old one is parked, never freed here
+        engine_.setPack(p->fragments.empty() ? nullptr : p);  // the engine stops reading the old pack here
+        engineFragments_.store(int(p->fragments.size()), std::memory_order_relaxed);
+    });
 }
 
 // ---- state ----
@@ -432,31 +414,13 @@ void PluginProcessor::customFromXml(XmlElement* xml) {
     loadPackAsync(xml->getStringAttribute(kPackTag));
 }
 
-String PluginProcessor::midiInNameFor(const String& id) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.identifier == id) return d.name;
-    return {};
-}
-
-String PluginProcessor::midiInIdFor(const String& name) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.name == name) return d.identifier;
-    return {};
-}
-
 void PluginProcessor::midiToXml(XmlElement* xml) {
     BaseProcessor::midiToXml(xml);
-    const String name = midiInNameFor(String(getMidiInId()));
-    xml->setAttribute(kMidiInNameTag, name.isNotEmpty() ? name : midiInName_);
+    midiIn_.toXml(xml, String(getMidiInId()));
 }
 
 void PluginProcessor::midiFromXml(XmlElement* xml) {
-    const String id = xml->getStringAttribute(kMidiInTag);
-    midiInName_ = xml->getStringAttribute(kMidiInNameTag);
-    if (id.isNotEmpty() && midiInName_.isNotEmpty() && midiInNameFor(id) != midiInName_) {
-        const String now = midiInIdFor(midiInName_);
-        if (now.isNotEmpty()) xml->setAttribute(kMidiInTag, now);
-    }
+    midiIn_.fromXml(xml);  // points MIDI_IN at the id the remembered device has now
     BaseProcessor::midiFromXml(xml);
 }
 
@@ -478,7 +442,7 @@ void PluginProcessor::writeDebugState() {
     t << "\noutputs patched:";
     for (int i = 0; i < O_MAX; ++i)
         if (isOutputEnabled(i)) t << " " << getOutputBusName(i);
-    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel()
+    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiIn_.name() << ")  channel " << midiChannel()
       << "  clock input " << int(midiClockInput()) << "  transport input " << int(midiTransportInput())
       << "  clock ticks received " << int(midiClockSeen_.exchange(0)) << "  Clock setting "
       << int(val(params_.clockSrc) + 0.5f) << "\n";
@@ -537,16 +501,8 @@ void PluginProcessor::housekeeping() {
         writeRecording();
         recState_.store(0);
     }
-    const String id(getMidiInId());
-    if (id.isEmpty()) return;
-    const String name = midiInNameFor(id);
-    if (name.isNotEmpty()) {
-        midiInName_ = name;
-        return;
-    }
-    if (midiInName_.isEmpty()) return;
-    const String now = midiInIdFor(midiInName_);
-    if (now.isNotEmpty() && now != id) setMidiInDevice(now.toStdString());
+    const String to = midiIn_.reconnect(String(getMidiInId()));
+    if (to.isNotEmpty()) setMidiInDevice(to.toStdString());
 }
 
 // ---- UI ----

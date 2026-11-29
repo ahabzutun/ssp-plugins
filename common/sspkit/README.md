@@ -8,7 +8,31 @@ SSP-side code shared by every module in this repository. One copy here; modules 
 | `CpuMeter.h` | processBlock time / block duration, 1 s average + 2 s peak, drawn in the title line |
 | `EditorGate.h` | the repaint gate around the editor (include in `SSPApi.cpp` only, after `SSPApi.h`) and `GatedPluginInterface` |
 | `GateClient.h` | what an editor tells the gate (`minFrameMs`, `changedSinceLastPaint`, `overlay`, `drawGL`), `ParamWatch`, frame counters |
+| `Housekeeper.h` | the plugin's own housekeeping thread (`start(periodMs, fn(tick))`, `stop()` wakes and joins at once) |
+| `MidiByName.h` | MIDI input by name: `toXml` / `fromXml` around the base class's, `reconnect(id)` every 2 s |
+| `ShiftKeys.h` | the two shift buttons: `left(v)` / `right(v)` are true on a lone release (both together = MIDI learn) |
+| `HandOver.h` | kits / packs / maps from a worker to the audio thread: `offer(next)` on the worker, `apply(install)` on the audio thread; never frees or blocks there |
 | `sspkit.cmake` | `sspkit_add(<target>)`: include path + sources |
+
+`HandOver`, `ShiftKeys` and `Housekeeper` are plain C++ with tests (also under AddressSanitizer and
+ThreadSanitizer, and on the SSP): `cmake -S common/sspkit/tests -B build-sspkit -G Ninja && cmake
+--build build-sspkit && ./build-sspkit/sspkit-tests`.
+
+```cpp
+// PluginProcessor.h
+sspkit::Housekeeper house_;
+sspkit::MidiByName midiIn_;
+sspkit::HandOver<kette::Kit> kitSlot_;
+// constructor / destructor
+house_.start(100, [this](unsigned tick) { releaseTriggers(); if (tick % 20 == 0) housekeeping(); });
+stateLink_->stop(); house_.stop();
+// worker
+kitSlot_.offer(kit.release());
+// audio thread, at the top of processBlock
+kitSlot_.apply([this](kette::Kit* k) { player_.setKit(k); });  // nothing may read the old one after this
+// PluginEditor.h
+sspkit::ShiftKeys shift_;  // onRightShiftButton: if (!shift_.right(v)) return;
+```
 
 Use it from a module's `ssp/CMakeLists.txt`, after `juce_add_plugin`:
 

@@ -9,8 +9,6 @@
 
 namespace {
 
-const char* kMidiInTag = "MIDI_IN";           // written by ssp::BaseProcessor
-const char* kMidiInNameTag = "MIDI_IN_NAME";  // added here: reconnect by name
 
 constexpr float kXLo = 30.0f, kXHi = 16000.0f;
 constexpr float kAtkLo = 0.3f, kAtkHi = 200.0f;
@@ -43,12 +41,8 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     init();
     for (auto* p : getParameters()) p->addListener(this);
 
-    house_ = std::thread([this] {
-        int tick = 0;
-        while (!quit_.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            if (++tick % 20 == 0 && !quit_.load()) housekeeping();
-        }
+    house_.start(100, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        if (tick % 20 == 0) housekeeping();
     });
 
     // State link: lets the grid macros on the Pi snapshot and recall this module (StateLink.h).
@@ -70,7 +64,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
 PluginProcessor::~PluginProcessor() {
     if (stateLink_) stateLink_->stop();
     quit_.store(true);
-    if (house_.joinable()) house_.join();
+    house_.stop();
     for (auto* p : getParameters()) p->removeListener(this);
 }
 
@@ -234,47 +228,21 @@ void PluginProcessor::customToXml(XmlElement*) {
 void PluginProcessor::customFromXml(XmlElement*) {
 }
 
-String PluginProcessor::midiInNameFor(const String& id) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.identifier == id) return d.name;
-    return {};
-}
-
-String PluginProcessor::midiInIdFor(const String& name) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.name == name) return d.identifier;
-    return {};
-}
-
 void PluginProcessor::midiToXml(XmlElement* xml) {
     BaseProcessor::midiToXml(xml);
-    const String name = midiInNameFor(String(getMidiInId()));
-    xml->setAttribute(kMidiInNameTag, name.isNotEmpty() ? name : midiInName_);
+    midiIn_.toXml(xml, String(getMidiInId()));
 }
 
 void PluginProcessor::midiFromXml(XmlElement* xml) {
-    const String id = xml->getStringAttribute(kMidiInTag);
-    midiInName_ = xml->getStringAttribute(kMidiInNameTag);
-    if (id.isNotEmpty() && midiInName_.isNotEmpty() && midiInNameFor(id) != midiInName_) {
-        const String now = midiInIdFor(midiInName_);
-        if (now.isNotEmpty()) xml->setAttribute(kMidiInTag, now);
-    }
+    midiIn_.fromXml(xml);  // points MIDI_IN at the id the remembered device has now
     BaseProcessor::midiFromXml(xml);
 }
 
 // every 2 s: diagnostics; if the MIDI input's id has gone (USB re-enumerated), reconnect by name
 void PluginProcessor::housekeeping() {
     if (File("/tmp/thrum-debug").exists()) writeDebugState();
-    const String id(getMidiInId());
-    if (id.isEmpty()) return;
-    const String name = midiInNameFor(id);
-    if (name.isNotEmpty()) {
-        midiInName_ = name;
-        return;
-    }
-    if (midiInName_.isEmpty()) return;
-    const String now = midiInIdFor(midiInName_);
-    if (now.isNotEmpty() && now != id) setMidiInDevice(now.toStdString());
+    const String to = midiIn_.reconnect(String(getMidiInId()));
+    if (to.isNotEmpty()) setMidiInDevice(to.toStdString());
 }
 
 // From a shell on the SSP: touch /tmp/thrum-debug -> this file every 2 s; rm to stop.
@@ -303,7 +271,7 @@ void PluginProcessor::writeDebugState() {
         t << "screen: frames " << st.calls.exchange(0) << " painted " << st.painted.exchange(0) << " bar overlays "
           << st.overlays.exchange(0) << "\n";
     }
-    t << "MIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel() << "\n";
+    t << "MIDI in '" << String(getMidiInId()) << "' (" << midiIn_.name() << ")  channel " << midiChannel() << "\n";
     File("/tmp/thrum-state.txt").replaceWithText(t);
 }
 

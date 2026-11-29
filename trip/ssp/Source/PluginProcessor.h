@@ -10,6 +10,8 @@
 #include <thread>
 
 #include "CpuMeter.h"
+#include "Housekeeper.h"
+#include "MidiByName.h"
 #include "StateLink.h"
 #include "ssp/BaseProcessor.h"
 #include "trip/Engine.h"
@@ -168,12 +170,10 @@ private:
     void housekeeping();
     void releaseTriggers();
     void writeDebugState();
-    std::thread house_;
+    sspkit::Housekeeper house_;  // common/sspkit/Housekeeper.h
     std::atomic<bool> quit_{ false };
 
-    static String midiInNameFor(const String& id);
-    static String midiInIdFor(const String& name);
-    String midiInName_;
+    sspkit::MidiByName midiIn_;  // common/sspkit/MidiByName.h
 
     trip::Engine engine_;
     float sampleRate_ = 48000.0f;

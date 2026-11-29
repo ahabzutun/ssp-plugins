@@ -221,25 +221,9 @@ void PluginEditor::setView(unsigned newView) {
     repaint();
 }
 
-// True on a release that should act: its press was seen here not long ago, and the other shift
-// button was not held at any point in between (both together open / close MIDI learn).
-bool PluginEditor::shiftAct(double& mine, double other, bool v) {
-    const double now = Time::getMillisecondCounterHiRes() / 1000.0;
-    const bool otherHeld = other > 0.0 && now - other < kShiftHoldS;
-    if (v) {
-        shiftCombo_ = otherHeld;
-        mine = now;
-        return false;
-    }
-    const bool act = mine > 0.0 && now - mine < kShiftHoldS && !shiftCombo_ && !otherHeld;
-    mine = 0.0;
-    if (!otherHeld) shiftCombo_ = false;
-    return act;
-}
-
 void PluginEditor::onRightShiftButton(bool v) {
     ssp::BaseEditor::onRightShiftButton(v);  // button highlight only
-    if (!shiftAct(rsAt_, lsAt_, v)) return;  // act on a lone release
+    if (!shift_.right(v)) return;  // act on a lone release
     if (view_ == V_PACKS)
         packs_->loadSelected();  // goes back to the main view, or on to the maker
     else if (view_ == V_MAKE)
@@ -250,7 +234,7 @@ void PluginEditor::onRightShiftButton(bool v) {
 
 void PluginEditor::onLeftShiftButton(bool v) {
     ssp::BaseEditor::onLeftShiftButton(v);
-    if (!shiftAct(lsAt_, rsAt_, v)) return;
+    if (!shift_.left(v)) return;
     if (view_ == V_PACKS) setView(V_MAIN);
     else if (view_ == V_MAKE) setView(V_PACKS);
 }

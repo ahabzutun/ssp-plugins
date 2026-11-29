@@ -13,8 +13,6 @@ namespace {
 constexpr float kTrigThreshold = 0.2f;   // ~1 V on the SSP's ±5 V range (1.0 = 5 V)
 constexpr float kTrigHysteresis = 0.1f;  // falls below this to re-arm
 
-const char* kMidiInTag = "MIDI_IN";           // written by ssp::BaseProcessor
-const char* kMidiInNameTag = "MIDI_IN_NAME";  // added here: reconnect by name
 const char* kMapTag = "SPORE_MAP";            // path of the loaded .utu ("" = built-in)
 const char* kFrozenTag = "SPORE_FROZEN";        // the frozen spectrum: 64 freqs, 64 amps, 64 bandwidths
 
@@ -55,19 +53,15 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     midiTransportInput(true);  // MIDI start restarts the pulse clock
 
     // the built-in map, so Spore sounds before anything is loaded
-    activeMap_ = new spore::Map(spore::makeHarmonicMap());
-    engine_.setMap(activeMap_);
-    info_.lanes = activeMap_->lanes;
-    info_.seconds = activeMap_->duration();
-    info_.fundamental = activeMap_->fundamental;
+    mapSlot_.setInitial(new spore::Map(spore::makeHarmonicMap()));
+    engine_.setMap(mapSlot_.active());
+    info_.lanes = mapSlot_.active()->lanes;
+    info_.seconds = mapSlot_.active()->duration();
+    info_.fundamental = mapSlot_.active()->fundamental;
 
-    house_ = std::thread([this] {
-        int tick = 0;
-        while (!quit_.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            releaseTriggers();
-            if (++tick % 20 == 0 && !quit_.load()) housekeeping();
-        }
+    house_.start(100, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        releaseTriggers();
+        if (tick % 20 == 0) housekeeping();
     });
 
     // State link: lets the grid macros on the Pi snapshot and recall this module (StateLink.h).
@@ -93,7 +87,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
 PluginProcessor::~PluginProcessor() {
     if (stateLink_) stateLink_->stop();
     quit_.store(true);
-    if (house_.joinable()) house_.join();
+    house_.stop();
     {
         std::lock_guard<std::mutex> guard(makerMutex_);
         if (maker_.joinable()) maker_.join();  // the analysis sees quit_ and stops
@@ -106,9 +100,6 @@ PluginProcessor::~PluginProcessor() {
         std::lock_guard<std::mutex> guard(loaderMutex_);
         if (loader_.joinable()) loader_.join();
     }
-    delete pendingMap_.exchange(nullptr);
-    for (auto& slot : retired_) delete slot.exchange(nullptr);
-    delete activeMap_;
 }
 
 PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
@@ -372,8 +363,7 @@ void PluginProcessor::loadMapJob(String path) {
     }
 
     // free maps the audio thread has handed back, then publish
-    for (auto& slot : retired_) delete slot.exchange(nullptr, std::memory_order_acq_rel);
-    if (map) delete pendingMap_.exchange(map.release(), std::memory_order_acq_rel);
+    mapSlot_.offer(map.release());  // frees what came back, then publishes
 
     fprintf(stderr, "spore: map '%s': %d lanes, %.1f s%s%s\n", path.toRawUTF8(), done.lanes, done.seconds,
             done.status.isEmpty() ? "" : ", ", done.status.toRawUTF8());
@@ -386,17 +376,9 @@ void PluginProcessor::loadMapJob(String path) {
 }
 
 void PluginProcessor::applyPendingMap() {
-    spore::Map* m = pendingMap_.exchange(nullptr, std::memory_order_acq_rel);
-    if (!m) return;
-    engine_.setMap(m);  // the engine stops reading the old map here
-    spore::Map* old = activeMap_;
-    activeMap_ = m;
-    if (!old) return;
-    for (auto& slot : retired_) {  // never free on the audio thread
-        spore::Map* expected = nullptr;
-        if (slot.compare_exchange_strong(expected, old, std::memory_order_acq_rel)) return;
-    }
-    // all slots full (several loads while audio stalled): leak rather than block
+    mapSlot_.apply([this](spore::Map* m) {  // then the old one is parked, never freed here
+        engine_.setMap(m);  // the engine stops reading the old map here
+    });
 }
 
 PluginProcessor::MapInfo PluginProcessor::mapInfo() const {
@@ -568,47 +550,21 @@ void PluginProcessor::customFromXml(XmlElement* xml) {
     }
 }
 
-String PluginProcessor::midiInNameFor(const String& id) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.identifier == id) return d.name;
-    return {};
-}
-
-String PluginProcessor::midiInIdFor(const String& name) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.name == name) return d.identifier;
-    return {};
-}
-
 void PluginProcessor::midiToXml(XmlElement* xml) {
     BaseProcessor::midiToXml(xml);
-    const String name = midiInNameFor(String(getMidiInId()));
-    xml->setAttribute(kMidiInNameTag, name.isNotEmpty() ? name : midiInName_);
+    midiIn_.toXml(xml, String(getMidiInId()));
 }
 
 void PluginProcessor::midiFromXml(XmlElement* xml) {
-    const String id = xml->getStringAttribute(kMidiInTag);
-    midiInName_ = xml->getStringAttribute(kMidiInNameTag);
-    if (id.isNotEmpty() && midiInName_.isNotEmpty() && midiInNameFor(id) != midiInName_) {
-        const String now = midiInIdFor(midiInName_);
-        if (now.isNotEmpty()) xml->setAttribute(kMidiInTag, now);
-    }
+    midiIn_.fromXml(xml);  // points MIDI_IN at the id the remembered device has now
     BaseProcessor::midiFromXml(xml);
 }
 
 // every 2 s: diagnostics; if the MIDI input's id has gone (USB re-enumerated), reconnect by name
 void PluginProcessor::housekeeping() {
     if (File("/tmp/spore-debug").exists()) writeDebugState();
-    const String id(getMidiInId());
-    if (id.isEmpty()) return;
-    const String name = midiInNameFor(id);
-    if (name.isNotEmpty()) {
-        midiInName_ = name;
-        return;
-    }
-    if (midiInName_.isEmpty()) return;
-    const String now = midiInIdFor(midiInName_);
-    if (now.isNotEmpty() && now != id) setMidiInDevice(now.toStdString());
+    const String to = midiIn_.reconnect(String(getMidiInId()));
+    if (to.isNotEmpty()) setMidiInDevice(to.toStdString());
 }
 
 // From a shell on the SSP: touch /tmp/spore-debug -> this file every 2 s; rm to stop.
@@ -625,7 +581,7 @@ void PluginProcessor::writeDebugState() {
     t << "\noutputs patched:";
     for (int i = 0; i < O_MAX; ++i)
         if (isOutputEnabled(unsigned(i))) t << " " << getOutputBusName(i);
-    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel() << "\n";
+    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiIn_.name() << ")  channel " << midiChannel() << "\n";
     t << "pulse clock " << int(activeClock()) << " (0 internal 1 clock in 2 midi)  pulses fired " << int(pulsesFired_.load()) << "\n";
     {
         Snapshot sn;
@@ -873,7 +829,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
         if (tl.isLocked()) {
             snap_.lanes = engine_.lanes();
             snap_.playhead = engine_.playhead();
-            snap_.duration = activeMap_ ? activeMap_->duration() : 0.0f;
+            snap_.duration = mapSlot_.active() ? mapSlot_.active()->duration() : 0.0f;
             snap_.envelope = engine_.envelope();
             snap_.gate = engine_.gateHigh();
             snap_.quad = s.quad;

@@ -10,8 +10,6 @@ constexpr float kTrigThreshold = 0.2f;   // ~1 V on the SSP's ±5 V range (1.0 =
 constexpr float kTrigHysteresis = 0.1f;  // falls below this to re-arm
 constexpr int kMidiTicksPerStep = 6;     // 24 PPQN, 16th-note steps
 
-const char* kMidiInTag = "MIDI_IN";           // written by ssp::BaseProcessor
-const char* kMidiInNameTag = "MIDI_IN_NAME";  // added here: reconnect by name
 const char* kStateTag = "TMPL_STATE";         // example of plugin state outside the parameters
 
 bool edge(float v, bool& high) {
@@ -37,13 +35,9 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     init();
     midiTransportInput(true);  // MIDI start resets (off by default in the base class)
 
-    house_ = std::thread([this] {
-        int tick = 0;
-        while (!quit_.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            releaseTriggers();
-            if (++tick % 20 == 0 && !quit_.load()) housekeeping();
-        }
+    house_.start(100, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        releaseTriggers();
+        if (tick % 20 == 0) housekeeping();
     });
 
     // State link: lets the grid macros on the Pi snapshot and recall this module (StateLink.h).
@@ -66,7 +60,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
 PluginProcessor::~PluginProcessor() {
     if (stateLink_) stateLink_->stop();
     quit_.store(true);
-    if (house_.joinable()) house_.join();
+    house_.stop();
 }
 
 PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
@@ -164,47 +158,21 @@ void PluginProcessor::customFromXml(XmlElement* xml) {
     (void)xml->getIntAttribute(kStateTag, 1);
 }
 
-String PluginProcessor::midiInNameFor(const String& id) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.identifier == id) return d.name;
-    return {};
-}
-
-String PluginProcessor::midiInIdFor(const String& name) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.name == name) return d.identifier;
-    return {};
-}
-
 void PluginProcessor::midiToXml(XmlElement* xml) {
     BaseProcessor::midiToXml(xml);
-    const String name = midiInNameFor(String(getMidiInId()));
-    xml->setAttribute(kMidiInNameTag, name.isNotEmpty() ? name : midiInName_);
+    midiIn_.toXml(xml, String(getMidiInId()));
 }
 
 void PluginProcessor::midiFromXml(XmlElement* xml) {
-    const String id = xml->getStringAttribute(kMidiInTag);
-    midiInName_ = xml->getStringAttribute(kMidiInNameTag);
-    if (id.isNotEmpty() && midiInName_.isNotEmpty() && midiInNameFor(id) != midiInName_) {
-        const String now = midiInIdFor(midiInName_);
-        if (now.isNotEmpty()) xml->setAttribute(kMidiInTag, now);
-    }
+    midiIn_.fromXml(xml);  // points MIDI_IN at the id the remembered device has now
     BaseProcessor::midiFromXml(xml);
 }
 
 // every 2 s: diagnostics; if the MIDI input's id has gone (USB re-enumerated), reconnect by name
 void PluginProcessor::housekeeping() {
     if (File("/tmp/tmpl-debug").exists()) writeDebugState();
-    const String id(getMidiInId());
-    if (id.isEmpty()) return;
-    const String name = midiInNameFor(id);
-    if (name.isNotEmpty()) {
-        midiInName_ = name;
-        return;
-    }
-    if (midiInName_.isEmpty()) return;
-    const String now = midiInIdFor(midiInName_);
-    if (now.isNotEmpty() && now != id) setMidiInDevice(now.toStdString());
+    const String to = midiIn_.reconnect(String(getMidiInId()));
+    if (to.isNotEmpty()) setMidiInDevice(to.toStdString());
 }
 
 // From a shell on the SSP: touch /tmp/tmpl-debug -> this file every 2 s; rm to stop.
@@ -219,7 +187,7 @@ void PluginProcessor::writeDebugState() {
     t << "\noutputs patched:";
     for (int i = 0; i < O_MAX; ++i)
         if (isOutputEnabled(unsigned(i))) t << " " << getOutputBusName(i);
-    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel()
+    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiIn_.name() << ")  channel " << midiChannel()
       << "  clock input " << int(midiClockInput()) << "\n";
     t << "hits since last dump " << int(hitsSeen_.exchange(0)) << "\n";
     File("/tmp/tmpl-state.txt").replaceWithText(t);

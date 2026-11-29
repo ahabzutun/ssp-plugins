@@ -11,6 +11,9 @@
 #include <mutex>
 #include <thread>
 
+#include "HandOver.h"
+#include "Housekeeper.h"
+#include "MidiByName.h"
 #include "StateLink.h"
 #include "CpuMeter.h"
 #include "ssp/BaseProcessor.h"
@@ -212,18 +215,16 @@ private:
     void housekeeping();
     void releaseTriggers();
     void writeDebugState();
-    std::thread house_;
+    sspkit::Housekeeper house_;  // common/sspkit/Housekeeper.h
     std::atomic<bool> quit_{ false };
 
     // MIDI input by name: ALSA ids ("24-0") change when USB devices come up in another order
-    static String midiInNameFor(const String& id);
-    static String midiInIdFor(const String& name);
-    String midiInName_;
+    sspkit::MidiByName midiIn_;  // common/sspkit/MidiByName.h
 
     spore::Engine engine_;
     float sampleRate_ = 48000.0f;
 
-    // map hand-over: worker -> pendingMap_ -> audio (activeMap_) -> retired_ -> worker frees it
+    // map hand-over, worker -> audio thread, never freed there (common/sspkit/HandOver.h)
     void loadMapJob(String path);
     void applyPendingMap();
     void makeMapJob(String wav, spore::AnalyseSettings settings);
@@ -242,9 +243,7 @@ private:
     mutable std::mutex makeMutex_;
     MakeInfo make_;
     std::atomic<float> makeProgress_{ 0.0f };
-    std::atomic<spore::Map*> pendingMap_{ nullptr };
-    std::atomic<spore::Map*> retired_[4] = {};
-    spore::Map* activeMap_ = nullptr;  // audio thread only
+    sspkit::HandOver<spore::Map> mapSlot_;  // common/sspkit/HandOver.h
     std::thread loader_;
     std::mutex loaderMutex_;           // loadMapAsync is called from the UI and the state link
     mutable std::mutex infoMutex_;

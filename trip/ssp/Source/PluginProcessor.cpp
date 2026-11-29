@@ -24,8 +24,6 @@ constexpr int kGridNoteBase = 48;        // C3 (middle C = C4 = 60): 16 notes ju
 constexpr double kRollMs = 500.0;        // pack change: one slot every half second
 constexpr int kSyncBars[] = { 0, 1, 2, 4, 8, 16 };
 
-const char* kMidiInTag = "MIDI_IN";           // written by ssp::BaseProcessor
-const char* kMidiInNameTag = "MIDI_IN_NAME";  // added here: reconnect by name
 const char* kPackTag = "TRIP_PACK";
 
 bool edge(float v, bool& high) {
@@ -52,13 +50,9 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     init();
     midiTransportInput(true);  // MIDI start resets the room sync
 
-    house_ = std::thread([this] {
-        int tick = 0;
-        while (!quit_.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            releaseTriggers();
-            if (++tick % 20 == 0 && !quit_.load()) housekeeping();
-        }
+    house_.start(100, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        releaseTriggers();
+        if (tick % 20 == 0) housekeeping();
     });
     worker_ = std::thread([this] { worker(); });
 
@@ -92,7 +86,7 @@ PluginProcessor::~PluginProcessor() {
     makeCancel_.store(true);
     if (maker_.joinable()) maker_.join();
     if (worker_.joinable()) worker_.join();
-    if (house_.joinable()) house_.join();
+    house_.stop();
     job_.waiting.reset();
     crashlog::uninstall();
 }
@@ -541,47 +535,21 @@ void PluginProcessor::customFromXml(XmlElement* xml) {
     if (path.isNotEmpty()) loadPackAsync(path);
 }
 
-String PluginProcessor::midiInNameFor(const String& id) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.identifier == id) return d.name;
-    return {};
-}
-
-String PluginProcessor::midiInIdFor(const String& name) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.name == name) return d.identifier;
-    return {};
-}
-
 void PluginProcessor::midiToXml(XmlElement* xml) {
     BaseProcessor::midiToXml(xml);
-    const String name = midiInNameFor(String(getMidiInId()));
-    xml->setAttribute(kMidiInNameTag, name.isNotEmpty() ? name : midiInName_);
+    midiIn_.toXml(xml, String(getMidiInId()));
 }
 
 void PluginProcessor::midiFromXml(XmlElement* xml) {
-    const String id = xml->getStringAttribute(kMidiInTag);
-    midiInName_ = xml->getStringAttribute(kMidiInNameTag);
-    if (id.isNotEmpty() && midiInName_.isNotEmpty() && midiInNameFor(id) != midiInName_) {
-        const String now = midiInIdFor(midiInName_);
-        if (now.isNotEmpty()) xml->setAttribute(kMidiInTag, now);
-    }
+    midiIn_.fromXml(xml);  // points MIDI_IN at the id the remembered device has now
     BaseProcessor::midiFromXml(xml);
 }
 
 // every 2 s: diagnostics; if the MIDI input's id has gone (USB re-enumerated), reconnect by name
 void PluginProcessor::housekeeping() {
     if (File("/tmp/trip-debug").exists()) writeDebugState();
-    const String id(getMidiInId());
-    if (id.isEmpty()) return;
-    const String name = midiInNameFor(id);
-    if (name.isNotEmpty()) {
-        midiInName_ = name;
-        return;
-    }
-    if (midiInName_.isEmpty()) return;
-    const String now = midiInIdFor(midiInName_);
-    if (now.isNotEmpty() && now != id) setMidiInDevice(now.toStdString());
+    const String to = midiIn_.reconnect(String(getMidiInId()));
+    if (to.isNotEmpty()) setMidiInDevice(to.toStdString());
 }
 
 // From a shell on the SSP: touch /tmp/trip-debug -> this file every 2 s; rm to stop.
@@ -612,7 +580,7 @@ void PluginProcessor::writeDebugState() {
     t << "\noutputs patched:";
     for (int i = 0; i < O_MAX; ++i)
         if (isOutputEnabled(unsigned(i))) t << " " << getOutputBusName(i);
-    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel()
+    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiIn_.name() << ")  channel " << midiChannel()
       << "  grid notes " << (params_.gridNotes.getValue() > 0.5f ? "on" : "off") << "  prog change "
       << (params_.progChange.getValue() > 0.5f ? "on" : "off") << "\n";
     t << "notes C3-D#4 seen, by channel:";

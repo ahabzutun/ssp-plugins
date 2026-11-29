@@ -9,6 +9,9 @@
 #include "kette/Engine.h"
 #include "kette/Kit.h"
 #include "kette/Performer.h"
+#include "HandOver.h"
+#include "Housekeeper.h"
+#include "MidiByName.h"
 #include "StateLink.h"
 #include "CpuMeter.h"
 #include "drumio/DrumIO.h"
@@ -250,11 +253,9 @@ private:
     // so the device name is saved too and used to find the device again.
     // every 2 s on its own thread (the SSP host runs no JUCE message loop, so juce::Timer never fires)
     void housekeeping();
-    std::thread house_;
+    sspkit::Housekeeper house_;  // common/sspkit/Housekeeper.h
     std::atomic<bool> quit_{ false };
-    static String midiInNameFor(const String& id);
-    static String midiInIdFor(const String& name);
-    String midiInName_;
+    sspkit::MidiByName midiIn_;  // common/sspkit/MidiByName.h
 
     kette::Performer perf_;
     kette::Engine& engine_ = perf_.engine;
@@ -298,10 +299,8 @@ private:
     kette::Graph pendingGraph_;
     bool graphPending_ = false;
 
-    // kit hand-over: worker -> pendingKit_ -> audio (activeKit_) -> retired_ -> worker frees it
-    std::atomic<kette::Kit*> pendingKit_{ nullptr };
-    std::atomic<kette::Kit*> retired_[4] = {};
-    kette::Kit* activeKit_ = nullptr;  // audio thread only
+    // kit hand-over, worker -> audio thread, never freed there (common/sspkit/HandOver.h)
+    sspkit::HandOver<kette::Kit> kitSlot_;  // common/sspkit/HandOver.h
     std::thread loader_;
     std::mutex loaderMutex_;  // loadKitAsync is called from the UI, the MIDI input and the state link
     std::thread maker_;

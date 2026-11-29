@@ -4,6 +4,7 @@
 #include "KitBrowser.h"
 #include "MakeView.h"
 #include "GateClient.h"
+#include "ShiftKeys.h"
 #include "PluginProcessor.h"
 #include "ssp/editors/BaseEditor.h"
 #include "ssp/editors/BaseViewEditor.h"
@@ -103,12 +104,6 @@ private:
     std::shared_ptr<SoundView> sound_;
     std::shared_ptr<KitBrowser> kits_;
     std::shared_ptr<MakeView> make_;
-    // Both shift buttons together open / close the host's system screen; their releases must
-    // not also act here. A shift button counts as held only within kShiftHoldS of its press:
-    // the SSP forgets button states when a plugin's screen is hidden, so a release can get lost.
-    bool shiftAct(double& mine, double other, bool v);
-    double lsAt_ = 0.0, rsAt_ = 0.0;  // press time in seconds, 0 = up
-    bool shiftCombo_ = false;
-    static constexpr double kShiftHoldS = 5.0;
+    sspkit::ShiftKeys shift_;  // both together open the host's MIDI learn screen: act on a lone release
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };

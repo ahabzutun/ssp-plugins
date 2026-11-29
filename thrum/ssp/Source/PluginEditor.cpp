@@ -445,31 +445,15 @@ void PluginEditor::setView(unsigned newView) {
     repaint();
 }
 
-// True on a release that should act: its press was seen here not long ago, and the other shift
-// button was not held at any point in between (both together open / close MIDI learn).
-bool PluginEditor::shiftAct(double& mine, double other, bool v) {
-    const double now = Time::getMillisecondCounterHiRes() / 1000.0;
-    const bool otherHeld = other > 0.0 && now - other < kShiftHoldS;
-    if (v) {
-        shiftCombo_ = otherHeld;
-        mine = now;
-        return false;
-    }
-    const bool act = mine > 0.0 && now - mine < kShiftHoldS && !shiftCombo_ && !otherHeld;
-    mine = 0.0;
-    if (!otherHeld) shiftCombo_ = false;
-    return act;
-}
-
 void PluginEditor::onLeftShiftButton(bool v) {
     ssp::BaseEditor::onLeftShiftButton(v);  // button highlight only
-    if (!shiftAct(lsAt_, rsAt_, v)) return;  // act on a lone release
+    if (!shift_.left(v)) return;  // act on a lone release
     setView(view_ == V_MAIN ? V_ABOUT : V_MAIN);
 }
 
 void PluginEditor::onRightShiftButton(bool v) {
     ssp::BaseEditor::onRightShiftButton(v);
-    shiftAct(rsAt_, lsAt_, v);  // only tracked, for the both-shifts combination (no browser in Thrum)
+    shift_.right(v);  // only tracked, for the both-shifts combination (no browser in Thrum)
 }
 
 void PluginEditor::onLeftButton(bool v) {

@@ -10,6 +10,8 @@
 #include <atomic>
 #include <thread>
 
+#include "Housekeeper.h"
+#include "MidiByName.h"
 #include "StateLink.h"
 #include "ssp/BaseProcessor.h"
 #include "tmpl/Engine.h"
@@ -98,13 +100,11 @@ private:
     void housekeeping();
     void releaseTriggers();
     void writeDebugState();
-    std::thread house_;
+    sspkit::Housekeeper house_;  // common/sspkit/Housekeeper.h
     std::atomic<bool> quit_{ false };
 
     // MIDI input by name: ALSA ids ("24-0") change when USB devices come up in another order
-    static String midiInNameFor(const String& id);
-    static String midiInIdFor(const String& name);
-    String midiInName_;
+    sspkit::MidiByName midiIn_;  // common/sspkit/MidiByName.h
 
     tmpl::Engine engine_;
     float sampleRate_ = 48000.0f;

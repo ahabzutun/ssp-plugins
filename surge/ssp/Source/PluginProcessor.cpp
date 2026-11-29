@@ -45,8 +45,6 @@ wire 5 1 25 2 80
 
 const char* kGraphTag = "KETTE_GRAPH";
 const char* kKitTag = "KETTE_KIT";
-const char* kMidiInTag = "MIDI_IN";            // written by ssp::BaseProcessor
-const char* kMidiInNameTag = "MIDI_IN_NAME";   // added by Kette
 
 String boxParamId(const char* base, int box) {
     return String(base) + String(box + 1);
@@ -67,19 +65,15 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     midiTransportInput(true);  // MIDI start (e.g. I2M.START) restarts at bar 1; off by default in the base class
     info_.name = "test sounds";
     init();
-    house_ = std::thread([this] {
-        int tick = 0, lastPlay = 0;
-        while (!quit_.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            // Play mirrors the transport, which notes, the Run input and MIDI start / stop also
-            // change: only when the transport changed, so a fresh hand on Play isn't undone
-            const int play = uiPlay_.load(std::memory_order_relaxed);
-            if (play != lastPlay) {
-                lastPlay = play;
-                if ((params_.play.getValue() > 0.5f) != (play != 0)) setValue(params_.play, play != 0 ? 1.0f : 0.0f);
-            }
-            if (++tick % 20 == 0 && !quit_.load()) housekeeping();
+    house_.start(100, [this, lastPlay = 0](unsigned tick) mutable {  // common/sspkit/Housekeeper.h
+        // Play mirrors the transport, which notes, the Run input and MIDI start / stop also
+        // change: only when the transport changed, so a fresh hand on Play isn't undone
+        const int play = uiPlay_.load(std::memory_order_relaxed);
+        if (play != lastPlay) {
+            lastPlay = play;
+            if ((params_.play.getValue() > 0.5f) != (play != 0)) setValue(params_.play, play != 0 ? 1.0f : 0.0f);
         }
+        if (tick % 20 == 0) housekeeping();
     });
     StateLink::Hooks hooks;
     hooks.current = [this] {
@@ -128,14 +122,11 @@ bool PluginProcessor::loadKitByName(const String& name) {
 PluginProcessor::~PluginProcessor() {
     if (stateLink_) stateLink_->stop();  // no more loads from the Pi; destroyed after the loaders are joined
     quit_.store(true);
-    if (house_.joinable()) house_.join();
+    house_.stop();
     if (maker_.joinable()) maker_.join();
     if (loader_.joinable()) loader_.join();
     if (taker_.joinable()) taker_.join();
     // audio has stopped by now: free whatever is still in the hand-over chain
-    delete pendingKit_.exchange(nullptr);
-    for (auto& slot : retired_) delete slot.exchange(nullptr);
-    delete activeKit_;
 }
 
 PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
@@ -435,8 +426,7 @@ void PluginProcessor::loadKitJob(String folder) {
     done.loading = false;
 
     // free kits the audio thread has handed back, then publish the new one
-    for (auto& slot : retired_) delete slot.exchange(nullptr, std::memory_order_acq_rel);
-    delete pendingKit_.exchange(kit.release(), std::memory_order_acq_rel);  // one audio never picked up
+    kitSlot_.offer(kit.release());  // frees what came back, then publishes
 
     {
         std::lock_guard<std::mutex> l(infoMutex_);
@@ -446,18 +436,9 @@ void PluginProcessor::loadKitJob(String folder) {
 }
 
 void PluginProcessor::applyPendingKit() {
-    Kit* k = pendingKit_.exchange(nullptr, std::memory_order_acq_rel);
-    if (!k) return;
-    player_.setKit(k);  // stops voices that point into the old kit
-    Kit* old = activeKit_;
-    activeKit_ = k;
-    if (!old) return;
-    // never free on the audio thread: park the old kit for the worker
-    for (auto& slot : retired_) {
-        Kit* expected = nullptr;
-        if (slot.compare_exchange_strong(expected, old, std::memory_order_acq_rel)) return;
-    }
-    // all slots full (needs several loads while audio was stalled): leak rather than block
+    kitSlot_.apply([this](kette::Kit* k) {  // then the old one is parked, never freed here
+        player_.setKit(k);  // stops voices that point into the old kit
+    });
 }
 
 // ---- state: parameters are saved by the base class; graph as preset text, kit as folder ----
@@ -495,48 +476,21 @@ void PluginProcessor::customFromXml(XmlElement* xml) {
 
 // ---- MIDI input by name ----
 
-String PluginProcessor::midiInNameFor(const String& id) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.identifier == id) return d.name;
-    return {};
-}
-
-String PluginProcessor::midiInIdFor(const String& name) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.name == name) return d.identifier;
-    return {};
-}
-
 void PluginProcessor::midiToXml(XmlElement* xml) {
     BaseProcessor::midiToXml(xml);
-    const String name = midiInNameFor(String(getMidiInId()));
-    xml->setAttribute(kMidiInNameTag, name.isNotEmpty() ? name : midiInName_);
+    midiIn_.toXml(xml, String(getMidiInId()));
 }
 
 void PluginProcessor::midiFromXml(XmlElement* xml) {
-    const String id = xml->getStringAttribute(kMidiInTag);
-    midiInName_ = xml->getStringAttribute(kMidiInNameTag);
-    // the saved id may now belong to nothing (or to another device): look the name up instead
-    if (id.isNotEmpty() && midiInName_.isNotEmpty() && midiInNameFor(id) != midiInName_) {
-        const String now = midiInIdFor(midiInName_);
-        if (now.isNotEmpty()) xml->setAttribute(kMidiInTag, now);
-    }
+    midiIn_.fromXml(xml);  // points MIDI_IN at the id the remembered device has now
     BaseProcessor::midiFromXml(xml);
 }
 
 // Every 2 s on the message thread: remember the name of the connected device, and if its id
 // has gone (USB re-enumerated), reconnect to the device with that name under its new id.
 void PluginProcessor::housekeeping() {
-    const String id(getMidiInId());
-    if (id.isEmpty()) return;
-    const String name = midiInNameFor(id);
-    if (name.isNotEmpty()) {
-        midiInName_ = name;
-        return;
-    }
-    if (midiInName_.isEmpty()) return;
-    const String now = midiInIdFor(midiInName_);
-    if (now.isNotEmpty() && now != id) setMidiInDevice(now.toStdString());
+    const String to = midiIn_.reconnect(String(getMidiInId()));
+    if (to.isNotEmpty()) setMidiInDevice(to.toStdString());
 }
 
 void PluginProcessor::applyPendingGraph() {

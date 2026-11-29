@@ -8,6 +8,9 @@
 
 #include "schwarm/Engine.h"
 #include "schwarm/Pack.h"
+#include "HandOver.h"
+#include "Housekeeper.h"
+#include "MidiByName.h"
 #include "StateLink.h"
 #include "CpuMeter.h"
 #include "ssp/BaseProcessor.h"
@@ -199,10 +202,8 @@ private:
     // every 2 s on its own thread (the SSP host runs no JUCE message loop, so juce::Timer never fires)
     void housekeeping();
     void releaseTriggers();
-    std::thread house_;
+    sspkit::Housekeeper house_;  // common/sspkit/Housekeeper.h
     std::atomic<bool> quit_{ false };
-    static String midiInNameFor(const String& id);
-    static String midiInIdFor(const String& name);
 
     schwarm::Engine engine_;
     schwarm::Follower follower_;
@@ -251,10 +252,8 @@ private:
     std::atomic<uint32_t> restoreCount_{ 0 };  // 0 = nothing pending
     std::atomic<uint32_t> phraseIndexUi_{ 1 };
 
-    // pack hand-over: worker -> pendingPack_ -> audio (activePack_) -> retired_ -> worker frees it
-    std::atomic<schwarm::Pack*> pendingPack_{ nullptr };
-    std::atomic<schwarm::Pack*> retired_[4] = {};
-    schwarm::Pack* activePack_ = nullptr;  // audio thread only
+    // pack hand-over, worker -> audio thread, never freed there (common/sspkit/HandOver.h)
+    sspkit::HandOver<schwarm::Pack> packSlot_;  // common/sspkit/HandOver.h
     std::thread loader_;
     std::mutex loaderMutex_;  // loadPackAsync is called from the UI, the MIDI input and the state link
     std::thread maker_;
@@ -289,7 +288,7 @@ private:
     std::atomic<int> activeClock_{ CLK_INTERNAL };
 
     // MIDI input by name (ALSA ids change when USB devices come up in another order)
-    String midiInName_;
+    sspkit::MidiByName midiIn_;  // common/sspkit/MidiByName.h
 
     // the SSP only runs patched modules: the main view shows a hint while no blocks arrive
     std::atomic<uint32_t> audioBlocks_{ 0 };

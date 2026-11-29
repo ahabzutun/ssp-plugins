@@ -9,8 +9,6 @@
 
 namespace {
 
-const char* kMidiInTag = "MIDI_IN";           // written by ssp::BaseProcessor
-const char* kMidiInNameTag = "MIDI_IN_NAME";  // added here: reconnect by name
 const char* kStateTag = "FROND_KIT";          // the loaded kit folder (outside the parameters)
 
 // Span: note values, with triplets and dotted, in 16th steps
@@ -37,15 +35,11 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     init();
     midiTransportInput(true);  // MIDI start / stop (off by default in the base class)
 
-    house_ = std::thread([this] {
-        int tick = 0;
-        while (!quit_.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            if (mutateRequest_.exchange(false)) doMutate();
-            if (undoRequest_.exchange(false)) doUndo();
-            if (++tick % 5 == 0) releaseTriggers();
-            if (tick % 100 == 0 && !quit_.load()) housekeeping();
-        }
+    house_.start(20, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        if (mutateRequest_.exchange(false)) doMutate();
+        if (undoRequest_.exchange(false)) doUndo();
+        if (tick % 5 == 0) releaseTriggers();
+        if (tick % 100 == 0) housekeeping();
     });
 
     // State link: lets the grid macros on the Pi snapshot and recall this module (StateLink.h).
@@ -71,15 +65,12 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
 PluginProcessor::~PluginProcessor() {
     if (stateLink_) stateLink_->stop();
     quit_.store(true);
-    if (house_.joinable()) house_.join();
+    house_.stop();
     if (maker_.joinable()) maker_.join();
     {
         std::lock_guard<std::mutex> l(loaderMutex_);
         if (loader_.joinable()) loader_.join();
     }
-    delete pendingKit_.exchange(nullptr);
-    for (auto& r : retired_) delete r.exchange(nullptr);
-    delete activeKit_;
 }
 
 // ---- kits ----
@@ -158,8 +149,7 @@ void PluginProcessor::loadKitJob(String folder, bool setSources) {
     done.status = String(log).trim();
 
     // free kits the audio thread has handed back, then publish the new one
-    for (auto& slot : retired_) delete slot.exchange(nullptr, std::memory_order_acq_rel);
-    delete pendingKit_.exchange(kit.release(), std::memory_order_acq_rel);  // one audio never picked up
+    kitSlot_.offer(kit.release());  // frees what came back, then publishes
 
     if (setSources) {
         const frond::Settings d;
@@ -181,20 +171,11 @@ void PluginProcessor::loadKitJob(String folder, bool setSources) {
 
 // audio thread
 void PluginProcessor::applyPendingKit() {
-    kette::Kit* k = pendingKit_.exchange(nullptr, std::memory_order_acq_rel);
-    if (!k) return;
-    engine_.stopSampleVoices();  // nothing may keep reading the old kit
-    for (int s = 0; s < frond::kSlots; ++s)
-        engine_.setSample(s, k->samples[size_t(s)].empty() ? nullptr : &k->samples[size_t(s)]);
-    kette::Kit* old = activeKit_;
-    activeKit_ = k;
-    if (!old) return;
-    // never free on the audio thread: park the old kit for the worker
-    for (auto& slot : retired_) {
-        kette::Kit* expected = nullptr;
-        if (slot.compare_exchange_strong(expected, old, std::memory_order_acq_rel)) return;
-    }
-    // all slots full (several loads while audio was stalled): leak rather than block
+    kitSlot_.apply([this](kette::Kit* k) {  // then the old one is parked, never freed here
+        engine_.stopSampleVoices();  // nothing may keep reading the old kit
+        for (int s = 0; s < frond::kSlots; ++s)
+            engine_.setSample(s, k->samples[size_t(s)].empty() ? nullptr : &k->samples[size_t(s)]);
+    });
 }
 
 bool PluginProcessor::importSurgeKitAsync(const String& surgeFolder) {
@@ -740,31 +721,13 @@ void PluginProcessor::customFromXml(XmlElement* xml) {
     uiUndo_.store(undo_.size());
 }
 
-String PluginProcessor::midiInNameFor(const String& id) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.identifier == id) return d.name;
-    return {};
-}
-
-String PluginProcessor::midiInIdFor(const String& name) {
-    for (const auto& d : MidiInput::getAvailableDevices())
-        if (d.name == name) return d.identifier;
-    return {};
-}
-
 void PluginProcessor::midiToXml(XmlElement* xml) {
     BaseProcessor::midiToXml(xml);
-    const String name = midiInNameFor(String(getMidiInId()));
-    xml->setAttribute(kMidiInNameTag, name.isNotEmpty() ? name : midiInName_);
+    midiIn_.toXml(xml, String(getMidiInId()));
 }
 
 void PluginProcessor::midiFromXml(XmlElement* xml) {
-    const String id = xml->getStringAttribute(kMidiInTag);
-    midiInName_ = xml->getStringAttribute(kMidiInNameTag);
-    if (id.isNotEmpty() && midiInName_.isNotEmpty() && midiInNameFor(id) != midiInName_) {
-        const String now = midiInIdFor(midiInName_);
-        if (now.isNotEmpty()) xml->setAttribute(kMidiInTag, now);
-    }
+    midiIn_.fromXml(xml);  // points MIDI_IN at the id the remembered device has now
     BaseProcessor::midiFromXml(xml);
 }
 
@@ -772,16 +735,8 @@ void PluginProcessor::midiFromXml(XmlElement* xml) {
 void PluginProcessor::housekeeping() {
     noGl_.store(File("/tmp/frond-nogl").exists(), std::memory_order_relaxed);
     if (File("/tmp/frond-debug").exists()) writeDebugState();
-    const String id(getMidiInId());
-    if (id.isEmpty()) return;
-    const String name = midiInNameFor(id);
-    if (name.isNotEmpty()) {
-        midiInName_ = name;
-        return;
-    }
-    if (midiInName_.isEmpty()) return;
-    const String now = midiInIdFor(midiInName_);
-    if (now.isNotEmpty() && now != id) setMidiInDevice(now.toStdString());
+    const String to = midiIn_.reconnect(String(getMidiInId()));
+    if (to.isNotEmpty()) setMidiInDevice(to.toStdString());
 }
 
 // From a shell on the SSP: touch /tmp/frond-debug -> this file every 2 s; rm to stop.
@@ -811,7 +766,7 @@ void PluginProcessor::writeDebugState() {
     t << "\noutputs patched:";
     for (int i = 0; i < O_MAX; ++i)
         if (isOutputEnabled(unsigned(i))) t << " " << getOutputBusName(i);
-    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiInName_ << ")  channel " << midiChannel()
+    t << "\nMIDI in '" << String(getMidiInId()) << "' (" << midiIn_.name() << ")  channel " << midiChannel()
       << "  clock input " << int(midiClockInput()) << "  fixed CC " << ival(params_.fixedCc) << "\n";
     File("/tmp/frond-state.txt").replaceWithText(t);
 }
