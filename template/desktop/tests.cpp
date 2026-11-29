@@ -6,7 +6,10 @@
 #include <functional>
 #include <vector>
 
+#include "ahz/Files.h"
+#include "ahz/Wav.h"
 #include "tmpl/Engine.h"
+#include "tmpl/Sound.h"
 
 using namespace tmpl;
 
@@ -112,6 +115,78 @@ int main() {
         CHECK(e.currentStep() == 2);
         e.reset();
         CHECK(e.currentStep() == 0);
+    });
+
+    // ---- sounds ----
+    const std::string tmp = "/tmp/tmpl-tests";
+    ahz::makeDirs(tmp);
+    auto sine = [](float hz, float seconds, int rate) {
+        std::vector<float> v(size_t(seconds * float(rate)));
+        for (size_t i = 0; i < v.size(); ++i) v[i] = 0.25f * std::sin(6.2831853f * hz * float(i) / float(rate));
+        return v;
+    };
+
+    test("make a sound from two WAVs, load it", [&] {
+        std::string err;
+        CHECK(ahz::writeWavMono(tmp + "/a.wav", sine(440, 1.0f, 48000), 48000, ahz::WavFormat::Float32, err));
+        CHECK(ahz::writeWavMono(tmp + "/b.wav", sine(220, 0.5f, 44100), 44100, ahz::WavFormat::Pcm16Dither, err));
+        const auto r = makeSound({ tmp + "/a.wav", tmp + "/b.wav", tmp + "/missing.wav" }, tmp + "/out/ab.wav");
+        CHECK(r.ok);
+        CHECK(r.sources == 2);
+        CHECK(r.error == "1 file not readable");
+        CHECK(std::fabs(r.seconds - 1.5f) < 0.01f);  // 44.1 kHz resampled to 48 kHz
+        const auto s = loadSound(tmp + "/out/ab.wav", err);
+        CHECK(s != nullptr);
+        if (!s) return;
+        CHECK(s->name == "ab");
+        CHECK(s->sampleRate == kSoundRate);
+        float peak = 0;
+        for (float v : s->audio) peak = std::max(peak, std::fabs(v));
+        CHECK(std::fabs(peak - 0.891f) < 0.01f);  // normalised to -1 dBFS
+        CHECK(std::fabs(s->audio.front()) < 1e-3f);  // faded in
+    });
+
+    test("making stops at 20 s", [&] {
+        std::string err;
+        CHECK(ahz::writeWavMono(tmp + "/long.wav", sine(100, 15.0f, 48000), 48000, ahz::WavFormat::Float32, err));
+        const auto r = makeSound({ tmp + "/long.wav", tmp + "/long.wav" }, tmp + "/out/long.wav");
+        CHECK(r.ok);
+        CHECK(std::fabs(r.seconds - kMaxSoundSeconds) < 0.01f);
+        CHECK(r.error == "cut at 20 s");
+    });
+
+    test("nothing readable: no sound", [&] {
+        const auto r = makeSound({ tmp + "/missing.wav" }, tmp + "/out/none.wav");
+        CHECK(!r.ok);
+        std::string err;
+        CHECK(loadSound(tmp + "/missing.wav", err) == nullptr);
+        CHECK(!err.empty());
+    });
+
+    test("a ping plays the sound, at the octave up twice as fast", [&] {
+        Sound s;
+        s.audio.assign(4800, 0.5f);  // 0.1 s of DC
+        Engine e;
+        e.prepare(48000.0f);
+        Settings set;
+        set.decay = 10.0f;
+        e.set(set);
+        e.setSound(&s);
+        e.trigger(1.0f);
+        std::vector<float> l(9600), r(9600);
+        e.render(l.data(), r.data(), 9600);
+        auto length = [&] {
+            int n = 0;
+            while (n < 9600 && std::fabs(l[size_t(n)]) > 0.1f) ++n;
+            return n;
+        };
+        CHECK(std::abs(length() - 4799) <= 2);
+        e.trigger(1.0f, 12.0f);
+        e.render(l.data(), r.data(), 9600);
+        CHECK(std::abs(length() - 2400) <= 2);
+        e.setSound(nullptr);  // back to sines, voices stopped
+        e.render(l.data(), r.data(), 9600);
+        for (float v : l) CHECK(v == 0.0f);
     });
 
     std::printf(failures ? "\n%d check(s) failed\n" : "\nall tests passed\n", failures);

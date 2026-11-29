@@ -74,9 +74,11 @@ target_sources(TMPL
         PUBLIC
         Source/SSPApi.cpp
         PRIVATE
+        Source/MakeView.cpp
         Source/PluginEditor.cpp
         Source/PluginMiniEditor.cpp
         Source/PluginProcessor.cpp
+        Source/SoundBrowser.cpp
         ${COMMON_SRC})
 
 target_compile_definitions(TMPL
@@ -89,7 +91,8 @@ target_link_libraries(TMPL PRIVATE
         tmpl_core
         juce::juce_audio_utils)
 
-# common/sspkit: StateLink, CpuMeter (shared by every module)
+# common/sspkit (shared by every module): StateLink, CpuMeter, the repaint gate, Housekeeper,
+# MidiByName, ShiftKeys, HandOver, ListBrowser, WavPicker
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../common/sspkit/sspkit.cmake)
 sspkit_add(TMPL)
 

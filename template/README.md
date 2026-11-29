@@ -10,19 +10,35 @@ copies this folder to `<name>/`, renames everything (`tmpl` → name, `Tmpl` →
 `Tmpc` → PLUGIN_CODE, `TMPL_DESCRIPTION` → the description), makes `README.template.md` the module's
 README and links `<name>.so` into SSP Manager's staging folder.
 
-What you get is a working module, the same architecture as Surge and Hypha in a small size:
-a seeded 16-step pattern of sine pings with clock / reset / trig inputs, pitch and chance CV,
-Mix L/R and a Hit trigger out, MIDI notes and clock, a paged parameter view, an About view, a
-compact view, state link, MIDI reconnect by name and a debug file. Replace the engine with yours
-and grow the rest.
+What you get is a working module with everything the other modules share, in a small size: a
+seeded 16-step pattern of pings with clock / reset / trig inputs, pitch and chance CV, Mix L/R and a
+Hit trigger out, MIDI notes and clock, a paged parameter view, an About view, a compact view, and
+**content**: a *sound* (one WAV in `/media/BOOT/<name>/sounds/`) that the pings play, chosen in a
+SOUNDS browser, made on the module from WAVs in a MAKE screen, loaded on a worker thread and handed
+to the audio thread, saved with the patch and reported to the grid macros. Replace the engine and
+the sound with your module's own and grow the rest.
 
 | folder | what |
 |---|---|
-| `core/` | the engine: plain C++17, no JUCE, no SSP; real-time safe |
-| `desktop/` | native tests (`<name>-tests`) and an offline renderer (`<name>-render`) |
-| `ssp/` | the plugin on TheTechnobear's framework: processor, editor, compact editor, entry points |
+| `core/` | the engine and the content (`Sound.h`: load, make): plain C++17, no JUCE, no SSP; real-time safe |
+| `desktop/` | native tests (`<name>-tests`) and an offline renderer (`<name>-render`, optionally with a sound) |
+| `ssp/` | the plugin on TheTechnobear's framework: processor, editor, sound browser, maker, compact editor, entry points |
 | `scripts/` | `test.sh`, `build-ssp.sh`, `deploy.sh` |
-| `toolchain/` | cross-compile from macOS (Apple clang + homebrew arm binutils) |
+| `toolchain/` | cross-compile from macOS (a link to `common/toolchain`) |
 
-It uses `../surge` (Surge's core: `kette::Rng`, the WAV reader; `ssp/Source/StateLink.*`) and
+Shared code it uses, never copies (see `common/sspkit/README.md`):
+
+| from | what the template does with it |
+|---|---|
+| `common/sspkit` `ListBrowser` | `SoundBrowser`: the SOUNDS screen (load, make, no sound, DELETE) |
+| `common/sspkit` `WavPicker` | `MakeView`: the NEW SOUND screen (pick WAVs, MAKE) |
+| `common/sspkit` `HandOver` | the sound from the loader / maker thread to the audio thread |
+| `common/sspkit` `EditorGate` / `GateClient` | repaint on a parameter or view change, else every 100 ms |
+| `common/sspkit` `CpuMeter` | audio time, in the SSP's title line |
+| `common/sspkit` `StateLink` | grid macros on the Pi snapshot and recall it, the sound by name |
+| `common/sspkit` `Housekeeper`, `MidiByName`, `ShiftKeys` | 100 ms housekeeping, MIDI reconnect by name, shift buttons |
+| `common/audio` (`ahz`) | WAV reading / writing, files |
+
+It builds against `../surge/core` (`kette_core`: `kette::Rng`, and it brings `common/audio`) and
 TheTechnobear's SSP checkout next to the repository; `KETTE_ROOT` and `TB_SSP_ROOT` override both.
+`tools/screens/render.sh template` draws its screens on the Mac.

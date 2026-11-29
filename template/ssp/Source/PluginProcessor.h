@@ -1,6 +1,7 @@
 // Tmpl SSP plugin. The engine lives in core/ (plain C++); this file wires it to the SSP:
 // parameters, CV/gate inputs, trigger outputs, clock (input / MIDI / internal), MIDI notes,
-// saved state, the state link to the Pi, and diagnostics.
+// sounds (loaded and made on worker threads, handed to the audio thread), saved state, the state
+// link to the Pi, the CPU meter and diagnostics.
 //
 // Same structure as Surge and Hypha in this repository: read their PluginProcessor for the
 // bigger versions of each part (sample loading on a worker thread, more clock modes, ...).
@@ -8,13 +9,17 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <thread>
 
+#include "CpuMeter.h"
+#include "HandOver.h"
 #include "Housekeeper.h"
 #include "MidiByName.h"
 #include "StateLink.h"
 #include "ssp/BaseProcessor.h"
 #include "tmpl/Engine.h"
+#include "tmpl/Sound.h"
 
 using namespace juce;
 
@@ -76,6 +81,30 @@ public:
     uint32_t audioBlocks() const { return audioBlocks_.load(std::memory_order_relaxed); }
     void play() { playRequest_.store(true); }  // PLAY button
     void stop() { stopRequest_.store(true); }  // STOP (left arrow)
+    const CpuMeter& cpuMeter() const { return cpuMeter_; }  // this module's audio time (CpuMeter.h)
+
+    // ---- sounds: WAVs in soundsRoot(), loaded on a worker thread (any thread may ask) ----
+    static String soundsRoot();   // /media/BOOT/tmpl/sounds
+    static String samplesRoot();  // /media/BOOT/samples: where the maker browses
+    void loadSoundAsync(const String& path);  // empty = no sound (sine pings)
+    bool loadSoundByName(const String& name);  // a file in soundsRoot() without .wav (state link)
+    struct SoundInfo {
+        String name = "no sound";
+        String path;  // kept when loading failed, so a patch still points at it
+        float seconds = 0;
+        String status;  // loading ... / the error
+        bool loading = false;
+    };
+    SoundInfo soundInfo();
+
+    // making a sound on the module: WAVs -> soundsRoot()/<name>.wav, then loaded
+    bool makeSoundAsync(const StringArray& files);  // false while one is being made
+    struct MakeInfo {
+        bool busy = false;
+        float progress = 0;
+        String status;  // what is happening, or the result / error of the last one
+    };
+    MakeInfo makeInfo();
 
 protected:
     AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -100,6 +129,8 @@ private:
     void housekeeping();
     void releaseTriggers();
     void writeDebugState();
+    void loadSoundJob(String path);
+    void makeSoundJob(StringArray files);
     sspkit::Housekeeper house_;  // common/sspkit/Housekeeper.h
     std::atomic<bool> quit_{ false };
 
@@ -108,6 +139,16 @@ private:
 
     tmpl::Engine engine_;
     float sampleRate_ = 48000.0f;
+    CpuMeter cpuMeter_;
+
+    // sounds: worker -> audio thread, never freed or waited for there (common/sspkit/HandOver.h)
+    sspkit::HandOver<tmpl::Sound> soundSlot_;
+    std::thread loader_, maker_;
+    std::mutex loaderMutex_;  // loadSoundAsync is called from the UI, the state link and a recall
+    std::atomic<bool> making_{ false };
+    std::mutex infoMutex_;  // guards info_ and make_
+    SoundInfo info_;
+    MakeInfo make_;
 
     // per-block scratch, sized in the constructor (never allocate on the audio thread)
     static constexpr int kMaxBlock = 8192;

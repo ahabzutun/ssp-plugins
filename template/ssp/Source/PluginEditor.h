@@ -1,8 +1,11 @@
 #pragma once
 
+#include "CpuMeter.h"
 #include "GateClient.h"
-#include "ShiftKeys.h"
+#include "MakeView.h"
 #include "PluginProcessor.h"
+#include "ShiftKeys.h"
+#include "SoundBrowser.h"
 #include "ssp/editors/BaseEditor.h"
 #include "ssp/editors/BaseViewEditor.h"
 #include "ssp/editors/LineParamEditor.h"
@@ -22,16 +25,18 @@ private:
     double lastBlocksChange_ = 0;  // ms; audio counts as stopped after 500 ms without a block
 };
 
-// A second view, to show the multi-view pattern (Hypha: pack browser and pack maker).
+// About: name, description, licence.
 class AboutView : public ssp::BaseEditor {
 public:
     explicit AboutView(PluginProcessor& p);
     void drawView(Graphics& g) override;
 };
 
-// Views: main, about.
-//   right shift: ABOUT (main) / BACK (about)
-//   left       : STOP (main)
+// Views: main, sounds (common/sspkit/ListBrowser), make (common/sspkit/WavPicker), about.
+//   main   : right shift SOUNDS, left shift ABOUT, left arrow STOP
+//   sounds : right shift LOAD, left shift BACK (the first line opens the maker)
+//   make   : right shift MAKE, left shift BACK (to sounds)
+//   about  : left shift BACK
 //   both shifts together: the host's system (MIDI learn) screen
 class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
@@ -42,6 +47,8 @@ public:
 
 protected:
     using base_type = ssp::BaseViewEditor;
+    // the CPU meter in the SSP's title line, over every view
+    void paintOverChildren(Graphics& g) override { drawCpuMeter(g, processor_.cpuMeter()); }
     void setView(unsigned newView) override;
     void onRightShiftButton(bool v) override;
     void onLeftShiftButton(bool v) override;
@@ -49,9 +56,11 @@ protected:
     void onRightButton(bool) override {}
 
 private:
-    enum { V_MAIN, V_ABOUT };
+    enum { V_MAIN, V_SOUNDS, V_MAKE, V_ABOUT };
     PluginProcessor& processor_;
     std::shared_ptr<MainView> main_;
+    std::shared_ptr<SoundBrowser> sounds_;
+    std::shared_ptr<MakeView> make_;
     std::shared_ptr<AboutView> about_;
     sspkit::ShiftKeys shift_;  // both together open the host's MIDI learn screen: act on a lone release
     sspkit::ParamWatch watch_;  // parameters + view at the last software paint

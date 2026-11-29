@@ -18,10 +18,11 @@ gives the same files.
 
 How it works:
 
-- Modules: `surge`, `frond`, `hypha`, `spore`, `trip`.
+- Modules: `surge`, `frond`, `hypha`, `spore`, `trip`, `template`.
 - `card.py` writes the same test card to `/tmp/BOOT` before every render (samples in 16 / 24-bit /
-  float / mono, Surge and Frond kits, patterns, Hypha packs, Spore maps, Trip packs, with fixed file
-  times). The module's sources are compiled from copies in which `/media/BOOT` becomes `/tmp/BOOT`.
+  float / mono, Surge and Frond kits, patterns, Hypha packs, Spore maps, Trip packs, template
+  sounds, with fixed file times). The module's sources are compiled from copies in which
+  `/media/BOOT` becomes `/tmp/BOOT`.
 - Trip's crash handler is stubbed (it needs the SSP's Linux `ucontext`).
 - `main.cpp` holds the scenes per module (`SCREENS_MOD_<name>`). It reaches the editor's views with
   `#define private public` around `PluginEditor.h` — a test-only trick, nothing in the modules changes

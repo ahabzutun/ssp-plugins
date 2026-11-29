@@ -18,7 +18,7 @@ if [[ ! "$NAME" =~ ^[a-z][a-z0-9]*$ ]]; then
     echo "usage: scripts/new-plugin.sh <name> [\"description\"] [CODE]   (name: lower case letters/digits)"
     exit 1
 fi
-case "$NAME" in template|scripts|surge|hypha|statetap|kette|schwarm|tmpl)
+case "$NAME" in template|scripts|common|tools|surge|hypha|spore|frond|trip|thrum|statetap|kette|schwarm|tmpl)
     echo "'$NAME' is taken"; exit 1 ;;
 esac
 DEST="$ROOT/$NAME"

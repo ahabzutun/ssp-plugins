@@ -1,21 +1,23 @@
 // Offline renderer: runs the engine on an internal clock and writes a stereo float WAV, so you can
 // listen to engine changes without the module.
-//   tmpl-render <seconds> <out.wav> [bpm] [seed] [chance]
+//   tmpl-render <seconds> <out.wav> [bpm] [seed] [chance] [sound.wav]   (no sound: sine pings)
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "ahz/Wav.h"
 #include "tmpl/Engine.h"
+#include "tmpl/Sound.h"
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::cerr << "usage: tmpl-render <seconds> <out.wav> [bpm] [seed] [chance]\n";
+        std::cerr << "usage: tmpl-render <seconds> <out.wav> [bpm] [seed] [chance] [sound.wav]\n";
         return 1;
     }
     const int sr = 48000;
@@ -28,6 +30,16 @@ int main(int argc, char** argv) {
     tmpl::Engine e;
     e.prepare(float(sr));
     e.set(s);
+    std::unique_ptr<tmpl::Sound> sound;
+    if (argc > 6) {
+        std::string err;
+        sound = tmpl::loadSound(argv[6], err);
+        if (!sound) {
+            std::cerr << argv[6] << ": " << err << "\n";
+            return 1;
+        }
+        e.setSound(sound.get());
+    }
 
     const int frames = int(seconds * sr), block = 128;
     const double samplesPerStep = sr * 60.0 / bpm / 4.0;

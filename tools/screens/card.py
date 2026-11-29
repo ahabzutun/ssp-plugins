@@ -98,6 +98,12 @@ def main():
                        6: (30, "birds")})
     trip_pack("short", {1: (5, "tap")})
     trip_pack("missing loop", {1: (8, "ok"), 2: (0, "gone")})
+
+    # template sounds: two WAVs and one that isn't
+    wav(f"{BOOT}/tmpl/sounds/bell.wav", 1.5, seed=70)
+    wav(f"{BOOT}/tmpl/sounds/drums mix.wav", 6.2, seed=71)
+    with open(f"{BOOT}/tmpl/sounds/broken.wav", "wb") as f:
+        f.write(b"not a wav")
     print(f"test card in {BOOT}")
 
 

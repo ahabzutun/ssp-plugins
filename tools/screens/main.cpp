@@ -259,6 +259,38 @@ int main(int argc, char** argv) {
     show(PluginEditor::V_MAIN);
     show(PluginEditor::V_PACKS);
     shot(*ed, dir, "packs-5-empty");
+#elif SCREENS_MOD_template
+    show(PluginEditor::V_MAIN);
+    shot(*ed, dir, "main-0");
+    show(PluginEditor::V_SOUNDS);
+    shot(*ed, dir, "sounds-0");
+    turn(*ed->sounds_, 1);
+    shot(*ed, dir, "sounds-1-bell");
+    turn(*ed->sounds_, 1);
+    shot(*ed, dir, "sounds-2-broken");
+    button(*ed->sounds_, 7);
+    shot(*ed, dir, "sounds-3-armed");
+    button(*ed->sounds_, 7);
+    shot(*ed, dir, "sounds-4-deleted");
+    turn(*ed->sounds_, -10);
+    push(*ed->sounds_, 0);  // "+ make a sound": the maker
+    shot(*ed, dir, "make-0");
+    push(*ed->make_, 0);  // into drums/ (the first line)
+    shot(*ed, dir, "make-1-folder");
+    turn(*ed->make_, 2);  // past ".." and more/
+    push(*ed->make_, 0);
+    turn(*ed->make_, 1);
+    push(*ed->make_, 0);
+    shot(*ed, dir, "make-2-picked");
+    ed->make_->make();  // two files from drums/: makes "drums.wav" in /tmp/BOOT/tmpl/sounds and loads it
+    Thread::sleep(1500);
+    shot(*ed, dir, "make-3-made");
+    show(PluginEditor::V_MAIN);
+    shot(*ed, dir, "main-1-sound");
+    show(PluginEditor::V_SOUNDS);
+    shot(*ed, dir, "sounds-5-after-make");
+    show(PluginEditor::V_ABOUT);
+    shot(*ed, dir, "about");
 #endif
     delete ed;
     delete proc;

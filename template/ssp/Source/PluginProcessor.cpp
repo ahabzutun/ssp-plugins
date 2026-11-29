@@ -10,7 +10,7 @@ constexpr float kTrigThreshold = 0.2f;   // ~1 V on the SSP's ±5 V range (1.0 =
 constexpr float kTrigHysteresis = 0.1f;  // falls below this to re-arm
 constexpr int kMidiTicksPerStep = 6;     // 24 PPQN, 16th-note steps
 
-const char* kStateTag = "TMPL_STATE";         // example of plugin state outside the parameters
+const char* kSoundTag = "TMPL_SOUND";  // plugin state outside the parameters: the loaded sound
 
 bool edge(float v, bool& high) {
     if (!high && v > kTrigThreshold) {
@@ -40,11 +40,14 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
         if (tick % 20 == 0) housekeeping();
     });
 
-    // State link: lets the grid macros on the Pi snapshot and recall this module (StateLink.h).
-    // This template has nothing to load by name; a sample plugin returns its kit / pack here.
+    // State link: lets the grid macros on the Pi snapshot and recall this module (StateLink.h),
+    // the loaded sound by name included.
     StateLink::Hooks hooks;
-    hooks.current = [] { return String(); };
-    hooks.load = [](const String& name) { return name.isEmpty(); };
+    hooks.current = [this] {
+        const String path = soundInfo().path;
+        return path.isEmpty() ? String() : File(path).getFileNameWithoutExtension();
+    };
+    hooks.load = [this](const String& name) { return loadSoundByName(name); };
     hooks.channel = [this] { return midiChannel(); };
     hooks.sendMidi = [this](const MidiMessage& m) {
         if (!isConnectedMidiOut(getMidiOutId())) return;
@@ -58,9 +61,12 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
 }
 
 PluginProcessor::~PluginProcessor() {
-    if (stateLink_) stateLink_->stop();
+    if (stateLink_) stateLink_->stop();  // no more loads from the Pi
     quit_.store(true);
     house_.stop();
+    if (maker_.joinable()) maker_.join();
+    if (loader_.joinable()) loader_.join();
+    // audio has stopped by now: soundSlot_ frees whatever is left in the hand-over
 }
 
 PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
@@ -113,6 +119,7 @@ void PluginProcessor::prepareToPlay(double newSampleRate, int estimatedSamplesPe
     BaseProcessor::prepareToPlay(newSampleRate, estimatedSamplesPerBlock);
     sampleRate_ = float(newSampleRate);
     engine_.prepare(sampleRate_);
+    cpuMeter_.prepare(newSampleRate);
     trigLength_ = std::max(1, int(sampleRate_ * 0.005f));  // 5 ms trigger pulses
 }
 
@@ -148,14 +155,140 @@ void PluginProcessor::releaseTriggers() {
     }
 }
 
+// ---- sounds ----
+
+String PluginProcessor::soundsRoot() {
+    return "/media/BOOT/tmpl/sounds";
+}
+
+String PluginProcessor::samplesRoot() {
+    return "/media/BOOT/samples";
+}
+
+PluginProcessor::SoundInfo PluginProcessor::soundInfo() {
+    std::lock_guard<std::mutex> l(infoMutex_);
+    return info_;
+}
+
+PluginProcessor::MakeInfo PluginProcessor::makeInfo() {
+    std::lock_guard<std::mutex> l(infoMutex_);
+    return make_;
+}
+
+bool PluginProcessor::loadSoundByName(const String& name) {
+    if (name.isEmpty()) {
+        loadSoundAsync({});
+        return true;
+    }
+    const File root(soundsRoot()), f = root.getChildFile(name + ".wav");
+    if (!f.existsAsFile() || f.getParentDirectory() != root) {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        info_.status = "sound not found: " + name;
+        return false;
+    }
+    loadSoundAsync(f.getFullPathName());
+    return true;
+}
+
+void PluginProcessor::loadSoundAsync(const String& path) {
+    std::lock_guard<std::mutex> guard(loaderMutex_);
+    if (loader_.joinable()) loader_.join();  // one load at a time
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        info_.loading = true;
+        info_.status = path.isEmpty() ? String() : "loading " + File(path).getFileNameWithoutExtension() + " ...";
+    }
+    loader_ = std::thread([this, path] { loadSoundJob(path); });
+}
+
+void PluginProcessor::loadSoundJob(String path) {
+    std::unique_ptr<tmpl::Sound> sound;
+    std::string err;
+    if (path.isNotEmpty()) sound = tmpl::loadSound(path.toStdString(), err);
+
+    SoundInfo done;
+    if (sound) {
+        done.name = String(sound->name);
+        done.path = path;
+        done.seconds = sound->seconds();
+    } else if (path.isNotEmpty()) {
+        done.name = File(path).getFileNameWithoutExtension();
+        done.path = path;
+        done.status = String(err);
+    }
+    // an empty sound = sine pings; offer() frees what the audio thread handed back, then publishes
+    soundSlot_.offer(sound ? sound.release() : new tmpl::Sound());
+    fprintf(stderr, "tmpl: loaded '%s' %.1f s%s%s\n", path.toRawUTF8(), done.seconds,
+            done.status.isEmpty() ? "" : ", error: ", done.status.toRawUTF8());
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        info_ = done;
+    }
+    if (stateLink_) stateLink_->announce();  // the grid macros remember what is loaded now
+}
+
+bool PluginProcessor::makeSoundAsync(const StringArray& files) {
+    if (files.isEmpty() || making_.exchange(true)) return false;
+    if (maker_.joinable()) maker_.join();  // the previous one has finished (making_ was false)
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        make_ = MakeInfo{ true, 0.0f, "starting ..." };
+    }
+    maker_ = std::thread([this, files] { makeSoundJob(files); });
+    return true;
+}
+
+// Name: the folder the files came from (or the one file's name), made unique in soundsRoot().
+static String soundNameFor(const StringArray& files) {
+    const File first(files[0]);
+    bool sameFolder = true;
+    for (const auto& f : files) sameFolder &= File(f).getParentDirectory() == first.getParentDirectory();
+    String name = files.size() == 1 ? first.getFileNameWithoutExtension()
+                  : sameFolder      ? first.getParentDirectory().getFileName()
+                                    : first.getFileNameWithoutExtension() + " mix";
+    name = name.retainCharacters("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -_.()").trim();
+    if (name.isEmpty()) name = "sound";
+    const File root(PluginProcessor::soundsRoot());
+    String unique = name;
+    for (int k = 2; root.getChildFile(unique + ".wav").exists(); ++k) unique = name + " " + String(k);
+    return unique;
+}
+
+void PluginProcessor::makeSoundJob(StringArray files) {
+    const String name = soundNameFor(files);
+    const String path = File(soundsRoot()).getChildFile(name + ".wav").getFullPathName();
+    std::vector<std::string> paths;
+    for (const auto& f : files) paths.push_back(f.toStdString());
+    const auto r = tmpl::makeSound(paths, path.toStdString(), [this](float p, const std::string& what) {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        make_.progress = p;
+        make_.status = String(what);
+    });
+    String status;
+    if (r.ok) {
+        status << "made " << name << ": " << String(r.seconds, 1) << " s from " << r.sources
+               << (r.sources == 1 ? " file" : " files");
+        if (!r.error.empty()) status << "  (" << String(r.error) << ")";  // the maker stays on screen
+    } else {
+        status << "failed: " << String(r.error);
+    }
+    fprintf(stderr, "tmpl: %s\n", status.toRawUTF8());
+    if (r.ok) loadSoundAsync(path);
+    {
+        std::lock_guard<std::mutex> l(infoMutex_);
+        make_ = MakeInfo{ false, 1.0f, status };
+    }
+    making_.store(false);
+}
+
 // ---- state ----
 
 void PluginProcessor::customToXml(XmlElement* xml) {
-    xml->setAttribute(kStateTag, 1);  // e.g. the loaded kit / pack path, a pattern index, ...
+    xml->setAttribute(kSoundTag, soundInfo().path);
 }
 
 void PluginProcessor::customFromXml(XmlElement* xml) {
-    (void)xml->getIntAttribute(kStateTag, 1);
+    loadSoundAsync(xml->getStringAttribute(kSoundTag));
 }
 
 void PluginProcessor::midiToXml(XmlElement* xml) {
@@ -179,6 +312,10 @@ void PluginProcessor::housekeeping() {
 void PluginProcessor::writeDebugState() {
     String t;
     t << "time " << Time::getCurrentTime().toString(true, true) << "\n";
+    const auto info = soundInfo();
+    t << "sound '" << info.path << "'  " << String(info.seconds, 1) << " s  status '" << info.status << "'\n";
+    t << "cpu " << String(cpuMeter_.average() * 100.0f, 1) << " %  peak " << String(cpuMeter_.peak() * 100.0f, 1)
+      << " %\n";
     t << "audio blocks " << int(audioBlocks()) << "\n";
     t << "clock source " << int(activeClock()) << " (0 auto 1 internal 2 clock in 3 midi)  step " << uiStep() << "\n";
     t << "inputs patched:";
@@ -196,8 +333,11 @@ void PluginProcessor::writeDebugState() {
 // ---- audio ----
 
 void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMessages) {
+    CpuMeter::Scope cpuScope(cpuMeter_, buffer.getNumSamples());
     BaseProcessor::processBlock(buffer, midiMessages);
     audioBlocks_.fetch_add(1, std::memory_order_relaxed);
+    // a newly loaded sound: the engine switches to it; the old one goes back to the worker
+    soundSlot_.apply([this](tmpl::Sound* s) { engine_.setSound(s); });
     const int sz = std::min(buffer.getNumSamples(), kMaxBlock);
 
     events_.clear();

@@ -67,6 +67,11 @@ void MainView::drawView(Graphics& g) {
     const int page = std::min(int(paramPage_), 2);
     g.drawText(String(kPageNames[page]) + " " + String(page + 1) + "/3", kFx, kFy + kFh - 40, 400, 30,
                Justification::left);
+    const auto sound = processor_.soundInfo();
+    g.setColour(sound.status.isNotEmpty() ? kAccent : kText);
+    g.drawText(sound.status.isNotEmpty() ? sound.status : "SOUND " + sound.name.toUpperCase(), kFx + 400,
+               kFy + kFh - 40, kFw - 900, 30, Justification::centred, true);
+    g.setColour(kText);
     g.drawText("CLOCK " + String(kClockNames[processor_.activeClock()]).toUpperCase(), kFx + kFw - 500,
                kFy + kFh - 40, 500, 30, Justification::right);
 
@@ -104,8 +109,12 @@ void AboutView::drawView(Graphics& g) {
 
 PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
     main_ = std::make_shared<MainView>(p);
+    sounds_ = std::make_shared<SoundBrowser>(p, [this] { setView(V_MAIN); }, [this] { setView(V_MAKE); });
+    make_ = std::make_shared<MakeView>(p, [this] { setView(V_MAIN); });
     about_ = std::make_shared<AboutView>(p);
-    addView(main_);
+    addView(main_);  // in enum order
+    addView(sounds_);
+    addView(make_);
     addView(about_);
 
     leftBtn_.label("STOP");
@@ -121,11 +130,13 @@ PluginEditor::PluginEditor(PluginProcessor& p) : base_type(&p), processor_(p) {
 void PluginEditor::setView(unsigned newView) {
     base_type::setView(newView);
     const bool main = newView == V_MAIN;
-    rightShiftBtn_.label(main ? "ABOUT" : "BACK");
-    leftShiftBtn_.label("");
-    leftShiftBtn_.setVisible(false);
+    rightShiftBtn_.label(main ? "SOUNDS" : newView == V_SOUNDS ? "LOAD" : newView == V_MAKE ? "MAKE" : "");
+    rightShiftBtn_.setVisible(newView != V_ABOUT);
+    leftShiftBtn_.label(main ? "ABOUT" : "BACK");
+    leftShiftBtn_.setVisible(true);
     leftBtn_.setVisible(main);
     rightShiftBtn_.toFront(false);
+    leftShiftBtn_.toFront(false);
     leftBtn_.toFront(false);
     repaint();
 }
@@ -133,12 +144,18 @@ void PluginEditor::setView(unsigned newView) {
 void PluginEditor::onRightShiftButton(bool v) {
     ssp::BaseEditor::onRightShiftButton(v);  // button highlight only
     if (!shift_.right(v)) return;  // act on a lone release
-    setView(view_ == V_MAIN ? V_ABOUT : V_MAIN);
+    if (view_ == V_MAIN)
+        setView(V_SOUNDS);
+    else if (view_ == V_SOUNDS)
+        sounds_->loadSelected();  // back to the main view, or on to the maker
+    else if (view_ == V_MAKE)
+        make_->make();  // back to the main view when it is made
 }
 
 void PluginEditor::onLeftShiftButton(bool v) {
     ssp::BaseEditor::onLeftShiftButton(v);
-    shift_.left(v);  // only tracked, for the both-shifts combination
+    if (!shift_.left(v)) return;
+    setView(view_ == V_MAIN ? V_ABOUT : view_ == V_MAKE ? V_SOUNDS : V_MAIN);
 }
 
 void PluginEditor::onLeftButton(bool v) {

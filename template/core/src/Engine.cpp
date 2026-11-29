@@ -54,6 +54,8 @@ void Engine::trigger(float velocity, float semitones) {
     v->on = true;
     v->phase = 0.0f;
     v->inc = std::min(hz / sampleRate_, 0.45f);
+    v->pos = 0.0;  // a sound plays at its own pitch for Pitch 0 + scale degree 0
+    v->rate = sound_ ? double(sound_->sampleRate) / double(sampleRate_) * double(hz / kBaseHz) : 0.0;
     v->amp = std::clamp(velocity, 0.0f, 1.0f) * 0.5f;
     // -60 dB after `decay` seconds
     v->decayMul = std::pow(0.001f, 1.0f / (settings_.decay * sampleRate_));
@@ -65,15 +67,33 @@ void Engine::stop() {
     for (auto& v : voices_) v.on = false;
 }
 
+void Engine::setSound(const Sound* sound) {
+    stop();  // voices hold positions into the old sound
+    sound_ = sound && !sound->audio.empty() ? sound : nullptr;
+}
+
 void Engine::render(float* l, float* r, int n) {
     std::fill(l, l + n, 0.0f);
     for (auto& v : voices_) {
         if (!v.on) continue;
-        for (int i = 0; i < n; ++i) {
-            l[i] += v.amp * std::sin(kTwoPi * v.phase);
-            v.phase += v.inc;
-            if (v.phase >= 1.0f) v.phase -= 1.0f;
-            v.amp *= v.decayMul;
+        if (sound_) {
+            const float* a = sound_->audio.data();
+            const double last = double(sound_->audio.size() - 1);
+            for (int i = 0; i < n && v.pos < last; ++i) {
+                const size_t k = size_t(v.pos);
+                const float f = float(v.pos - double(k));
+                l[i] += v.amp * 2.0f * (a[k] + (a[k + 1] - a[k]) * f);  // amp is 0.5 at full velocity
+                v.pos += v.rate;
+                v.amp *= v.decayMul;
+            }
+            if (v.pos >= last) v.on = false;
+        } else {
+            for (int i = 0; i < n; ++i) {
+                l[i] += v.amp * std::sin(kTwoPi * v.phase);
+                v.phase += v.inc;
+                if (v.phase >= 1.0f) v.phase -= 1.0f;
+                v.amp *= v.decayMul;
+            }
         }
         if (v.amp < 1e-5f) v.on = false;
     }

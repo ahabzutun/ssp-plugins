@@ -115,7 +115,8 @@ class MakeView : public sspkit::WavPicker {
 | Frond | kits | `MakeView` |
 | Hypha | packs | `MakeView` (+ fragments on encoder 4) |
 | Spore | maps | `MakeView` (one file, own panel) |
-| Trip | packs (16-cell preview) | own `MakeView` (not yet on `WavPicker`) |
+| Trip | packs (16-cell preview) | own `MakeView` (its own design) |
+| template | sounds (`SoundBrowser`) | `MakeView`: the smallest example of both |
 
 `tools/screens` renders all of these on the Mac; ports were checked pixel for pixel against the code
 before them.
