@@ -1,5 +1,7 @@
 #include "MakeView.h"
 
+#include "ahz/Wav.h"
+
 #include <algorithm>
 
 namespace {
@@ -51,35 +53,7 @@ double MakeView::seconds(const File& f) {
     const String key = f.getFullPathName();
     auto it = lengths_.find(key);
     if (it != lengths_.end()) return it->second;
-    // the length from the RIFF header: fmt (rate, channels, bits) and the size of data
-    double s = 0.0;
-    FileInputStream in(f);
-    char id[4];
-    if (in.openedOk() && in.read(id, 4) == 4 && String(id, 4) == "RIFF") {
-        in.readInt();
-        in.read(id, 4);  // WAVE
-        int rate = 0, frameBytes = 0;
-        while (!in.isExhausted()) {
-            if (in.read(id, 4) != 4) break;
-            const int64 size = int64(uint32(in.readInt()));
-            const String chunk(id, 4);
-            if (chunk == "fmt ") {
-                in.readShort();  // format
-                const int channels = in.readShort();
-                rate = in.readInt();
-                in.readInt();
-                in.readShort();
-                const int bits = in.readShort();
-                frameBytes = channels * bits / 8;
-                in.skipNextBytes(size - 16);
-            } else if (chunk == "data") {
-                if (rate > 0 && frameBytes > 0) s = double(size) / double(frameBytes) / double(rate);
-                break;
-            } else {
-                in.skipNextBytes(size + (size & 1));
-            }
-        }
-    }
+    const double s = ahz::wavSeconds(key.toStdString());
     lengths_[key] = s;
     return s;
 }

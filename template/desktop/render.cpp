@@ -10,21 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "ahz/Wav.h"
 #include "tmpl/Engine.h"
-
-static void writeWav(const std::string& path, const std::vector<float>& l, const std::vector<float>& r, int sr) {
-    std::ofstream f(path, std::ios::binary);
-    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
-    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
-    const uint32_t frames = uint32_t(l.size()), bytes = frames * 2 * 4;
-    f.write("RIFF", 4); u32(36 + bytes); f.write("WAVE", 4);
-    f.write("fmt ", 4); u32(16); u16(3); u16(2); u32(uint32_t(sr)); u32(uint32_t(sr) * 8); u16(8); u16(32);
-    f.write("data", 4); u32(bytes);
-    for (uint32_t i = 0; i < frames; ++i) {
-        f.write(reinterpret_cast<const char*>(&l[i]), 4);
-        f.write(reinterpret_cast<const char*>(&r[i]), 4);
-    }
-}
 
 int main(int argc, char** argv) {
     if (argc < 3) {
@@ -59,7 +46,8 @@ int main(int argc, char** argv) {
             }
         }
     }
-    writeWav(argv[2], outL, outR, sr);
+    std::string werr;
+    ahz::writeWav(argv[2], { outL, outR }, sr, ahz::WavFormat::Float32, werr);
     std::cout << "wrote " << argv[2] << " (" << seconds << " s, " << e.hits() << " pings)\n";
     return 0;
 }

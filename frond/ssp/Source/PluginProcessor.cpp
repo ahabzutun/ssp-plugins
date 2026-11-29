@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "FrondGL.h"
 #include "GateClient.h"
+#include "ahz/Files.h"
 
 #include "PluginEditor.h"
 #include "PluginMiniEditor.h"
@@ -214,9 +215,9 @@ void PluginProcessor::importJob(String folder) {
     const auto plan = frond::planSurgeImport(names);
     const String name = uniqueKitName(from.getFileName());
     const File dest = File(kitsRoot()).getChildFile(name);
-    bool ok = !plan.empty() && frond::makeDirs(dest.getFullPathName().toStdString());
+    bool ok = !plan.empty() && ahz::makeDirs(dest.getFullPathName().toStdString());
     for (const auto& p : plan)
-        ok = ok && frond::copyFile(from.getChildFile(String(p.from)).getFullPathName().toStdString(),
+        ok = ok && ahz::copyFile(from.getChildFile(String(p.from)).getFullPathName().toStdString(),
                                    dest.getChildFile(String(p.to)).getFullPathName().toStdString());
     finishMake(ok ? "imported " + name + " (" + String(int(plan.size())) + " samples)"
                   : "failed: could not import " + from.getFileName(),
@@ -267,7 +268,7 @@ void PluginProcessor::makeKitJob(StringArray files, MakeMode mode) {
             const auto slots = kette::assignKitFiles(names);
             for (int s = 0; s < 2; ++s)
                 if (!slots[size_t(s)].empty())
-                    frond::copyFile(File(cur).getChildFile(String(slots[size_t(s)])).getFullPathName().toStdString(),
+                    ahz::copyFile(File(cur).getChildFile(String(slots[size_t(s)])).getFullPathName().toStdString(),
                                     dest.getChildFile(String(slots[size_t(s)])).getFullPathName().toStdString());
         }
         String status = "made " + name + ": 6 grains from " + String(r.candidates) + " attacks";
@@ -288,9 +289,9 @@ void PluginProcessor::makeKitJob(StringArray files, MakeMode mode) {
     std::vector<std::string> names;
     for (const auto& f : tmp.findChildFiles(File::findFiles, false, "*")) names.push_back(f.getFileName().toStdString());
     const auto plan = frond::planSurgeImport(names);
-    bool ok = frond::makeDirs(dest.getFullPathName().toStdString());
+    bool ok = ahz::makeDirs(dest.getFullPathName().toStdString());
     for (const auto& p : plan)
-        ok = ok && frond::copyFile(tmp.getChildFile(String(p.from)).getFullPathName().toStdString(),
+        ok = ok && ahz::copyFile(tmp.getChildFile(String(p.from)).getFullPathName().toStdString(),
                                    dest.getChildFile(String(p.to)).getFullPathName().toStdString());
     tmp.deleteRecursively();
     String status = ok ? "made " + name + ": " + String(r.hits) + (r.hits == 1 ? " hit" : " hits") : "failed: could not write " + name;

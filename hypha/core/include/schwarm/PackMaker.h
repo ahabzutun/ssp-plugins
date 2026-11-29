@@ -34,7 +34,4 @@ using MakeProgress = std::function<void(float, const std::string&)>;
 MakeResult buildPack(const std::vector<std::string>& files, const std::string& outDir, const MakeSettings& settings,
                      const MakeProgress& progress = {});
 
-// Length of a WAV file in seconds from its header (0 if unreadable). Reads only chunk headers.
-double wavSeconds(const std::string& path);
-
 }  // namespace schwarm

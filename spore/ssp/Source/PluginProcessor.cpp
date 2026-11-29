@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 
+#include "ahz/Wav.h"
+
 #include <chrono>
 
 #include "PluginEditor.h"
@@ -524,7 +526,8 @@ void PluginProcessor::saveFrozenJob(Snapshot snap, String mapName) {
     } else {
         std::vector<float> l, r;
         spore::renderSteady(map, snap.settings, 4.0f, jlimit(0.2f, 4.0f, snap.settings.decay), sampleRate_, l, r);
-        if (spore::writeWav24(wav.getFullPathName().toStdString(), l, r, sampleRate_, err))
+        if (ahz::writeWav(wav.getFullPathName().toStdString(), { l, r }, int(sampleRate_ + 0.5f), ahz::WavFormat::Pcm24,
+                          err, true))
             status = "saved " + name + ": map in MAPS > frozen, WAV in " + wavDir.getFullPathName();
         else
             status = "map saved (" + name + "), WAV failed: " + String(err);

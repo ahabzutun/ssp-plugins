@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "ahz/Wav.h"
 #include "spore/Analyse.h"
 #include "spore/Engine.h"
 #include "spore/Freeze.h"
@@ -491,7 +492,7 @@ int main() {
         for (size_t i = 0; i < l.size(); ++i) peak = std::max({peak, std::abs(l[i]), std::abs(r[i])});
         CHECK(l.size() == 72000 && std::abs(peak - 0.89f) < 1e-3f);
         const std::string path = "/tmp/spore-test-freeze.wav";
-        CHECK(writeWav24(path, l, r, 48000.0f, err));
+        CHECK(ahz::writeWav(path, { l, r }, 48000, ahz::WavFormat::Pcm24, err, true));
         kette::Sample back;
         CHECK(kette::loadWav(path, back, err));
         CHECK(back.data.size() == 72000 && back.sampleRate == 48000.0f);

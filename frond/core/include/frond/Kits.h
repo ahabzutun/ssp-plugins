@@ -41,9 +41,4 @@ MicroResult microChop(const std::vector<std::string>& files, const std::string& 
                       const KitProgress& progress = {});
 float microLengthMs(int i);  // i = 0..5 -> 60 .. 5 ms
 
-// Small file helpers (no std::filesystem: not in every SSP toolchain).
-bool makeDirs(const std::string& dir);
-bool writeWav(const std::string& path, const std::vector<float>& mono, float sampleRate);
-bool copyFile(const std::string& from, const std::string& to);
-
 }  // namespace frond

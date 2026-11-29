@@ -3,8 +3,6 @@
 //   frond-kit drums  <out-dir> <wav>...                     Surge's kit maker, reordered for Frond
 //   frond-kit import <surge-kit-dir> <out-dir>              a Surge kit as a Frond kit
 //   frond-kit starter <kits-dir>                            prints the starter kits from Frond's synths
-#include <dirent.h>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "ahz/Files.h"
+#include "ahz/Wav.h"
 #include "frond/Engine.h"
 #include "frond/Kits.h"
 #include "kette/Kit.h"
@@ -21,29 +21,18 @@
 
 using namespace frond;
 
-static std::vector<std::string> listFiles(const std::string& dir) {
-    std::vector<std::string> out;
-    if (DIR* d = opendir(dir.c_str())) {
-        while (dirent* e = readdir(d))
-            if (e->d_name[0] != '.') out.push_back(e->d_name);
-        closedir(d);
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
 static int importKit(const std::string& from, const std::string& to) {
-    const auto plan = planSurgeImport(listFiles(from));
+    const auto plan = planSurgeImport(ahz::listDir(from));
     if (plan.empty()) {
         std::cerr << "no kit files in " << from << "\n";
         return 1;
     }
-    if (!makeDirs(to)) {
+    if (!ahz::makeDirs(to)) {
         std::cerr << "cannot make " << to << "\n";
         return 1;
     }
     for (const auto& p : plan) {
-        if (!copyFile(from + "/" + p.from, to + "/" + p.to)) {
+        if (!ahz::copyFile(from + "/" + p.from, to + "/" + p.to)) {
             std::cerr << "cannot copy " << p.from << "\n";
             return 1;
         }
@@ -73,7 +62,8 @@ static bool print(Engine& e, Settings s, int slot, uint32_t fxKey, const std::st
     x.resize(std::max<size_t>(end, 64));
     if (peak > 0.0f)
         for (float& v : x) v *= 0.891f / peak;
-    return writeWav(path, x, float(sr));
+    std::string err;
+    return ahz::writeWavMono(path, x, sr, ahz::WavFormat::Float32, err);
 }
 
 static int starter(const std::string& root) {
@@ -91,7 +81,7 @@ static int starter(const std::string& root) {
         { SRC_WEIER, 12.0f, 0.06f, 0.9f, 1, "weier glass" },  { SRC_CHAOS, 7.0f, 0.05f, 1.0f, 4, "chaos tick" },
     };
     const std::string dir = root + "/frond-printed";
-    if (!makeDirs(dir)) return 1;
+    if (!ahz::makeDirs(dir)) return 1;
     Engine e;
     e.prepare(48000.0f);
     for (int i = 0; i < kSlots; ++i) {
@@ -136,7 +126,8 @@ static int starter(const std::string& root) {
         std::vector<float> mono(static_cast<size_t>(n));
         for (size_t i = 0; i < mono.size(); ++i)
             mono[i] = buf[OUT_FRAC_FL][i] + buf[OUT_FRAC_FR][i] + buf[OUT_FRAC_RL][i] + buf[OUT_FRAC_RR][i];
-        if (!writeWav(tmp, mono, 48000.0f)) return 1;
+        std::string err;
+        if (!ahz::writeWavMono(tmp, mono, 48000, ahz::WavFormat::Float32, err)) return 1;
     }
     const std::string grains = root + "/frond-grains";
     const auto m = microChop({ tmp }, grains);
@@ -145,7 +136,7 @@ static int starter(const std::string& root) {
         std::cerr << "grains: " << m.error << "\n";
         return 1;
     }
-    for (const char* f : { "1-kick driven.wav", "2-snare crushed.wav" }) copyFile(dir + "/" + f, grains + "/" + f);
+    for (const char* f : { "1-kick driven.wav", "2-snare crushed.wav" }) ahz::copyFile(dir + "/" + f, grains + "/" + f);
     std::cout << "  frond-grains/ (" << m.hits << " grains from " << m.candidates << " attacks + kick, snare)\n";
     return 0;
 }
@@ -169,10 +160,10 @@ int main(int argc, char** argv) {
                 return 1;
             }
             if (!keep.empty()) {
-                const auto names = listFiles(keep);
+                const auto names = ahz::listDir(keep);
                 const auto slots = kette::assignKitFiles(names);
                 for (int s = 0; s < 2; ++s)
-                    if (!slots[size_t(s)].empty()) copyFile(keep + "/" + slots[size_t(s)], out + "/" + slots[size_t(s)]);
+                    if (!slots[size_t(s)].empty()) ahz::copyFile(keep + "/" + slots[size_t(s)], out + "/" + slots[size_t(s)]);
             }
             std::cout << "made " << out << " (" << r.hits << " grains from " << r.candidates << " attacks)\n";
             return 0;
@@ -184,7 +175,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         const int rc = importKit(tmp, out);
-        for (const auto& f : listFiles(tmp)) std::remove((tmp + "/" + f).c_str());
+        for (const auto& f : ahz::listDir(tmp)) std::remove((tmp + "/" + f).c_str());
         std::remove(tmp.c_str());
         return rc;
     }

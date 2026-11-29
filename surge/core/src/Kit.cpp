@@ -5,12 +5,11 @@
 #include <cstring>
 #include <fstream>
 
+#include "ahz/Wav.h"
+
 namespace kette {
 
 namespace {
-
-uint16_t rd16(const uint8_t* p) { return uint16_t(p[0] | (p[1] << 8)); }
-uint32_t rd32(const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24); }
 
 std::string lower(std::string s) {
     for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -35,102 +34,13 @@ int boxPrefix(const std::string& name) {
 }  // namespace
 
 bool decodeWav(const uint8_t* bytes, size_t size, Sample& out, std::string& error, float maxSeconds) {
-    if (size < 12 || std::memcmp(bytes, "RIFF", 4) != 0 || std::memcmp(bytes + 8, "WAVE", 4) != 0) {
-        error = "not a WAV file";
-        return false;
-    }
-    uint16_t format = 0, channels = 0, bits = 0, blockAlign = 0;
-    uint32_t rate = 0;
-    const uint8_t* data = nullptr;
-    size_t dataSize = 0;
-
-    size_t pos = 12;
-    while (pos + 8 <= size) {
-        const uint8_t* chunk = bytes + pos;
-        size_t len = rd32(chunk + 4);
-        const size_t bodyStart = pos + 8;
-        if (bodyStart + len > size) len = size - bodyStart;  // truncated file: take what is there
-        if (std::memcmp(chunk, "fmt ", 4) == 0 && len >= 16) {
-            const uint8_t* f = chunk + 8;
-            format = rd16(f);
-            channels = rd16(f + 2);
-            rate = rd32(f + 4);
-            blockAlign = rd16(f + 12);
-            bits = rd16(f + 14);
-            if (format == 0xFFFE && len >= 26) format = rd16(f + 24);  // WAVE_FORMAT_EXTENSIBLE: real format in the GUID
-        } else if (std::memcmp(chunk, "data", 4) == 0) {
-            data = chunk + 8;
-            dataSize = len;
-        }
-        pos = bodyStart + len + (len & 1);  // chunks are padded to even size
-    }
-
-    if (!format || !data) {
-        error = "missing fmt or data chunk";
-        return false;
-    }
-    const bool isFloat = format == 3;
-    if (!(format == 1 || isFloat) || channels == 0 || rate == 0) {
-        error = "unsupported WAV format (compressed?)";
-        return false;
-    }
-    const unsigned bytesPerSample = bits / 8;
-    const bool okBits = isFloat ? (bits == 32 || bits == 64) : (bits == 8 || bits == 16 || bits == 24 || bits == 32);
-    if (!okBits || blockAlign < channels * bytesPerSample) {
-        error = "unsupported bit depth " + std::to_string(bits);
-        return false;
-    }
-
-    size_t frames = dataSize / blockAlign;
-    frames = std::min(frames, size_t(maxSeconds * float(rate)));
-    out.data.assign(frames, 0.0f);
-    out.sampleRate = float(rate);
-
-    const float chanScale = 1.0f / float(channels);
-    for (size_t fr = 0; fr < frames; ++fr) {
-        const uint8_t* p = data + fr * blockAlign;
-        float sum = 0.0f;
-        for (unsigned ch = 0; ch < channels; ++ch, p += bytesPerSample) {
-            float v;
-            if (isFloat) {
-                if (bits == 32) {
-                    uint32_t u = rd32(p);
-                    float f;
-                    std::memcpy(&f, &u, 4);
-                    v = f;
-                } else {
-                    uint64_t u = uint64_t(rd32(p)) | (uint64_t(rd32(p + 4)) << 32);
-                    double d;
-                    std::memcpy(&d, &u, 8);
-                    v = float(d);
-                }
-            } else {
-                switch (bits) {
-                    case 8: v = (float(p[0]) - 128.0f) / 128.0f; break;
-                    case 16: v = float(int16_t(rd16(p))) / 32768.0f; break;
-                    case 24: {
-                        int32_t s = int32_t((uint32_t(p[0]) << 8) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 24)) >> 8;
-                        v = float(s) / 8388608.0f;
-                        break;
-                    }
-                    default: v = float(int32_t(rd32(p))) / 2147483648.0f;
-                }
-            }
-            sum += v;
-        }
-        out.data[fr] = sum * chanScale;
-    }
-    return true;
+    return ahz::decodeWavMono(bytes, size, out.data, out.sampleRate, error, maxSeconds);
 }
 
 bool loadWav(const std::string& path, Sample& out, std::string& error, float maxSeconds) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
-        error = "cannot open";
-        return false;
-    }
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    return decodeWav(bytes.data(), bytes.size(), out, error, maxSeconds);
+    if (ahz::loadWavMono(path, out.data, out.sampleRate, error, maxSeconds)) return true;
+    if (error.rfind("cannot open", 0) == 0) error = "cannot open";  // the kit log names the file already
+    return false;
 }
 
 std::array<std::string, kBoxes> assignKitFiles(std::vector<std::string> fileNames) {

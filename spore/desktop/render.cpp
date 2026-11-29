@@ -17,21 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "ahz/Wav.h"
 #include "spore/Engine.h"
-
-static void writeWav(const std::string& path, const std::vector<std::vector<float>>& ch, int sr) {
-    std::ofstream f(path, std::ios::binary);
-    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
-    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
-    const uint16_t nch = uint16_t(ch.size());
-    const uint32_t frames = uint32_t(ch[0].size()), bytes = frames * nch * 4;
-    f.write("RIFF", 4); u32(36 + bytes); f.write("WAVE", 4);
-    f.write("fmt ", 4); u32(16); u16(3); u16(nch); u32(uint32_t(sr)); u32(uint32_t(sr) * nch * 4);
-    u16(uint16_t(nch * 4)); u16(32);
-    f.write("data", 4); u32(bytes);
-    for (uint32_t i = 0; i < frames; ++i)
-        for (const auto& c : ch) f.write(reinterpret_cast<const char*>(&c[i]), 4);
-}
 
 static bool apply(spore::Settings& s, double& gateSeconds, double& pulseRate, const std::string& key, float v) {
     using namespace spore;
@@ -129,7 +116,8 @@ int main(int argc, char** argv) {
             for (int i = 0; i < n; ++i) peak = std::max(peak, std::abs(c[size_t(pos + i)]));
     }
     if (!s.quad) ch.resize(2);
-    writeWav(argv[2], ch, sr);
+    std::string werr;
+    ahz::writeWav(argv[2], ch, sr, ahz::WavFormat::Float32, werr);
     std::cout << "wrote " << argv[2] << " (" << seconds << " s, " << ch.size() << " ch, map '" << map.name
               << "', " << map.lanes << " lanes, " << map.duration() << " s, " << map.tracksDropped
               << " tracks dropped, peak " << peak << ")\n";

@@ -50,6 +50,11 @@ A **drum** module plays through [`common/drumio`](common/drumio/): one shared cl
 Clock input, auto), mode (sequencer / triggers / both), MIDI notes (drum map or pitched, control
 notes) and trigger inputs, as in Surge and Frond. Its README shows the few lines a plugin needs.
 
+Every module shares [`common/sspkit`](common/sspkit/) (the state link for the Pi's grid macros, the
+CPU meter, the screen repaint gate) and [`common/audio`](common/audio/) (WAV reading/writing, file
+helpers), and the cross-compile toolchain in `common/toolchain`. Fix a shared thing there once, not
+in each module.
+
 ## Credits
 
 - Hypha is a homage to [MYCEL](https://voboku.gumroad.com/l/mycel) by voboku; no MYCEL code is used.

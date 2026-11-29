@@ -12,6 +12,7 @@
 #include <chrono>
 #include <ctime>
 
+#include "ahz/Wav.h"
 #include "frond/Engine.h"
 #include "frond/Mutate.h"
 #include "frond/Kits.h"
@@ -731,7 +732,8 @@ int main(int argc, char** argv) {
                 src[at + size_t(k)] = amp * (r.uniform() * 2.0f - 1.0f) * std::exp(-float(k) / (kSr * 0.01f));
         }
         const std::string dir = "/tmp/frond-test-micro";
-        CHECK(writeWav(dir + "-src.wav", src, float(kSr)));
+        std::string werr;
+        CHECK(ahz::writeWavMono(dir + "-src.wav", src, kSr, ahz::WavFormat::Float32, werr));
         const auto res = microChop({ dir + "-src.wav" }, dir);
         CHECK(res.ok);
         CHECK(res.hits == kMicroHits);

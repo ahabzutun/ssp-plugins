@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "ahz/Wav.h"
 #include "schwarm/Engine.h"
 #include "schwarm/Pack.h"
 #include "schwarm/PackMaker.h"
@@ -363,7 +364,7 @@ void packMakerRoundTrip() {
     }
     writeWav16("/tmp/schwarm-test-hits.wav", hits, 44100, 2);
     writeWav16("/tmp/schwarm-test-pad.wav", pad, 48000, 1);
-    CHECK(std::fabs(wavSeconds("/tmp/schwarm-test-hits.wav") - 4.0) < 0.01);
+    CHECK(std::fabs(ahz::wavSeconds("/tmp/schwarm-test-hits.wav") - 4.0) < 0.01);
 
     MakeSettings set;
     set.fragments = 24;

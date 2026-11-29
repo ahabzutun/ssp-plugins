@@ -37,7 +37,4 @@ struct MakeOptions {
 MakeResult makePack(const std::string& dir, const std::vector<std::string>& recordings, const MakeOptions& options,
                     std::atomic<float>* progress = nullptr, std::atomic<bool>* cancel = nullptr);
 
-// mkdir -p for one or two levels (no std::filesystem)
-bool makeDirs(const std::string& path);
-
 }  // namespace trip

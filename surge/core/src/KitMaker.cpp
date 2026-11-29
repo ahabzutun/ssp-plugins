@@ -1,7 +1,5 @@
 #include "kette/KitMaker.h"
 
-#include <sys/stat.h>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -10,6 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+
+#include "ahz/Files.h"
+#include "ahz/Wav.h"
 
 #include "kette/Engine.h"
 #include "kette/Kit.h"
@@ -25,16 +26,9 @@ constexpr double kMinHitS = 0.03;
 constexpr double kMaxFileBytes = 300.0 * 1024 * 1024;
 constexpr int kMaxHitsPerFile = 48;
 
-std::string baseName(const std::string& path) {
-    std::string p = path;
-    while (p.size() > 1 && p.back() == '/') p.pop_back();
-    const auto slash = p.find_last_of('/');
-    return slash == std::string::npos ? p : p.substr(slash + 1);
-}
-
 // file name without extension, reduced to characters that are safe in a file name
 std::string cleanStem(const std::string& path) {
-    std::string s = baseName(path);
+    std::string s = ahz::baseName(path);
     const auto dot = s.find_last_of('.');
     if (dot != std::string::npos && dot > 0) s = s.substr(0, dot);
     // freesound names: "323623__user__tech-drums" -> "tech-drums"
@@ -51,22 +45,6 @@ std::string cleanStem(const std::string& path) {
     if (out.size() > 24) out.resize(24);
     while (!out.empty() && out.back() == ' ') out.pop_back();
     return out.empty() ? "hit" : out;
-}
-
-bool makeDirs(const std::string& dir) {
-    size_t pos = 0;
-    while (pos <= dir.size()) {
-        const size_t next = dir.find('/', pos);
-        const std::string cur = dir.substr(0, next == std::string::npos ? dir.size() : next);
-        if (!cur.empty()) {
-            struct stat st;
-            if (stat(cur.c_str(), &st) != 0 && mkdir(cur.c_str(), 0755) != 0) return false;
-        }
-        if (next == std::string::npos) break;
-        pos = next + 1;
-    }
-    struct stat st;
-    return stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 std::vector<float> resample(const std::vector<float>& x, float rate) {
@@ -463,68 +441,7 @@ std::array<int, kBoxes> assignRoles(const std::vector<Cut>& hits) {
     return box;
 }
 
-void put32(std::ofstream& f, uint32_t v) {
-    const uint8_t b[4] = { uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24) };
-    f.write(reinterpret_cast<const char*>(b), 4);
-}
-void put16(std::ofstream& f, uint16_t v) {
-    const uint8_t b[2] = { uint8_t(v), uint8_t(v >> 8) };
-    f.write(reinterpret_cast<const char*>(b), 2);
-}
-
-bool writeFloatWav(const std::string& path, const std::vector<float>& audio) {
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    const uint32_t bytes = uint32_t(audio.size() * 4);
-    f.write("RIFF", 4);
-    put32(f, 36 + bytes);
-    f.write("WAVEfmt ", 8);
-    put32(f, 16);
-    put16(f, 3);  // IEEE float
-    put16(f, 1);
-    put32(f, kSr);
-    put32(f, kSr * 4);
-    put16(f, 4);
-    put16(f, 32);
-    f.write("data", 4);
-    put32(f, bytes);
-    for (float v : audio) {
-        uint32_t u;
-        std::memcpy(&u, &v, 4);
-        put32(f, u);
-    }
-    return bool(f);
-}
-
 }  // namespace
-
-double wavFileSeconds(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return 0.0;
-    uint8_t h[12];
-    if (!f.read(reinterpret_cast<char*>(h), 12) || std::memcmp(h, "RIFF", 4) != 0 || std::memcmp(h + 8, "WAVE", 4) != 0)
-        return 0.0;
-    uint32_t rate = 0, blockAlign = 0;
-    double dataBytes = -1;
-    uint8_t c[8];
-    while (f.read(reinterpret_cast<char*>(c), 8)) {
-        const uint32_t len = uint32_t(c[4]) | (uint32_t(c[5]) << 8) | (uint32_t(c[6]) << 16) | (uint32_t(c[7]) << 24);
-        if (std::memcmp(c, "fmt ", 4) == 0 && len >= 16) {
-            uint8_t b[16];
-            if (!f.read(reinterpret_cast<char*>(b), 16)) break;
-            rate = uint32_t(b[4]) | (uint32_t(b[5]) << 8) | (uint32_t(b[6]) << 16) | (uint32_t(b[7]) << 24);
-            blockAlign = uint32_t(b[12]) | (uint32_t(b[13]) << 8);
-            f.seekg(std::streamoff(len - 16 + (len & 1)), std::ios::cur);
-        } else if (std::memcmp(c, "data", 4) == 0) {
-            dataBytes = double(len);
-            break;
-        } else {
-            f.seekg(std::streamoff(len + (len & 1)), std::ios::cur);
-        }
-    }
-    if (rate == 0 || blockAlign == 0 || dataBytes < 0) return 0.0;
-    return dataBytes / blockAlign / rate;
-}
 
 KitMakeResult buildKit(const std::vector<std::string>& files, const std::string& outDir,
                        const KitMakeProgress& progress) {
@@ -538,16 +455,16 @@ KitMakeResult buildKit(const std::vector<std::string>& files, const std::string&
     const size_t nFiles = std::min(files.size(), size_t(kKitMakerMaxFiles));
     for (size_t fi = 0; fi < nFiles; ++fi) {
         const std::string& path = files[fi];
-        report(0.8f * float(fi) / float(nFiles), "reading " + baseName(path));
+        report(0.8f * float(fi) / float(nFiles), "reading " + ahz::baseName(path));
         std::ifstream probe(path, std::ios::binary | std::ios::ate);
         if (probe && double(probe.tellg()) > kMaxFileBytes) {
-            notes += "skipped " + baseName(path) + " (file too large)\n";
+            notes += "skipped " + ahz::baseName(path) + " (file too large)\n";
             continue;
         }
         Sample s;
         std::string err;
         if (!loadWav(path, s, err, kKitMakerMaxFileSeconds)) {
-            notes += "skipped " + baseName(path) + " (" + err + ")\n";
+            notes += "skipped " + ahz::baseName(path) + " (" + err + ")\n";
             continue;
         }
         const std::vector<float> x = resample(s.data, s.sampleRate);
@@ -599,7 +516,7 @@ KitMakeResult buildKit(const std::vector<std::string>& files, const std::string&
             }
         }
         if (found == 0) {
-            notes += "skipped " + baseName(path) + " (silent or too short)\n";
+            notes += "skipped " + ahz::baseName(path) + " (silent or too short)\n";
             continue;
         }
         stems.push_back(cleanStem(path));
@@ -618,7 +535,7 @@ KitMakeResult buildKit(const std::vector<std::string>& files, const std::string&
 
     std::string dir = outDir;
     while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
-    if (!makeDirs(dir)) {
+    if (!ahz::makeDirs(dir)) {
         res.error = "cannot create " + dir;
         return res;
     }
@@ -638,7 +555,8 @@ KitMakeResult buildKit(const std::vector<std::string>& files, const std::string&
             std::snprintf(num, sizeof num, " %02d", h.index + 1);
             name += num;
         }
-        if (!writeFloatWav(dir + "/" + name + ".wav", h.audio)) {
+        std::string werr;
+        if (!ahz::writeWavMono(dir + "/" + name + ".wav", h.audio, kSr, ahz::WavFormat::Float32, werr)) {
             res.error = "cannot write " + name + ".wav";
             return res;
         }

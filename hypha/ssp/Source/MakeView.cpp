@@ -1,5 +1,7 @@
 #include "MakeView.h"
 
+#include "ahz/Wav.h"
+
 #include <algorithm>
 
 #include "schwarm/PackMaker.h"
@@ -51,7 +53,7 @@ double MakeView::seconds(const File& f) {
     const String key = f.getFullPathName();
     auto it = lengths_.find(key);
     if (it != lengths_.end()) return it->second;
-    const double s = schwarm::wavSeconds(key.toStdString());
+    const double s = ahz::wavSeconds(key.toStdString());
     lengths_[key] = s;
     return s;
 }

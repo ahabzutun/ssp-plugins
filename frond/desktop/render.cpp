@@ -14,20 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "ahz/Wav.h"
 #include "frond/Engine.h"
-
-static void writeWav(const std::string& path, const std::vector<std::vector<float>>& ch, int sr) {
-    std::ofstream f(path, std::ios::binary);
-    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
-    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
-    const uint16_t nc = uint16_t(ch.size());
-    const uint32_t frames = uint32_t(ch[0].size()), bytes = frames * nc * 4;
-    f.write("RIFF", 4); u32(36 + bytes); f.write("WAVE", 4);
-    f.write("fmt ", 4); u32(16); u16(3); u16(nc); u32(uint32_t(sr)); u32(uint32_t(sr) * nc * 4); u16(uint16_t(nc * 4)); u16(32);
-    f.write("data", 4); u32(bytes);
-    for (uint32_t i = 0; i < frames; ++i)
-        for (const auto& c : ch) f.write(reinterpret_cast<const char*>(&c[i]), 4);
-}
 
 static bool applyPreset(const std::string& p, frond::Settings& s) {
     using namespace frond;
@@ -100,11 +88,12 @@ int main(int argc, char** argv) {
         stereo[0][i] = (quad[0][i] + quad[2][i]) * 0.70710678f;
         stereo[1][i] = (quad[1][i] + quad[3][i]) * 0.70710678f;
     }
-    writeWav(out, stereo, sr);
+    std::string werr;
+    ahz::writeWav(out, stereo, sr, ahz::WavFormat::Float32, werr);
     std::string q = out;
     const auto dot = q.rfind(".wav");
     q = (dot == std::string::npos ? q : q.substr(0, dot)) + "-quad.wav";
-    writeWav(q, quad, sr);
+    ahz::writeWav(q, quad, sr, ahz::WavFormat::Float32, werr);
     std::cout << "wrote " << out << " + " << q << " (" << preset << ", " << seconds << " s, kick "
               << e.totalHits(frond::HIT_KICK) << ", snare " << e.totalHits(frond::HIT_SNARE) << ", fractal "
               << e.totalHits(frond::HIT_FRACTAL) << ", peak " << peak << ")\n";

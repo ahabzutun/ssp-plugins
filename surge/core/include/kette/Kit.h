@@ -38,7 +38,7 @@ struct Kit {
 };
 
 // Decodes a RIFF/WAVE file: PCM 8/16/24/32-bit, IEEE float 32/64-bit, any channel count
-// (mixed down to mono). Stops after maxSeconds. On failure returns false and sets error.
+// (mixed down to mono; common/audio's ahz::loadWavMono / decodeWavMono). Stops after maxSeconds. On failure returns false and sets error.
 bool decodeWav(const uint8_t* bytes, size_t size, Sample& out, std::string& error,
                float maxSeconds = kMaxSampleSeconds);
 bool loadWav(const std::string& path, Sample& out, std::string& error, float maxSeconds = kMaxSampleSeconds);

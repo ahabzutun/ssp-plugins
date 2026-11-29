@@ -20,8 +20,6 @@ std::vector<Track> frozenTracks(const float* freq, const float* amp, const float
 void renderSteady(const Map& map, Settings settings, float seconds, float tail, float sampleRate,
                   std::vector<float>& left, std::vector<float>& right);
 
-// 24-bit PCM stereo WAV. Written to <path>.part, then renamed.
-bool writeWav24(const std::string& path, const std::vector<float>& left, const std::vector<float>& right,
-                float sampleRate, std::string& error);
+// The WAV is written with ahz::writeWav(..., ahz::WavFormat::Pcm24, error, true): 24-bit, via <path>.part.
 
 }  // namespace spore

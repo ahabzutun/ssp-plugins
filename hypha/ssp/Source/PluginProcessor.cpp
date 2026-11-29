@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 
+#include "ahz/Wav.h"
+
 #include <cstdio>
 
 #include "schwarm/PackMaker.h"
@@ -503,26 +505,9 @@ void PluginProcessor::writeDebugState() {
 }
 
 void PluginProcessor::writeRecording() {
-    File f("/tmp/hypha-rec.wav");
-    f.deleteFile();
-    std::unique_ptr<FileOutputStream> out(f.createOutputStream());
-    if (!out) return;
     const int frames = int(rec_.size() / 2), sr = int(sampleRate_ + 0.5f);
-    auto u32 = [&](uint32_t v) { out->writeInt(int(v)); };
-    auto u16 = [&](uint16_t v) { out->writeShort(short(v)); };
-    out->write("RIFF", 4);
-    u32(uint32_t(36 + frames * 8));
-    out->write("WAVEfmt ", 8);
-    u32(16);
-    u16(3);
-    u16(2);
-    u32(uint32_t(sr));
-    u32(uint32_t(sr * 8));
-    u16(8);
-    u16(32);
-    out->write("data", 4);
-    u32(uint32_t(frames * 8));
-    out->write(rec_.data(), rec_.size() * sizeof(float));
+    std::string err;
+    ahz::writeWavInterleaved("/tmp/hypha-rec.wav", rec_.data(), size_t(frames), 2, sr, ahz::WavFormat::Float32, err);
 }
 
 // Touch 1-6 and Next are triggers: they act when switched on. Switch them back off shortly after,

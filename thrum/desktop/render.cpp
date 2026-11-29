@@ -18,61 +18,10 @@
 #include <string>
 #include <vector>
 
+#include "ahz/Wav.h"
 #include "thrum/Compressor.h"
 
 using Channels = std::vector<std::vector<float>>;
-
-static bool readWav(const std::string& path, Channels& out, int& sr) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    auto u16 = [&](size_t p) { return uint32_t(d[p] | (d[p + 1] << 8)); };
-    auto u32 = [&](size_t p) { return u16(p) | (u16(p + 2) << 16); };
-    if (d.size() < 12 || std::memcmp(d.data(), "RIFF", 4) || std::memcmp(d.data() + 8, "WAVE", 4)) return false;
-    int fmt = 0, chans = 0, bits = 0;
-    size_t p = 12;
-    while (p + 8 <= d.size()) {
-        const uint32_t len = u32(p + 4);
-        const size_t body = p + 8;
-        if (!std::memcmp(d.data() + p, "fmt ", 4)) {
-            fmt = int(u16(body));
-            chans = int(u16(body + 2));
-            sr = int(u32(body + 4));
-            bits = int(u16(body + 14));
-            if (fmt == 0xFFFE) fmt = int(u16(body + 24));  // WAVE_FORMAT_EXTENSIBLE: sub-format
-        } else if (!std::memcmp(d.data() + p, "data", 4) && chans > 0) {
-            const int bytes = bits / 8;
-            const size_t frames = std::min<size_t>(len, d.size() - body) / size_t(bytes * chans);
-            out.assign(size_t(chans), std::vector<float>(frames));
-            for (size_t i = 0; i < frames; ++i)
-                for (int c = 0; c < chans; ++c) {
-                    const uint8_t* s = &d[body + (i * size_t(chans) + size_t(c)) * size_t(bytes)];
-                    float v = 0;
-                    if (fmt == 3 && bits == 32) std::memcpy(&v, s, 4);
-                    else if (bits == 16) v = float(int16_t(s[0] | (s[1] << 8))) / 32768.0f;
-                    else if (bits == 24) v = float(int32_t((s[0] << 8) | (s[1] << 16) | (s[2] << 24)) >> 8) / 8388608.0f;
-                    else if (bits == 32) v = float(int32_t(s[0] | (s[1] << 8) | (s[2] << 16) | (uint32_t(s[3]) << 24))) / 2147483648.0f;
-                    out[size_t(c)][i] = v;
-                }
-            return true;
-        }
-        p = body + len + (len & 1);
-    }
-    return false;
-}
-
-static void writeWav(const std::string& path, const Channels& ch, int sr) {
-    std::ofstream f(path, std::ios::binary);
-    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
-    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
-    const uint16_t n = uint16_t(ch.size());
-    const uint32_t frames = uint32_t(ch[0].size()), bytes = frames * n * 4;
-    f.write("RIFF", 4); u32(36 + bytes); f.write("WAVE", 4);
-    f.write("fmt ", 4); u32(16); u16(3); u16(n); u32(uint32_t(sr)); u32(uint32_t(sr) * n * 4); u16(uint16_t(n * 4)); u16(32);
-    f.write("data", 4); u32(bytes);
-    for (uint32_t i = 0; i < frames; ++i)
-        for (const auto& c : ch) f.write(reinterpret_cast<const char*>(&c[i]), 4);
-}
 
 // A quad test loop at 120 bpm: kick everywhere, a chord in front, hats and a clap in the rear.
 static Channels synth(double seconds, int sr) {
@@ -152,7 +101,7 @@ int main(int argc, char** argv) {
     int sr = 48000;
     if (std::string(argv[1]) == "synth") {
         in = synth(seconds, sr);
-    } else if (!readWav(argv[1], in, sr)) {
+    } else if (std::string rerr; !ahz::loadWav(argv[1], in, sr, rerr)) {
         std::cerr << "can't read " << argv[1] << " (PCM 16/24/32 or float WAV)\n";
         return 1;
     }
@@ -177,7 +126,8 @@ int main(int argc, char** argv) {
         }
         ++ticks;
     }
-    writeWav(argv[2], q, sr);
+    std::string werr;
+    ahz::writeWav(argv[2], q, sr, ahz::WavFormat::Float32, werr);
     std::printf("wrote %s (%.1f s, %d Hz, %d bands, tick %d samples)\n", argv[2], double(n) / sr, sr,
                 comp.settings().bands, comp.tickLength());
     for (int k = 0; k < comp.settings().bands; ++k)

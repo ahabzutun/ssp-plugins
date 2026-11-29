@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 
+#include "ahz/Wav.h"
+
 #include "kette/KitMaker.h"
 
 #include "PluginEditor.h"
@@ -697,16 +699,8 @@ void PluginProcessor::saveTakeJob(int seconds) {
         const File root(takesRoot());
         root.createDirectory();
         const File f = root.getChildFile("surge " + Time::getCurrentTime().formatted("%Y-%m-%d %H%M%S") + ".wav");
-        FileOutputStream out(f);
-        if (out.openedOk()) {
-            auto u32 = [&](uint32_t v) { out.writeInt(int(v)); };  // little endian on the SSP
-            auto u16 = [&](uint16_t v) { out.writeShort(short(v)); };
-            const uint32_t bytes = uint32_t(want * 2), rate = uint32_t(sampleRate_);
-            out.write("RIFF", 4); u32(36 + bytes); out.write("WAVE", 4);
-            out.write("fmt ", 4); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
-            out.write("data", 4); u32(bytes);
-            out.write(copy.data(), copy.size() * 2);
-            out.flush();
+        std::string err;
+        if (ahz::writeWavPcm16(f.getFullPathName().toStdString(), copy.data(), copy.size(), 1, int(sampleRate_), err)) {
             status = "saved " + f.getFileName() + " (" + String(int(want / uint64_t(sampleRate_))) + " s)";
         } else {
             status = "could not write to " + root.getFullPathName();

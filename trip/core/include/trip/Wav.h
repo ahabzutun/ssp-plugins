@@ -1,5 +1,5 @@
-// WAV files for Trip: header parsing with random access (the streamer reads loops from any
-// frame), whole-file decoding to float (the loop builder), and writers.
+// WAV files for Trip, on top of common/audio (ahz::): the header parser (the streamer reads loops
+// from any frame), whole-file decoding to stereo float (the loop builder) and the 16-bit writer.
 //
 // Unlike kette::loadWav this keeps stereo: Trip plays field recordings in stereo. Files with
 // more than two channels are read as their first two.
@@ -8,24 +8,15 @@
 #pragma once
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <vector>
 
+#include "ahz/Wav.h"
+
 namespace trip {
 
-struct WavInfo {
-    int channels = 0;        // as in the file
-    int sampleRate = 0;
-    int bits = 0;
-    bool isFloat = false;
-    int blockAlign = 0;      // bytes per frame
-    int64_t dataOffset = 0;  // byte offset of the first frame
-    int64_t frames = 0;
-};
-
-// Reads the header of an open file. False + error if it is no PCM/float WAV we can read.
-bool readWavInfo(std::FILE* f, WavInfo& info, std::string& error);
+using ahz::WavInfo;
+using ahz::readWavInfo;
 
 // Decoded audio, two channels (mono files: r == l), float -1..1.
 struct Audio {
@@ -38,11 +29,7 @@ struct Audio {
 // Decodes a whole file (or startSec..startSec+maxSec of it; maxSec <= 0 = to the end).
 bool loadWavFile(const std::string& path, Audio& out, std::string& error, double startSec = 0.0, double maxSec = 0.0);
 
-// Writes 16-bit PCM, mono when !stereo (only l is written), with TPDF dither.
+// Writes 16-bit PCM, mono when !stereo (only l is written), with TPDF dither (ahz::WavFormat::Pcm16Dither).
 bool writeWav16(const std::string& path, const Audio& a, std::string& error);
-
-// Writes 32-bit float, any channel count, channels[c][frame].
-bool writeWavFloat(const std::string& path, const std::vector<std::vector<float>>& channels, int sampleRate,
-                   std::string& error);
 
 }  // namespace trip

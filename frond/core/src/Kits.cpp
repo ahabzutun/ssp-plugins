@@ -1,12 +1,12 @@
 #include "frond/Kits.h"
 
-#include <sys/stat.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 
+#include "ahz/Files.h"
+#include "ahz/Wav.h"
 #include "kette/Kit.h"
 
 namespace frond {
@@ -43,15 +43,6 @@ std::string clean(std::string s) {
     return s.empty() ? "grain" : s;
 }
 
-void put32(std::ofstream& f, uint32_t v) {
-    const uint8_t b[4] = { uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24) };
-    f.write(reinterpret_cast<const char*>(b), 4);
-}
-void put16(std::ofstream& f, uint16_t v) {
-    const uint8_t b[2] = { uint8_t(v), uint8_t(v >> 8) };
-    f.write(reinterpret_cast<const char*>(b), 2);
-}
-
 struct Candidate {
     int file = 0;
     size_t at = 0;      // sample
@@ -75,54 +66,6 @@ std::vector<CopyPlan> planSurgeImport(const std::vector<std::string>& surgeFileN
 float microLengthMs(int i) {
     // 60, 36.6, 22.3, 13.6, 8.2, 5 ms
     return 60.0f * std::pow(5.0f / 60.0f, float(std::clamp(i, 0, kMicroHits - 1)) / float(kMicroHits - 1));
-}
-
-bool makeDirs(const std::string& dir) {
-    size_t pos = 0;
-    while (pos <= dir.size()) {
-        const size_t next = dir.find('/', pos);
-        const std::string cur = dir.substr(0, next == std::string::npos ? dir.size() : next);
-        if (!cur.empty()) {
-            struct stat st;
-            if (stat(cur.c_str(), &st) != 0 && mkdir(cur.c_str(), 0755) != 0) return false;
-        }
-        if (next == std::string::npos) break;
-        pos = next + 1;
-    }
-    struct stat st;
-    return stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-bool writeWav(const std::string& path, const std::vector<float>& audio, float sampleRate) {
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    const uint32_t sr = uint32_t(std::lround(sampleRate)), bytes = uint32_t(audio.size() * 4);
-    f.write("RIFF", 4);
-    put32(f, 36 + bytes);
-    f.write("WAVEfmt ", 8);
-    put32(f, 16);
-    put16(f, 3);  // IEEE float
-    put16(f, 1);
-    put32(f, sr);
-    put32(f, sr * 4);
-    put16(f, 4);
-    put16(f, 32);
-    f.write("data", 4);
-    put32(f, bytes);
-    for (float v : audio) {
-        uint32_t u;
-        std::memcpy(&u, &v, 4);
-        put32(f, u);
-    }
-    return bool(f);
-}
-
-bool copyFile(const std::string& from, const std::string& to) {
-    std::ifstream in(from, std::ios::binary);
-    std::ofstream out(to, std::ios::binary | std::ios::trunc);
-    if (!in || !out) return false;
-    out << in.rdbuf();
-    return bool(out);
 }
 
 MicroResult microChop(const std::vector<std::string>& files, const std::string& outDir, const KitProgress& progress) {
@@ -204,7 +147,7 @@ MicroResult microChop(const std::vector<std::string>& files, const std::string& 
         picked.push_back(c);
     }
 
-    if (!makeDirs(outDir)) {
+    if (!ahz::makeDirs(outDir)) {
         res.error = "could not make " + outDir;
         return res;
     }
@@ -233,7 +176,8 @@ MicroResult microChop(const std::vector<std::string>& files, const std::string& 
         const int ms = int(std::lround(microLengthMs(i)));
         const std::string name = std::to_string(kFirstFractalSlot + i + 1) + "-micro " + clean(s.name) + " "
                                  + std::to_string(ms) + "ms.wav";
-        if (!writeWav(outDir + "/" + name, g, sr)) {
+        std::string werr;
+        if (!ahz::writeWavMono(outDir + "/" + name, g, int(std::lround(sr)), ahz::WavFormat::Float32, werr)) {
             res.error = "could not write " + name;
             return res;
         }

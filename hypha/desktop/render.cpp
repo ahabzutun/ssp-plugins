@@ -14,24 +14,11 @@
 #include <string>
 #include <vector>
 
+#include "ahz/Wav.h"
 #include "schwarm/Engine.h"
 #include "schwarm/Pack.h"
 
 using namespace schwarm;
-
-static void writeWav(const std::string& path, const std::vector<float>& l, const std::vector<float>& r, int sr) {
-    std::ofstream f(path, std::ios::binary);
-    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
-    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
-    const uint32_t bytes = uint32_t(l.size() * 4);
-    f.write("RIFF", 4); u32(36 + bytes); f.write("WAVE", 4);
-    f.write("fmt ", 4); u32(16); u16(1); u16(2); u32(uint32_t(sr)); u32(uint32_t(sr) * 4); u16(4); u16(16);
-    f.write("data", 4); u32(bytes);
-    for (size_t i = 0; i < l.size(); ++i) {
-        u16(uint16_t(int16_t(std::lround(l[i] * 32000.0f))));
-        u16(uint16_t(int16_t(std::lround(r[i] * 32000.0f))));
-    }
-}
 
 int main(int argc, char** argv) {
     if (argc < 4) {
@@ -100,7 +87,13 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "%6.1f s  %s (energy %.2f)\n", double(s) / sr, stateName(last), double(e.energy()));
         }
     }
-    writeWav(out, outL, outR, sr);
+    std::vector<int16_t> q(outL.size() * 2);  // 16-bit, x 32000 rounded, as always
+    for (size_t i = 0; i < outL.size(); ++i) {
+        q[2 * i] = int16_t(std::lround(outL[i] * 32000.0f));
+        q[2 * i + 1] = int16_t(std::lround(outR[i] * 32000.0f));
+    }
+    std::string werr;
+    if (!ahz::writeWavPcm16(out, q.data(), outL.size(), 2, sr, werr)) std::cerr << werr << "\n";
     std::cerr << "wrote " << out << " (" << seconds << " s, " << e.totalHits() << " hits)\n";
     return 0;
 }

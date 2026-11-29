@@ -40,7 +40,4 @@ using KitMakeProgress = std::function<void(float, const std::string&)>;
 KitMakeResult buildKit(const std::vector<std::string>& files, const std::string& outDir,
                        const KitMakeProgress& progress = {});
 
-// Length of a WAV file in seconds from its header (0 if unreadable).
-double wavFileSeconds(const std::string& path);
-
 }  // namespace kette

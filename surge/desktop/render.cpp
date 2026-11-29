@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "ahz/Wav.h"
 #include "kette/Engine.h"
 #include "kette/Kit.h"
 #include "kette/Preset.h"
@@ -24,20 +25,6 @@ using namespace kette;
 namespace {
 
 constexpr int kRate = 48000;
-
-void writeWav(const std::string& path, const std::vector<float>& mono) {
-    std::ofstream f(path, std::ios::binary);
-    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
-    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
-    const uint32_t bytes = uint32_t(mono.size() * 2);
-    f.write("RIFF", 4); u32(36 + bytes); f.write("WAVE", 4);
-    f.write("fmt ", 4); u32(16); u16(1); u16(1); u32(kRate); u32(kRate * 2); u16(2); u16(16);
-    f.write("data", 4); u32(bytes);
-    for (float s : mono) {
-        const float c = std::tanh(s * 0.8f);
-        u16(uint16_t(int16_t(c * 32000.0f)));
-    }
-}
 
 }  // namespace
 
@@ -104,7 +91,10 @@ int main(int argc, char** argv) {
         if (pauseLane.find_first_not_of(' ') != std::string::npos) std::cout << "  p |" << pauseLane << "|\n";
     }
     if (!wavPath.empty()) {
-        writeWav(wavPath, mix);
+        std::vector<int16_t> q(mix.size());  // soft-clipped and truncated to 16 bit, as always
+        for (size_t i = 0; i < mix.size(); ++i) q[i] = int16_t(std::tanh(mix[i] * 0.8f) * 32000.0f);
+        std::string err;
+        if (!ahz::writeWavPcm16(wavPath, q.data(), q.size(), 1, kRate, err)) std::cerr << err << "\n";
         std::cerr << "wrote " << wavPath << " (" << mix.size() / float(kRate) << " s)\n";
     }
     return 0;

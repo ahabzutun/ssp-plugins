@@ -1,6 +1,6 @@
 #include "trip/PackMaker.h"
 
-#include <sys/stat.h>
+#include "ahz/Files.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -9,17 +9,6 @@
 
 namespace trip {
 
-bool makeDirs(const std::string& path) {
-    std::string at;
-    for (size_t i = 0; i <= path.size(); ++i) {
-        if (i == path.size() || path[i] == '/') {
-            if (!at.empty() && mkdir(at.c_str(), 0755) != 0 && errno != EEXIST) return false;
-        }
-        if (i < path.size()) at += path[i];
-    }
-    return true;
-}
-
 MakeResult makePack(const std::string& dir, const std::vector<std::string>& recordings, const MakeOptions& options,
                     std::atomic<float>* progress, std::atomic<bool>* cancel) {
     MakeResult r;
@@ -27,7 +16,7 @@ MakeResult makePack(const std::string& dir, const std::vector<std::string>& reco
         r.error = "no recordings";
         return r;
     }
-    if (!makeDirs(dir + "/loops")) {
+    if (!ahz::makeDirs(dir + "/loops")) {
         r.error = "cannot create " + dir + "/loops";
         return r;
     }

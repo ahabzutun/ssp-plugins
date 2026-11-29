@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
     }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    if (!trip::writeWavFloat(out, outs, sr, error)) {
+    if (!ahz::writeWav(out, outs, sr, ahz::WavFormat::Float32, error)) {
         std::cerr << error << "\n";
         return 1;
     }
@@ -181,7 +181,7 @@ int main(int argc, char** argv) {
     std::string stereoPath = out;
     const size_t dot = stereoPath.rfind(".wav");
     stereoPath = (dot == std::string::npos ? stereoPath : stereoPath.substr(0, dot)) + "-stereo.wav";
-    trip::writeWavFloat(stereoPath, stereo, sr, error);
+    ahz::writeWav(stereoPath, stereo, sr, ahz::WavFormat::Float32, error);
 
     std::printf("wrote %s (4 ch) and %s, %.1f s, peak %.2f, underruns %u\n", out.c_str(), stereoPath.c_str(),
                 seconds, double(peak), e.underruns());

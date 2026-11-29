@@ -146,7 +146,7 @@ int main() {
         Audio a = sine(2.0, 440.0f);
         std::string err;
         const std::string p = (tmp / "f.wav").string();
-        CHECK(writeWavFloat(p, {a.l, a.r}, 48000, err));
+        CHECK(ahz::writeWav(p, {a.l, a.r}, 48000, ahz::WavFormat::Float32, err));
         Audio b;
         CHECK(loadWavFile(p, b, err, 0.5, 1.0));
         CHECK(b.frames() == 48000);
