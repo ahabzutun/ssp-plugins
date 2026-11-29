@@ -261,3 +261,16 @@ void PluginEditor::onLeftShiftButton(bool v) {
     if (view_ == V_MAKE || view_ == V_PATTERNS) setView(V_KITS);
     else setView(view_ == V_MAIN ? V_WIRES : V_MAIN);
 }
+
+bool PluginEditor::changedSinceLastPaint() {
+    uint64_t hits = 0;
+    for (int b = 0; b < kette::kBoxes; ++b) hits += uint64_t(processor_.hitCount(b)) * uint64_t(b + 3);
+    const double now = Time::getMillisecondCounterHiRes();
+    if (hits != seenHits_) {
+        seenHits_ = hits;
+        hitAt_ = now;
+    }
+    const bool flashing = now - hitAt_ < 150.0;  // a flash lasts 90 ms: paint it on and off
+    const bool moved = watch_.changed(processor_, double(view_) + 101.0 * double(processor_.uiStep()));
+    return moved || flashing;
+}

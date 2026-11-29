@@ -1,6 +1,6 @@
 #pragma once
 
-#include "FrameStats.h"
+#include "GateClient.h"
 #include "PluginProcessor.h"
 #include "ssp/editors/BaseEditor.h"
 #include "ssp/editors/BaseViewEditor.h"
@@ -52,16 +52,18 @@ public:
 //   left shift : ABOUT (main) / BACK (about)
 //   left       : BYPASS on / off (main)
 //   both shifts together: the host's system (MIDI learn) screen
-class PluginEditor : public ssp::BaseViewEditor {
+class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
     // SSPApi, after every frame's image is in the host's buffer
-    void overlay(unsigned char* buffer, int width, int height) {
+    void overlay(unsigned char* buffer, int width, int height) override {
         if (view_ == V_MAIN) main_->overlay(buffer, width, height);
     }
 
     // for SSPApi's repaint gate: a parameter changed since the last call (encoder, MIDI, recall)
+    double minFrameMs() override { return 250.0; }  // the dB readouts
+    bool changedSinceLastPaint() override { return takeParamChange(); }
     bool takeParamChange() {
         const uint32_t s = processor_.paramSerial();
         const bool changed = s != seenSerial_;

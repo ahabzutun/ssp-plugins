@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "FrondGL.h"
+#include "GateClient.h"
 
 #include "PluginEditor.h"
 #include "PluginMiniEditor.h"
@@ -797,7 +798,7 @@ void PluginProcessor::writeDebugState() {
     t << "screen: " << int(uiFrames_.exchange(0) / 2) << " frames/s, " << (uiGpu_.load() ? "GPU" : "CPU") << ", "
       << String(uiDrawMs_.load(), 2) << " ms Frond, " << String(uiRenderMs_.load(), 2) << " ms whole repaint\n";
     {
-        auto& f = frameStats();
+        auto& f = sspkit::frameStats();
         t << "host per 2 s: renderToImage " << f.calls.exchange(0) << " (painted " << f.painted.exchange(0)
           << ", forced " << f.forced.exchange(0) << ")  visibilityChanged " << f.visCalls.exchange(0)
           << "  draw " << f.draws.exchange(0) << " (to Frond " << f.passed.exchange(0) << ")\n";

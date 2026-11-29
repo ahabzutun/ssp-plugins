@@ -6,6 +6,8 @@ SSP-side code shared by every module in this repository. One copy here; modules 
 |---|---|
 | `StateLink.h/.cpp` | reports the loaded content and all parameters to the Pi's grid macros and recalls them (UDP port 47140 or SysEx); see *Architecture → State link* |
 | `CpuMeter.h` | processBlock time / block duration, 1 s average + 2 s peak, drawn in the title line |
+| `EditorGate.h` | the repaint gate around the editor (include in `SSPApi.cpp` only, after `SSPApi.h`) and `GatedPluginInterface` |
+| `GateClient.h` | what an editor tells the gate (`minFrameMs`, `changedSinceLastPaint`, `overlay`, `drawGL`), `ParamWatch`, frame counters |
 | `sspkit.cmake` | `sspkit_add(<target>)`: include path + sources |
 
 Use it from a module's `ssp/CMakeLists.txt`, after `juce_add_plugin`:
@@ -14,6 +16,48 @@ Use it from a module's `ssp/CMakeLists.txt`, after `juce_add_plugin`:
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../common/sspkit/sspkit.cmake)
 sspkit_add(MYPLUGIN)
 ```
+
+## Repaint gate
+
+The host asks for the editor image ~17–18 times a second and TheTechnobear's framework repaints the
+whole 1600 × 480 editor in software each time (12–15 ms on the SSP). The gate paints right away after a
+button, an encoder or the screen being shown, or when the editor says something changed; otherwise at
+most every `minFrameMs()`, copying the last image in between (the host's buffer is shared: always
+written).
+
+```cpp
+// SSPApi.cpp
+#include "SSPApi.h"
+#include "EditorGate.h"  // after SSPApi.h
+...
+return new sspkit::GatedPluginInterface(new PluginProcessor(), { "mymodule" });  // or GLWhenShown / GLWhenRendered
+
+// PluginEditor.h
+class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
+    double minFrameMs() override { return view_ == V_MAIN ? 0.0 : 100.0; }  // 0 = animates in the paint
+    bool changedSinceLastPaint() override { return watch_.changed(processor_, double(view_)); }
+    sspkit::ParamWatch watch_;
+```
+
+A view that animates in its software paint (Hypha's cloud geometry, Spore's trails) returns 0 from
+`minFrameMs()` until that animation moves to `overlay()` (pixels written into the host's buffer every
+frame, as Thrum's GR bars) or to GL. The compact UI and the system screen are not GateClients and pass
+through ungated.
+
+Diagnostics: `touch /tmp/<name>-snap` on the SSP → the next frame goes to `/tmp/<name>-screen.raw`
+(1600 × 480 B G R A; PIL `Image.frombytes('RGBA', (1600, 480), d, 'raw', 'BGRA')`).
+
+| module | gate |
+|---|---|
+| Surge | 100 ms; repaints on parameter / view / step change and while a hit flash is lit |
+| Hypha | main view every frame (geometry built in the paint), others 100 ms; GL once per rendered frame |
+| Spore | main view every frame (trails), others 100 ms |
+| Frond | 100 ms; parameters + view; GL while shown |
+| Trip | 100 ms; buttons / encoders only |
+| Thrum | 250 ms; parameter serial; GR bars + dot as overlay |
+| template | 100 ms; parameters + view |
+
+## Toolchain
 
 The cross-compile toolchain lives in `common/toolchain/`; each module's `toolchain/xcSSP-appleclang.cmake`
 is a symlink to it, so `-DCMAKE_TOOLCHAIN_FILE=$PWD/toolchain/xcSSP-appleclang.cmake` still works.

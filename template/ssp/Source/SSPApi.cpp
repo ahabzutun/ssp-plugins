@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 
 #include "SSPApi.h"
+#include "EditorGate.h"  // after SSPApi.h
 
 static const Colour kTmplColour(0xff7fd17f);  // keep in step with kColour in PluginEditor.cpp
 
@@ -16,7 +17,7 @@ extern "C" __attribute__((visibility("default"))) Percussa::SSP::PluginInterface
 #ifdef JUCE_DEBUG
     ScopedJuceInitialiser_GUI juceInitialiser_;
 #endif
-    return new SSP_PluginInterface(new PluginProcessor());
+    return new sspkit::GatedPluginInterface(new PluginProcessor(), { "tmpl" });
 }
 
 // TheTechnobear API extensions (compact UI, categories)

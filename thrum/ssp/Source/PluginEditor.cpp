@@ -172,7 +172,7 @@ void MainView::overlay(unsigned char* buffer, int width, int height) {
         const float out = level - gr + meters_.liftDb[band] + value(*pr.mk[size_t(band)]);
         fill(curveX(level) - 5.0f, curveY(out) - 5.0f, 11.0f, 11.0f, kAccent);
     }
-    thrumFrameStats().overlays.fetch_add(1, std::memory_order_relaxed);
+    sspkit::frameStats().overlays.fetch_add(1, std::memory_order_relaxed);
 }
 
 void MainView::drawMap(Graphics& g, const Map& m, bool live) {

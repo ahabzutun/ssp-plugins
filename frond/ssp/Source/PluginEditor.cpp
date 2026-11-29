@@ -587,16 +587,6 @@ void PluginEditor::onLeftShiftButton(bool v) {
     }
 }
 
-bool PluginEditor::changedSinceLastPaint() {
-    // a cheap fingerprint of every parameter value and the view (a few hundred floats)
-    double key = double(view_) * 7919.0;
-    int i = 1;
-    for (auto* prm : processor_.getParameters()) key += double(prm->getValue()) * double(i++ * 31 + 7);
-    if (key == paintedKey_) return false;
-    paintedKey_ = key;  // the caller paints now
-    return true;
-}
-
 void PluginEditor::drawGL(int width, int height) {
     if (view_ == V_MAIN) main_->drawGL(width, height);
 }

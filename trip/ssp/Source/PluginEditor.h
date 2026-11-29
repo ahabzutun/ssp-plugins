@@ -2,6 +2,7 @@
 
 #include <map>
 
+#include "GateClient.h"
 #include "PluginProcessor.h"
 #include "ssp/editors/BaseEditor.h"
 #include "ssp/editors/BaseViewEditor.h"
@@ -112,7 +113,7 @@ public:
 //   make : right shift MAKE / CANCEL, left shift BACK (to the packs)
 //   about: left shift BACK
 //   both shifts together: the host's system (MIDI learn) screen
-class PluginEditor : public ssp::BaseViewEditor {
+class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;

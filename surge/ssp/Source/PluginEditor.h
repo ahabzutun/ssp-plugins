@@ -4,6 +4,7 @@
 #include "KitBrowser.h"
 #include "MakeView.h"
 #include "PatternBrowser.h"
+#include "GateClient.h"
 #include "PluginProcessor.h"
 #include "WireView.h"
 #include "ssp/editors/BarParamEditor.h"
@@ -38,10 +39,13 @@ private:
 //   left shift : WIRES (main) / BACK (everything else)
 //   right shift: KITS (main) / LOAD (kits, patterns) / MAKE (maker) / BOX (wires) / WIRES (box)
 //   kits <-> patterns: soft button 1
-class PluginEditor : public ssp::BaseViewEditor {
+class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
+    // repaint gate: paint on a parameter / view / step change and while a hit flash is lit,
+    // otherwise every 100 ms (kit loading text, CPU meter)
+    bool changedSinceLastPaint() override;
 
 protected:
     using base_type = ssp::BaseViewEditor;
@@ -73,5 +77,8 @@ private:
     std::shared_ptr<MakeView> make_;
     std::shared_ptr<BoxView> box_;
     std::shared_ptr<PatternBrowser> patterns_;
+    sspkit::ParamWatch watch_;  // parameters + view at the last software paint
+    uint64_t seenHits_ = 0;      // sum of the boxes' hit counters at the last check
+    double hitAt_ = -1.0e9;     // when they last changed (ms)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };

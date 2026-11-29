@@ -20,9 +20,3 @@ private:
     int xform_ = -1;
     bool ready_ = false, failed_ = false;
 };
-
-// Implemented by an editor that wants the host's OpenGL pass.
-struct GLDrawer {
-    virtual ~GLDrawer() = default;
-    virtual void drawGL(int width, int height) = 0;
-};

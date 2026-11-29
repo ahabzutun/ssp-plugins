@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GateClient.h"
 #include "PluginProcessor.h"
 #include "ssp/editors/BaseEditor.h"
 #include "ssp/editors/BaseViewEditor.h"
@@ -31,10 +32,12 @@ public:
 //   right shift: ABOUT (main) / BACK (about)
 //   left       : STOP (main)
 //   both shifts together: the host's system (MIDI learn) screen
-class PluginEditor : public ssp::BaseViewEditor {
+class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
+    // repaint gate: repaint as soon as a parameter (encoder, MIDI, CV, recall) or the view changed
+    bool changedSinceLastPaint() override { return watch_.changed(processor_, double(view_)); }
 
 protected:
     using base_type = ssp::BaseViewEditor;
@@ -56,5 +59,6 @@ private:
     double lsAt_ = 0.0, rsAt_ = 0.0;  // press time in seconds, 0 = up
     bool shiftCombo_ = false;
     static constexpr double kShiftHoldS = 5.0;
+    sspkit::ParamWatch watch_;  // parameters + view at the last software paint
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };

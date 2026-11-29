@@ -40,20 +40,3 @@ private:
     int xform_ = -1;
     bool ready_ = false, failed_ = false;
 };
-
-// Counters of the host's frame calls (SSPApi.cpp), shown in /tmp/frond-state.txt for diagnostics.
-struct FrondFrameStats {
-    std::atomic<int> calls{ 0 }, painted{ 0 }, forced{ 0 }, draws{ 0 }, passed{ 0 }, visCalls{ 0 };
-};
-inline FrondFrameStats& frameStats() {
-    static FrondFrameStats s;
-    return s;
-}
-
-// Implemented by an editor that wants the host's OpenGL pass (see SSPApi.cpp).
-struct GLDrawer {
-    virtual ~GLDrawer() = default;
-    virtual void drawGL(int width, int height) = 0;
-    virtual void reportRender(float ms) { (void)ms; }  // the framework's software repaint, for diagnostics
-    virtual bool changedSinceLastPaint() { return true; }  // false: the software image may wait
-};

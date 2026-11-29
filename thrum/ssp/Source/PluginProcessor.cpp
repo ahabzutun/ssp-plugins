@@ -4,7 +4,7 @@
 
 #include "PluginEditor.h"
 #include "PluginMiniEditor.h"
-#include "FrameStats.h"
+#include "GateClient.h"
 #include "ssp/EditorHost.h"
 
 namespace {
@@ -299,7 +299,7 @@ void PluginProcessor::writeDebugState() {
         t << "\n";
     }
     {
-        auto& st = thrumFrameStats();  // the screen (all Thrum instances together), since the last dump
+        auto& st = sspkit::frameStats();  // the screen (all Thrum instances together), since the last dump
         t << "screen: frames " << st.calls.exchange(0) << " painted " << st.painted.exchange(0) << " bar overlays "
           << st.overlays.exchange(0) << "\n";
     }

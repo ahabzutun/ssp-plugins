@@ -3,6 +3,7 @@
 #include "FrondGL.h"
 #include "KitBrowser.h"
 #include "MakeView.h"
+#include "GateClient.h"
 #include "PluginProcessor.h"
 #include "ssp/editors/BaseEditor.h"
 #include "ssp/editors/BaseViewEditor.h"
@@ -71,13 +72,14 @@ private:
 //   kits : right shift LOAD, left shift BACK      maker: right shift MAKE, left shift BACK (to kits)
 //   setup, sound: left shift BACK
 //   both shifts together: the host's system (MIDI learn) screen
-class PluginEditor : public ssp::BaseViewEditor, public GLDrawer {
+class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
     void drawGL(int width, int height) override;
     void reportRender(float ms) override { processor_.reportRender(ms); }
-    bool changedSinceLastPaint() override;
+    // repaint gate: repaint as soon as a parameter (encoder, MIDI, CV, recall) or the view changed
+    bool changedSinceLastPaint() override { return watch_.changed(processor_, double(view_)); }
 
 protected:
     using base_type = ssp::BaseViewEditor;
@@ -94,7 +96,7 @@ protected:
 
 private:
     enum { V_MAIN, V_SETUP, V_KITS, V_MAKE, V_SOUND };
-    double paintedKey_ = -1.0;  // parameters + view at the last software paint
+    sspkit::ParamWatch watch_;  // parameters + view at the last software paint
     PluginProcessor& processor_;
     std::shared_ptr<MainView> main_;
     std::shared_ptr<SetupView> setup_;

@@ -2,6 +2,7 @@
 
 #include "MakeView.h"
 #include "MapBrowser.h"
+#include "GateClient.h"
 #include "PluginProcessor.h"
 #include "ssp/editors/BaseEditor.h"
 #include "ssp/editors/BaseViewEditor.h"
@@ -40,10 +41,15 @@ public:
 //   make : right shift MAKE, left shift BACK (to maps)
 //   about: right shift BACK
 //   both shifts together: the host's system (MIDI learn) screen
-class PluginEditor : public ssp::BaseViewEditor {
+class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
+    // repaint gate: the main view's trails and pulse rings move one step per paint, so it paints
+    // every frame; maps, maker and about wait for a change or 100 ms
+    double minFrameMs() override { return view_ == V_MAIN ? 0.0 : 100.0; }
+    // repaint gate: repaint as soon as a parameter (encoder, MIDI, CV, recall) or the view changed
+    bool changedSinceLastPaint() override { return watch_.changed(processor_, double(view_)); }
 
 protected:
     using base_type = ssp::BaseViewEditor;
@@ -72,5 +78,6 @@ private:
     double lsAt_ = 0.0, rsAt_ = 0.0;  // press time in seconds, 0 = up
     bool shiftCombo_ = false;
     static constexpr double kShiftHoldS = 5.0;
+    sspkit::ParamWatch watch_;  // parameters + view at the last software paint
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };
