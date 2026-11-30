@@ -21,6 +21,10 @@ struct GLGeometry {
     void disc(float x, float y, float r, juce::Colour c, float alpha = 1.0f);  // 8 triangles
     void ring(float x, float y, float r, juce::Colour c, float alpha = 1.0f);  // 8 line segments
     void frame(float x, float y, float w, float h, juce::Colour c, float alpha = 1.0f);
+    // a hypha: a tapered strand from (x1, y1) to (x2, y2), w1 wide at the start and w2 at the tip,
+    // bent to one side and wavering a little (both from seed), fading toward the tip
+    void strand(float x1, float y1, float x2, float y2, float w1, float w2, juce::Colour c, float alpha,
+                uint32_t seed);
 
 private:
     static void put(std::vector<float>& v, float x, float y, juce::Colour c, float alpha);

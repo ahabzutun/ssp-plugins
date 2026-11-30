@@ -2,7 +2,9 @@
 # Needs kette_core (Surge's seeded dice and WAV reader); the parent adds it first.
 add_library(frond_core STATIC
         src/Engine.cpp
+        src/Grow.cpp
         src/Mutate.cpp
+        src/Macros.cpp
         src/Kits.cpp)
 target_include_directories(frond_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(frond_core PUBLIC cxx_std_17)

@@ -55,6 +55,13 @@ const char* sourceName(Source s) {
     }
 }
 
+const char* formName(BaseForm f) { return f == FORM_CLUSTERS ? "clusters" : "grid"; }
+
+const char* shapeName(Shape s) {
+    static const char* names[SHAPE_COUNT] = { "tree", "bounce", "stutter", "scatter", "rush", "fall", "mixed" };
+    return names[std::min(int(s), int(SHAPE_COUNT) - 1)];
+}
+
 uint32_t mixKey(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     uint32_t h = a * 0x9E3779B1u;
     for (uint32_t v : { b, c, d }) h ^= v + 0x85EBCA77u + (h << 6) + (h >> 2);
@@ -117,11 +124,38 @@ void Engine::set(const Settings& in) {
                       &s_.baseCrush })
         *f = clampf(*f, 0.0f, 1.0f);
     if (s_.lockBars < 0) s_.lockBars = 0;
+    s_.growth = clampf(s_.growth, 0.0f, 8.0f);
+    s_.gravity = clampf(s_.gravity, 0.0f, 1.0f);
+    s_.offGrid = clampf(s_.offGrid, 0.0f, 1.0f);
+    s_.density = clampf(s_.density, 0.0f, 1.0f);
+    if (s_.form >= FORM_COUNT) s_.form = FORM_GRID;
+    if (s_.shape >= SHAPE_COUNT) s_.shape = SHAPE_TREE;
+    s_.clusterRate = clampf(s_.clusterRate, 1.0f, 32.0f);
+    s_.clump = clampf(s_.clump, 0.0f, 1.0f);
+    s_.kickShare = clampf(s_.kickShare, 0.0f, 1.0f);
+    s_.cascade = clampf(s_.cascade, 0.0f, 1.0f);
+    s_.energy = clampf(s_.energy, 0.0f, 1.0f);
+    s_.refill = clampf(s_.refill, 0.0f, 1.0f);
+    s_.generations = std::clamp(s_.generations, 1, 4);
+    s_.mutation = clampf(s_.mutation, 0.0f, 1.0f);
+    s_.evolve = clampf(s_.evolve, 0.0f, 1.0f);
+    s_.driftRate = clampf(s_.driftRate, 0.25f, 4.0f);
+    s_.phraseBars = s_.phraseBars <= 4 ? 4 : s_.phraseBars <= 8 ? 8 : s_.phraseBars <= 16 ? 16 : 32;
+    s_.arc = clampf(s_.arc, 0.0f, 1.0f);
+    if (s_.lockBars != lastLock_) {  // the loop is the bars just heard, the one playing included
+        lastLock_ = s_.lockBars;
+        lockStart_ = std::max<int64_t>(0, bar() - s_.lockBars + 1);
+        // the evolve clock of the loop's first bar: the bars just heard keep what they had
+        lockEvoBase_ = std::max<int64_t>(0, evoPos_ - (lastPlanBar_ - lockStart_));
+    }
     for (auto& sl : s_.slots) {
         sl.decay = clampf(sl.decay, 0.005f, 4.0f);
         sl.ctrl = clampf(sl.ctrl, 0.0f, 1.0f);
         sl.pitch = clampf(sl.pitch, -48.0f, 48.0f);
     }
+    base_ = s_;
+    applyEvolve(evoPos_);  // knob moves are heard at once, evolved around
+    pool_ = std::min(pool_, poolCap());
     const double base = s_.speedFractalOnly ? 1.0 : double(s_.speed());
     if (base != speedBase_) {
         speedBase_ = base;
@@ -147,7 +181,8 @@ double Engine::samplesPerBurstStep() const { return samplesPerStep_ / double(s_.
 
 uint32_t Engine::effectiveBar(int64_t step) const {
     const int64_t bar = step >= 0 ? step / kStepsPerBar : 0;
-    return uint32_t(s_.lockBars > 0 ? bar % s_.lockBars : bar);
+    if (s_.lockBars <= 0 || bar < lockStart_) return uint32_t(bar);
+    return uint32_t(lockStart_ + (bar - lockStart_) % s_.lockBars);
 }
 
 // ---- external clock -----------------------------------------------------------------------
@@ -243,6 +278,13 @@ void Engine::reset() {
     clockPos_ = 0.0;
     clockStarted_ = false;
     clockOffset_ = 0.0;
+    lockStart_ = 0;  // bar 1 again: a lock loops from here
+    evoClock_ = evoPos_ = lastPlanBar_ = 0;
+    freeSamples_ = 0.0;
+    fillUntil_ = -1.0;
+    applyEvolve(0);
+    pool_ = poolCap();
+    poolSaved_ = false;
     clearEvents(false);
     if (running_) plan(0);
 }
@@ -335,6 +377,7 @@ void Engine::enterStep(int64_t step) {
 }
 
 void Engine::plan(int64_t step) {
+    if (step % kStepsPerBar == 0) barLine(step / kStepsPerBar);
     if (!s_.pattern) return;  // Triggers mode: only what comes from outside plays
     const double sps = samplesPerBaseStep();
     const int sib = int(step % kStepsPerBar);
@@ -343,6 +386,11 @@ void Engine::plan(int64_t step) {
     const double t0 = time_ + (double(step) - pos_) * sps + ((sib & 1) ? double(s_.baseSwing) * sps : 0.0);
     // the step as the lock sees it, so polymeter patterns repeat with a locked loop too
     const int64_t lockedStep = int64_t(eb) * kStepsPerBar + sib;
+    if (s_.form == FORM_CLUSTERS) {
+        planClusters(step, eb, sps);
+    } else if (s_.growth > 0.0f) {
+        planGrown(step, eb, sps);
+    } else {
 
     for (int d = 0; d < 2; ++d) {
         const Drum& D = d == 0 ? s_.kick : s_.snare;
@@ -366,6 +414,7 @@ void Engine::plan(int64_t step) {
         e.key = mixKey(s_.seed, eb, uint32_t(sib), uint32_t(d + 11));
         push(e);
     }
+    }  // growth 0
 
     if (s_.spawn == SPAWN_GRID) {
         auto gridRoot = [&](double t, uint32_t sub) {
@@ -386,24 +435,379 @@ void Engine::plan(int64_t step) {
     }
 }
 
+// The grown bar (Grow.h): the theme from the Euclidean controls, rewritten; then every cell that
+// starts in this step plays, thinned by chance (anchors always), pushed by its shift and drift.
+// The bar is grown again on every step: cheap (a few hundred small rules) and always up to date
+// with the knobs.
+void Engine::planGrown(int64_t step, uint32_t eb, double sps) {
+    const int sib = int(step % kStepsPerBar);
+    std::array<uint8_t, kGrowSteps> theme{}, anchors{};
+    for (int st = 0; st < kGrowSteps; ++st) {
+        const int64_t lockedStep = int64_t(eb) * kStepsPerBar + st;
+        for (int d = 0; d < 2; ++d) {
+            const Drum& D = d == 0 ? s_.kick : s_.snare;
+            if (D.hits <= 0) continue;
+            const int L = D.length;
+            const int at = int(lockedStep % L);
+            const int i = (at - D.rotate % L + 2 * L) % L;
+            const uint8_t bit = d == 0 ? CELL_KICK : CELL_SNARE;
+            if ((i * D.hits) % L < D.hits) theme[size_t(st)] |= bit;
+            const bool anchorStep = d == 0 ? at == 0 : (L >= 4 && (at == L / 4 || at == 3 * L / 4));
+            if (D.anchor && anchorStep) anchors[size_t(st)] |= bit;
+        }
+        theme[size_t(st)] |= anchors[size_t(st)];
+    }
+    GrowSettings g;
+    g.growth = s_.growth;
+    g.gravity = s_.gravity;
+    g.offGrid = s_.offGrid;
+    g.density = s_.density;
+    grown_.grow(theme, anchors, g, s_.baseSeed, int64_t(eb));
+
+    const double barStart = double(step - sib);  // in steps
+    for (int li = 0; li < grown_.leafCount(); ++li) {
+        const GrowLeaf& l = grown_.leaf(li);
+        if (l.pos < double(sib) - 1e-9 || l.pos >= double(sib + 1) - 1e-9) continue;
+        const uint32_t posKey = uint32_t(std::lround(l.pos * 960.0));
+        const int onStep = std::fabs(l.pos - std::round(l.pos)) < 1e-6 ? int(std::lround(l.pos)) : -1;
+        // a cell on an odd 16th swings like the theme's
+        const double swing = (onStep >= 0 && (onStep & 1)) ? double(s_.baseSwing) : 0.0;
+        // pushed at most 0.9 step either way (base hits are planned one step ahead)
+        const double shift = std::clamp(l.shift, -0.9, 0.9);
+        for (int k = 0; k < 3; ++k) {
+            const uint8_t bit = uint8_t(1u << k);
+            if (!(l.hits & bit)) continue;
+            const bool kick = bit == CELL_KICK, ghost = bit == CELL_GHOST;
+            const Drum& D = kick ? s_.kick : s_.snare;
+            const bool anchored = onStep >= 0 && (anchors[size_t(onStep)] & bit) && l.depth <= 2;
+            kette::Rng r;
+            r.seed(mixKey(s_.baseSeed, eb, posKey, uint32_t(k + 21)));
+            const float roll = r.uniform();
+            if (!anchored && roll >= D.chance) continue;
+            Event e;
+            e.kind = kick ? HIT_KICK : HIT_SNARE;
+            e.slot = uint8_t(kick ? 0 : 1);
+            e.velocity = (1.0f - D.velRange * r.uniform()) * (ghost ? 0.35f : 1.0f) * (l.depth >= 2 ? 0.85f : 1.0f);
+            const double drift = std::clamp(double(bi(r)) * D.driftMs * sr_ / 1000.0, -0.45 * sps, 0.45 * sps);
+            e.t = std::max(time_, time_ + (barStart + l.pos + shift + swing - pos_) * sps + drift);
+            e.key = mixKey(s_.seed, eb, posKey, uint32_t(k + 31));
+            push(e);
+        }
+    }
+}
+
+// Clusters: the bar as clumps of hits with silences between, no beat skeleton. A clump has 1..9
+// hits close together (its first the loudest, leaning kick), then a silence; the mean silence is
+// set so the bar gets about clusterRate hits. The first clump starts somewhere in the first
+// silence, so bars don't all start on beat 1. A pure function of (seed, bar): Lock loops it.
+// Off-grid 0 puts the hits on 32nds, 1 leaves them where they fall.
+void Engine::planClusters(int64_t step, uint32_t eb, double sps) {
+    const int sib = int(step % kStepsPerBar);
+    kette::Rng r;
+    r.seed(mixKey(s_.baseSeed, eb, 0xC1u, 0x05u));
+    const double clump = double(s_.clump);
+    const double meanSize = 1.0 + clump * 4.5;                          // hits per clump
+    const double gap = 1.0 - 0.75 * clump;                              // steps between them
+    const double perClump = 16.0 * meanSize / double(s_.clusterRate);  // steps a clump and its silence take
+    const double meanSilence = std::max(0.5, perClump - (meanSize - 1.0) * gap);
+    auto expo = [&](double mean) { return -mean * std::log(std::max(1e-6, double(r.uniform()))); };
+    const double barStart = double(step - sib);
+    double t = double(r.uniform()) * meanSilence;  // inside the first silence
+    int clumpNo = 0;
+    while (t < double(kStepsPerBar)) {
+        // clump size: 1 + a geometric count with mean meanSize - 1
+        int n = 1;
+        while (n < 9 && r.uniform() < (meanSize - 1.0) / meanSize) ++n;
+        const double g = gap * (0.75 + 0.5 * double(r.uniform()));
+        for (int i = 0; i < n && t < double(kStepsPerBar); ++i) {
+            const float kindRoll = r.uniform(), velRoll = r.uniform(), driftRoll = r.uniform();
+            double pos = t;
+            if (s_.offGrid < 1.0f) {  // toward the 32nd grid
+                const double q = std::round(pos * 2.0) * 0.5;
+                pos += (q - pos) * double(1.0f - s_.offGrid);
+            }
+            if (pos >= double(sib) - 1e-9 && pos < double(sib + 1) - 1e-9 && pos < double(kStepsPerBar)) {
+                const bool kick = s_.kickShare > 0.0f && kindRoll < (i == 0 ? std::min(1.0f, s_.kickShare + 0.25f) : s_.kickShare * 0.8f);
+                const Drum& D = kick ? s_.kick : s_.snare;
+                Event e;
+                e.kind = kick ? HIT_KICK : HIT_SNARE;
+                e.slot = uint8_t(kick ? 0 : 1);
+                // the clump's first hit leads, the rest fall away: a clump reads as one figure
+                e.velocity = (1.0f - D.velRange * velRoll) * std::pow(0.82f, float(i)) * (i > 0 && !kick ? 0.8f : 1.0f);
+                const double drift = std::clamp(double(driftRoll * 2.0f - 1.0f) * D.driftMs * sr_ / 1000.0, -0.45 * sps, 0.45 * sps);
+                e.t = std::max(time_, time_ + (barStart + pos - pos_) * sps + drift);
+                e.key = mixKey(s_.seed, eb, uint32_t(clumpNo * 16 + i), 0xC1u);
+                e.noBurst = i > 0;  // a clump answers once, with its first hit
+                push(e);
+            }
+            t += g;
+        }
+        t += expo(meanSilence);
+        ++clumpNo;
+    }
+}
+
 // ---- bursts -------------------------------------------------------------------------------
 
+void Engine::barLine(int64_t bar) {
+    // Evolve: the clock moves one bar per bar, except under Lock, where the loop's bars take
+    // their own evolve bars again (and unlocking carries on from the last one)
+    if (s_.lockBars > 0 && bar >= lockStart_) evoPos_ = lockEvoBase_ + (bar - lockStart_) % s_.lockBars;
+    else evoPos_ = evoClock_;
+    evoClock_ = evoPos_ + 1;
+    lastPlanBar_ = bar;
+    applyEvolve(evoPos_);
+    // the cascade pool: under lock it is set back at every turn of the loop, so the loop
+    // repeats exactly; otherwise it refills a share per bar
+    if (s_.lockBars > 0 && bar >= lockStart_ && (bar - lockStart_) % s_.lockBars == 0) {
+        if (!poolSaved_) {
+            savedPool_ = pool_;
+            poolSaved_ = true;
+        } else {
+            pool_ = savedPool_;
+        }
+    } else if (s_.lockBars == 0) {
+        poolSaved_ = false;
+    }
+    pool_ = std::min(poolCap(), pool_ + double(s_.refill) * poolCap());
+    if (phase_.fill) pool_ = poolCap();  // the phrase's last bar: everything may cascade
+}
+
+// Stopped, with only outside hits playing: the bars go on in time, so the pool refills and Evolve
+// moves on (Lock holds it).
+void Engine::freeBarLine() {
+    if (s_.lockBars == 0) {
+        evoPos_ = evoClock_;
+        evoClock_ = evoPos_ + 1;
+        applyEvolve(evoPos_);
+    }
+    pool_ = std::min(poolCap(), pool_ + double(s_.refill) * poolCap());
+    if (phase_.fill) pool_ = poolCap();
+}
+
+void Engine::fillNow(float velocity) {
+    pool_ = poolCap();
+    fillUntil_ = time_ + samplesPerBaseStep() * double(kStepsPerBar);
+    spawnNow(velocity);
+}
+
+
+// A slow random walk, -1..1, for one target: smooth steps between random knots, one knot every
+// 8..64 bars (its own period, divided by Drift rate). Worked out from the evolve bar alone, so
+// Lock and the seed decide it; nothing is stored.
+float Engine::walk(uint32_t target, int64_t evoBar) const {
+    kette::Rng r;
+    r.seed(mixKey(base_.seed, target, 0xD21F7u));
+    const double period = (8.0 + 56.0 * double(r.uniform())) / double(base_.driftRate);
+    const double x = double(evoBar) / period + 16.0 * double(r.uniform());
+    const int64_t k = int64_t(std::floor(x));
+    const float f = float(x - double(k));
+    auto knot = [&](int64_t i) {
+        kette::Rng n;
+        n.seed(mixKey(base_.seed, target, uint32_t(i), 0x6B6E7Fu));
+        return 2.0f * n.uniform() - 1.0f;
+    };
+    // Catmull-Rom through four knots: smooth, no corners at the knots
+    const float p0 = knot(k - 1), p1 = knot(k), p2 = knot(k + 1), p3 = knot(k + 2);
+    const float v = 0.5f * (2.0f * p1 + (p2 - p0) * f + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * f * f +
+                            (3.0f * p1 - p0 - 3.0f * p2 + p3) * f * f * f);
+    return clampf(v, -1.0f, 1.0f);
+}
+
+// The bar's settings: the knobs (base_), walked around by Drift and bent by the phrase's arc.
+void Engine::applyEvolve(int64_t evoBar) {
+    s_ = base_;
+    const float ev = base_.evolve;
+    if (ev <= 0.0f) {
+        phase_ = Phase{};
+        phase_.evoBar = evoBar;
+        phase_.phraseBars = base_.phraseBars;
+        return;
+    }
+    // drift: each walk goes up to Evolve x half its knob's range around the knob
+    auto add = [&](float& v, uint32_t t, float range, float lo, float hi) { v = clampf(v + ev * range * walk(t, evoBar), lo, hi); };
+    auto mul = [&](float& v, uint32_t t, float octaves, float lo, float hi) {
+        v = clampf(v * std::exp2(ev * octaves * walk(t, evoBar)), lo, hi);
+    };
+    add(s_.growth, 1, 4.0f, 0.0f, 8.0f);
+    add(s_.branch, 2, 0.5f, 0.0f, 1.0f);
+    s_.depth = std::clamp(int(std::lround(float(s_.depth) + ev * 2.0f * walk(3, evoBar))), 1, kMaxDepth);
+    mul(s_.span, 4, 1.5f, 0.5f, 32.0f);
+    add(s_.cascade, 5, 0.5f, 0.0f, 1.0f);
+    add(s_.crush, 6, 0.5f, 0.0f, 1.0f);
+    add(s_.decimate, 7, 0.5f, 0.0f, 1.0f);
+    add(s_.drive, 8, 0.5f, 0.0f, 1.0f);
+    add(s_.filter, 9, 0.5f, 0.0f, 1.0f);
+    add(s_.spread, 10, 0.5f, 0.0f, 1.0f);
+    add(s_.density, 11, 0.3f, 0.0f, 1.0f);
+    add(s_.offGrid, 12, 0.4f, 0.0f, 1.0f);
+    mul(s_.clusterRate, 13, 1.0f, 1.0f, 32.0f);
+    add(s_.clump, 14, 0.4f, 0.0f, 1.0f);
+
+    // the phrase: its arc is rolled per phrase. Build up to the peak, ease off, maybe a breakdown,
+    // and maybe a fill on the last bar.
+    const int P = base_.phraseBars;
+    const int64_t ph = evoBar / P;
+    const int x = int(evoBar % P);
+    kette::Rng r;
+    r.seed(mixKey(base_.seed, uint32_t(ph), 0xA2C0u));
+    const int peak = int(std::lround((0.4f + 0.25f * r.uniform()) * float(P - 1)));
+    const bool hasBreak = r.uniform() < 0.75f;
+    const int breakLen = std::max(1, int(std::lround(float(P) * (0.12f + 0.13f * r.uniform()))));
+    const int breakStart = std::max(peak + 1, P - 1 - breakLen);
+    const bool hasFill = r.uniform() < 0.85f;
+    const bool kickOut = r.uniform() < 0.35f;
+    const float A = base_.arc * std::min(1.0f, 4.0f * ev);
+    Phase& q = phase_;
+    q = Phase{};
+    q.evoBar = evoBar;
+    q.phraseBar = x;
+    q.phraseBars = P;
+    q.fill = hasFill && x == P - 1 && A > 0.0f;
+    q.breakdown = hasBreak && !q.fill && x >= breakStart && x < P - 1 && A > 0.0f;
+    if (q.fill) q.intensity = 1.0f;
+    else if (q.breakdown) q.intensity = -1.0f;
+    else if (x <= peak) q.intensity = peak > 0 ? -0.5f + 1.5f * float(x) / float(peak) : 1.0f;
+    else q.intensity = 1.0f - 0.7f * float(x - peak) / float(std::max(1, P - 1 - peak));
+    if (A <= 0.0f) return;
+    const float I = q.intensity;
+    s_.growth = clampf(s_.growth + 3.0f * A * I, 0.0f, 8.0f);
+    s_.density = clampf(s_.density + 0.3f * A * I, 0.0f, 1.0f);
+    s_.clusterRate = clampf(s_.clusterRate * std::exp2(0.8f * A * I), 1.0f, 32.0f);
+    for (Drum* d : { &s_.kick, &s_.snare }) d->chance = clampf(d->chance * (1.0f + 0.3f * A * I), 0.0f, 1.0f);
+    if (q.breakdown) {
+        // kick and snare thin out (or the kick goes), bursts get long and sparse
+        q.kickOut = kickOut && A >= 0.5f;
+        s_.kick.chance *= 1.0f - 0.8f * A;
+        s_.snare.chance *= 1.0f - 0.6f * A;
+        if (q.kickOut) {
+            s_.kick.chance = 0.0f;
+            s_.kick.anchor = false;
+            s_.kickShare = 0.0f;
+        }
+        s_.clusterRate = clampf(s_.clusterRate * (1.0f - 0.5f * A), 1.0f, 32.0f);
+        s_.span = clampf(s_.span * (1.0f + 1.5f * A), 0.5f, 32.0f);
+        s_.branch *= 1.0f - 0.5f * A;
+    } else if (q.fill) {
+        // the fill: a big cascade (plan() fills the pool)
+        s_.cascade = std::max(s_.cascade, 0.4f + 0.6f * A);
+        s_.generations = std::max(s_.generations, 3);
+        s_.branch = clampf(s_.branch + 0.2f * A, 0.0f, 1.0f);
+    } else {
+        s_.branch = clampf(s_.branch + 0.15f * A * I, 0.0f, 1.0f);
+    }
+}
+
 void Engine::grow(double t, float angleTurns, float velocity, uint32_t key, float semis) {
+    Shape shape = s_.shape;
+    if (shape == SHAPE_MIXED) {  // each burst rolls its own: the tree now and then, gestures mostly
+        kette::Rng pick;
+        pick.seed(key ^ 0x5A4Eu);
+        static const Shape kMix[] = { SHAPE_TREE, SHAPE_BOUNCE, SHAPE_BOUNCE, SHAPE_STUTTER, SHAPE_SCATTER,
+                                      SHAPE_SCATTER, SHAPE_RUSH, SHAPE_FALL };
+        shape = kMix[std::min(7, int(pick.uniform() * 8.0f))];
+    }
+    // the lineage's first gene: its voice, its effect colour, its shape
+    kette::Rng g;
+    g.seed(key ^ 0x9E7Eu);
+    Burst b;
+    b.t = t;
+    b.angle = angleTurns;
+    b.velocity = velocity;
+    b.semis = semis;
+    b.span = s_.span;
+    b.key = key;
+    b.depth = s_.depth;
+    b.gene.shape = shape;
+    b.gene.slot = uint8_t(s_.voiceMap == MAP_ONE ? s_.oneSlot
+                                                  : kFirstFractalSlot + std::min(kFractalSlots - 1, int(g.uniform() * kFractalSlots)));
+    b.gene.fxKey = g.next() | 1u;
+    // the burst, then the bursts its hits seed (a queue, not recursion: the audio thread's stack)
+    lineageHits_ = 0;
+    cascadeCount_ = 0;
+    int next = 0;
+    cascadeQueue_[size_t(cascadeCount_++)] = b;
+    while (next < cascadeCount_) {
+        const Burst cur = cascadeQueue_[size_t(next++)];
+        if (cur.gene.shape == SHAPE_TREE) tree(cur);
+        else gesture(cur);
+    }
+}
+
+// The bursts a hit may seed: with the chance Cascade x its velocity, if the lineage has
+// generations left and the pool can pay for the child's hits. The child is one level shallower,
+// shorter, quieter, starts on the hit and inherits the gene (Mutation: one trait changes).
+void Engine::cascadeFrom(const Burst& b, const Event& hit) {
+    const bool filling = hit.t < fillUntil_;  // fillNow(): strong cascades for a bar
+    const float cascade = filling ? std::max(s_.cascade, 0.9f) : s_.cascade;
+    const int generations = filling ? std::max(s_.generations, 3) : s_.generations;
+    if (cascade <= 0.0f || b.gen + 1 >= generations || cascadeCount_ >= kCascadeQueue) return;
+    kette::Rng c;
+    c.seed(hit.key ^ 0xCA5C0DEu);
+    if (c.uniform() >= cascade * hit.velocity) return;
+    Burst ch;
+    ch.t = hit.t;
+    ch.angle = hit.angle;
+    ch.velocity = hit.velocity * s_.decay;
+    if (ch.velocity < 2.0f * kMinVelocity) return;
+    ch.semis = b.semis;
+    ch.span = b.span * (0.35f + 0.4f * c.uniform());
+    ch.key = c.next();
+    ch.depth = std::max(1, b.depth - 1);
+    ch.gen = b.gen + 1;
+    ch.row0 = hit.row;
+    ch.rootNodeT = hit.nodeT;
+    ch.gene = c.uniform() < s_.mutation ? mutate(b.gene, c) : b.gene;
+    // what it will cost: a gesture's hit count, or a tree's likely size
+    const double cost = ch.gene.shape == SHAPE_TREE ? std::min(32.0, std::pow(1.0 + 2.5 * double(s_.branch), double(ch.depth)))
+                                                    : double(2 + 2 * ch.depth);
+    if (pool_ < cost || lineageHits_ + int(cost) > kMaxBurstHits) return;
+    pool_ -= cost;
+    cascadeQueue_[size_t(cascadeCount_++)] = ch;
+}
+
+// One trait changes: the voice, the pitch (a Ratio step up or down), the effect colour, or (for a
+// gesture, when shapes are mixed) the shape.
+Engine::Gene Engine::mutate(Gene g, kette::Rng& r) const {
+    const int traits = (s_.shape == SHAPE_MIXED && g.shape != SHAPE_TREE) ? 4 : 3;
+    switch (std::min(traits - 1, int(r.uniform() * float(traits)))) {
+        case 0:
+            if (s_.voiceMap != MAP_ONE)
+                g.slot = uint8_t(kFirstFractalSlot + (g.slot - kFirstFractalSlot + 1 + int(r.uniform() * (kFractalSlots - 1))) % kFractalSlots);
+            break;
+        case 1: g.pitch += (r.uniform() < 0.5f ? -1.0f : 1.0f) * std::max(1.0f, s_.ratio); break;
+        case 2: g.fxKey = r.next() | 1u; break;
+        default: {
+            static const Shape kG[] = { SHAPE_BOUNCE, SHAPE_STUTTER, SHAPE_SCATTER, SHAPE_RUSH, SHAPE_FALL };
+            g.shape = kG[std::min(4, int(r.uniform() * 5.0f))];
+            break;
+        }
+    }
+    return g;
+}
+
+// The fractal tree: the span split into 2, 3 or 5 parts, each kept by chance and split again.
+void Engine::tree(const Burst& b) {
+    const double t = b.t;
+    const float angleTurns = b.angle, velocity = b.velocity, semis = b.semis;
+    const uint32_t key = b.key;
+    const bool inherit = s_.mutation < 1.0f;  // genes down the branches (else every hit its own)
     struct Node {
         double start, len;
         float vel, angle, fan;
         int level;
+        Gene gene;
     };
     Node nodes[kMaxNodes];
     int head = 0, tail = 0, count = 0;
     kette::Rng r;
     r.seed(key ^ 0xA5A5A5A5u);
 
-    const int depth = s_.depth;
+    const int depth = b.depth;
     const double stepS = samplesPerBurstStep();
     const float ex = std::exp2(s_.lean * 1.6f);  // > 1: parts squeezed toward the start (rush)
     const double jitter = s_.jitterMs * sr_ / 1000.0;
-    nodes[tail++] = { t, s_.span * stepS, velocity, angleTurns, s_.spread * 0.25f, 0 };
+    nodes[tail++] = { t, double(b.span) * stepS, velocity, angleTurns, s_.spread * 0.25f, 0, b.gene };
     // pow() is slow on the SSP: the split points (c / parts)^ex for 2, 3 and 5 parts and the
     // decay per level, once per burst instead of once per hit (the same values)
     float split[6][6];
@@ -435,6 +839,12 @@ void Engine::grow(double t, float angleTurns, float velocity, uint32_t key, floa
             const float off = (float(c) - 0.5f * float(parts - 1)) / (0.5f * float(parts - 1));
             ch.angle = p.angle + p.fan * off;
             ch.fan = p.fan * 0.55f;
+            ch.gene = p.gene;
+            if (inherit) {  // own dice, so the tree's shape stays the same whatever Mutation is
+                kette::Rng m;
+                m.seed(mixKey(key, uint32_t(tail), 0x6E6Eu));
+                if (m.uniform() < s_.mutation) ch.gene = mutate(p.gene, m);
+            }
             if (tail < kMaxNodes) nodes[tail++] = ch;
 
             if (s_.leavesOnly && ch.level < depth) continue;
@@ -454,7 +864,9 @@ void Engine::grow(double t, float angleTurns, float velocity, uint32_t key, floa
             e.decayScale = levelDecay[ch.level];
             e.key = r.next();  // the hit's own effect dice
             e.nodeT = ch.start;
-            e.parentT = p.start;
+            e.parentT = ch.level == 1 && b.rootNodeT >= 0.0 ? b.rootNodeT : p.start;
+            e.row = uint8_t(std::min(255, b.row0 + ch.level));
+            e.parentRow = uint8_t(std::min(255, b.row0 + ch.level - 1));
             switch (s_.voiceMap) {
                 case MAP_LEVEL: e.slot = uint8_t(kFirstFractalSlot + (ch.level - 1) % kFractalSlots); break;
                 case MAP_SCATTER:
@@ -462,9 +874,152 @@ void Engine::grow(double t, float angleTurns, float velocity, uint32_t key, floa
                     break;
                 case MAP_ONE: e.slot = uint8_t(s_.oneSlot); break;
             }
+            if (inherit) {
+                e.slot = ch.gene.slot;
+                e.fxKey = ch.gene.fxKey;
+                e.pitch += ch.gene.pitch;
+            }
+            e.gen = uint8_t(b.gen);
             push(e);
             ++count;
+            ++lineageHits_;
+            cascadeFrom(b, e);
         }
+    }
+    lastBurstSize_ = count;
+}
+
+// A gesture: one recognisable figure, one voice and one effect colour for all its hits, at least
+// 30 ms apart, so a burst is heard as a fragment and not as a smear.
+//   bounce   a dropped ball: gaps shrink by a ratio, it falls quieter and rises a little in pitch
+//   stutter  even repeats, short and alike
+//   scatter  a few hits strewn over the span, each its own pitch and place
+//   rush     gaps shrink in a line, louder and higher toward the end, moving across the room
+//   fall     the other way: slowing, quieter, lower
+// Depth sets how many hits, Branch thins them (the first always plays), Span the length, Decay the
+// fall in velocity, Ratio the pitch step, Lean bends the bounce and the rush.
+void Engine::gesture(const Burst& b) {
+    const Shape shape = b.gene.shape;
+    const double t = b.t;
+    const float angleTurns = b.angle, velocity = b.velocity, semis = b.semis + b.gene.pitch;
+    kette::Rng r;
+    r.seed(b.key ^ 0x6E57u);
+    const double span = double(b.span) * samplesPerBurstStep();
+    const double minGap = 0.030 * double(sr_);
+    int n = shape == SHAPE_SCATTER ? 2 + b.depth : shape == SHAPE_STUTTER ? 3 + b.depth : 2 + 2 * b.depth;
+    n = std::max(2, std::min(n, int(span / minGap) + 1));
+    const int slot = b.gene.slot;
+    const uint32_t fxKey = b.gene.fxKey;
+    double lastNodeT = t;
+    uint8_t lastRow = uint8_t(std::min(255, b.row0));
+    const double jitter = s_.jitterMs * sr_ / 1000.0;
+    const float lean = s_.lean;
+
+    // the times, as offsets from t
+    double at[32];
+    n = std::min(n, 32);
+    switch (shape) {
+        case SHAPE_BOUNCE: {
+            const double q = std::clamp(0.68 + 0.2 * double(lean), 0.45, 0.9);  // each gap q times the last
+            const double g0 = span * (1.0 - q) / (1.0 - std::pow(q, n - 1));
+            double x = 0.0, g = g0;
+            for (int i = 0; i < n; ++i) {
+                at[i] = x;
+                x += g;
+                g *= q;
+            }
+            break;
+        }
+        case SHAPE_STUTTER:
+            for (int i = 0; i < n; ++i) at[i] = span * double(i) / double(n);
+            break;
+        case SHAPE_SCATTER: {
+            at[0] = 0.0;
+            for (int i = 1; i < n; ++i) at[i] = span * double(r.uniform());
+            std::sort(at, at + n);
+            break;
+        }
+        case SHAPE_RUSH:
+        case SHAPE_FALL: {
+            // gaps in a line from wide to narrow (rush) or narrow to wide (fall); lean bends it
+            const double bend = 1.0 + 1.5 * double(std::fabs(lean)) + 1.0;
+            double w[32], sum = 0.0;
+            for (int i = 0; i < n - 1; ++i) {
+                const double x = double(i) / double(std::max(1, n - 2));
+                w[i] = shape == SHAPE_RUSH ? std::pow(1.0 - 0.85 * x, bend) : std::pow(0.15 + 0.85 * x, bend);
+                sum += w[i];
+            }
+            double x = 0.0;
+            for (int i = 0; i < n; ++i) {
+                at[i] = x;
+                if (i < n - 1) x += span * w[i] / sum;
+            }
+            break;
+        }
+        default: return;
+    }
+
+    int count = 0;
+    double last = -1e9;
+    const float pitchStep = s_.ratio * 0.25f;
+    for (int i = 0; i < n; ++i) {
+        const float keep = r.uniform(), pj = bi(r), aj = r.uniform(), tj = bi(r);
+        if (i > 0 && keep >= s_.branch) continue;
+        double when = at[i] + double(tj) * jitter * 0.5;
+        if (when - last < minGap) continue;  // never closer than 30 ms: heard, not smeared
+        last = when;
+        const float f = float(i) / float(std::max(1, n - 1));  // 0 at the start, 1 at the end
+        Event e;
+        e.kind = HIT_FRACTAL;
+        e.level = uint8_t(1 + std::min(b.depth - 1, int(f * float(b.depth))));
+        e.slot = uint8_t(slot);
+        float vel = velocity, pitch = semis, angle = angleTurns;
+        switch (shape) {
+            case SHAPE_BOUNCE:
+                vel *= std::pow(s_.decay, float(i) * 0.6f);
+                pitch += pitchStep * float(i);
+                break;
+            case SHAPE_STUTTER:
+                vel *= 0.9f - 0.1f * float(i % 2);
+                break;
+            case SHAPE_SCATTER:
+                vel *= 0.55f + 0.45f * aj;
+                pitch += pj * (s_.pitchSpread + 2.0f * s_.ratio);
+                angle += (aj - 0.5f) * s_.spread;
+                break;
+            case SHAPE_RUSH:
+                vel *= 0.45f + 0.55f * f;
+                pitch += s_.ratio * 2.0f * f;
+                angle += (f - 0.5f) * s_.spread * 0.5f;
+                break;
+            case SHAPE_FALL:
+                vel *= std::pow(s_.decay, float(i) * 0.5f);
+                pitch -= s_.ratio * 2.0f * f;
+                angle -= (f - 0.5f) * s_.spread * 0.5f;
+                break;
+            default: break;
+        }
+        if (vel < kMinVelocity) continue;
+        e.velocity = vel;
+        e.pitch = pitch + pj * s_.pitchSpread * 0.25f;
+        e.angle = angle;
+        const float D = s_.distance;
+        e.dist = D >= 0.0f ? (1.0f - D) * 0.5f + D * f : (1.0f + D) * 0.5f - D * (1.0f - f);
+        e.decayScale = shape == SHAPE_STUTTER ? 0.5f : 1.0f;
+        e.t = snapTime(t + when + double(s_.flamMs + s_.levelDragMs * float(e.level)) * sr_ / 1000.0);
+        e.key = r.next();
+        e.fxKey = fxKey;
+        e.nodeT = t + when;
+        e.parentT = i == 0 ? (b.rootNodeT >= 0.0 ? b.rootNodeT : t) : lastNodeT;
+        e.row = uint8_t(std::min(255, b.row0 + int(e.level)));
+        e.parentRow = uint8_t(i == 0 ? std::min(255, b.row0) : lastRow);
+        lastNodeT = e.nodeT;  // a gesture is a chain: each hit grows from the one before
+        lastRow = e.row;
+        e.gen = uint8_t(b.gen);
+        push(e);
+        ++count;
+        ++lineageHits_;
+        cascadeFrom(b, e);
     }
     lastBurstSize_ = count;
 }
@@ -545,7 +1100,7 @@ void Engine::fire(const Event& e, int offset) {
         }
         const bool answers = s_.spawn == SPAWN_KICK_SNARE || (s_.spawn == SPAWN_KICK && kick)
                              || (s_.spawn == SPAWN_SNARE && !kick);
-        if (answers) {
+        if (answers && !e.noBurst) {
             float angle = kick ? 0.0f : 0.5f;
             if (s_.rootAngle == ROOT_RANDOM) {
                 kette::Rng r;
@@ -576,13 +1131,16 @@ void Engine::fire(const Event& e, int offset) {
     if (e.audition && e.key == 0) {
         v->fx = v->thr = false;
     } else {
-        fx = rollFx(*v, e.key, e.level);
+        fx = rollFx(*v, e.fxKey ? e.fxKey : e.key, e.level);
     }
     if (Hit* h = logHit(offset, HIT_FRACTAL, e.slot, e.level, e.velocity, angle, e.dist)) {
         h->pos = pos_;
         h->nodePos = posAt(e.nodeT);
         h->parentPos = posAt(e.parentT);
         h->fx = fx;
+        h->gen = e.gen;
+        h->row = e.row;
+        h->parentRow = e.parentRow;
     }
 }
 
@@ -1084,6 +1642,14 @@ void Engine::render(float* const* out, int n) {
         if (seg > 0) {
             renderVoices(out, done, seg);
             time_ += seg;
+            if (!running_) {
+                freeSamples_ += double(seg);
+                const double bar = samplesPerBaseStep() * double(kStepsPerBar);
+                while (freeSamples_ >= bar) {
+                    freeSamples_ -= bar;
+                    freeBarLine();
+                }
+            }
             if (running_ && !held) {
                 pos_ += double(seg) / samplesPerBaseStep();
                 if (locked_) pos_ = std::min(pos_, lockLimit());

@@ -162,6 +162,36 @@ int main(int argc, char** argv) {
     ed->make_->setMode(PluginProcessor::MAKE_MICRO);
     show(PluginEditor::V_MAKE);
     shot(*ed, dir, "make-3-micro");
+    // The main view after some bars of a growing, cascading patch. GL is stubbed, so this is the
+    // software fallback of the same geometry the GPU draws on the SSP.
+    {
+        auto& pr = proc->params_;
+        auto setv = [](RangedAudioParameter& p, float v) { p.setValueNotifyingHost(p.convertTo0to1(v)); };
+        proc->prepareToPlay(48000.0, 128);
+        AudioBuffer<float> buf(std::max<int>(PluginProcessor::I_MAX, PluginProcessor::O_MAX), 128);
+        MidiBuffer midi;
+        auto play = [&](double seconds) {
+            for (int i = 0; i < int(seconds * 48000.0 / 128.0); ++i) {
+                buf.clear();
+                proc->processBlock(buf, midi);
+            }
+        };
+        setv(pr.io.clock, float(drumio::Clock::Own));  // here every input counts as patched
+        setv(pr.wander, 0.75f);
+        setv(pr.contagion, 0.8f);
+        setv(pr.weather, 0.7f);
+        setv(pr.mutation, 0.4f);
+        setv(pr.run, 1.0f);
+        play(9.3);
+        show(PluginEditor::V_MAIN);
+        shot(*ed, dir, "main-mycelium-tree");
+        setv(pr.shape, float(frond::SHAPE_MIXED));
+        setv(pr.theme, float(frond::THEME_CLUSTERS));
+        setv(pr.bloom, 0.7f);
+        play(8.7);
+        Thread::sleep(60);  // the view rebuilds its geometry at most every 45 ms
+        shot(*ed, dir, "main-mycelium-gestures");
+    }
 #elif SCREENS_MOD_hypha
     show(PluginEditor::V_PACKS);
     shot(*ed, dir, "packs-0");

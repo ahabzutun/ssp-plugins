@@ -9,6 +9,15 @@ higher and shorter the deeper it sits, with its own microtiming, its own effects
 drive, filter) and its own place in a room around four speakers. Run, speed, gate and mutate are
 one press away, so Frond is made to be played live.
 
+**Frond 2** makes it generative rather than sequenced: the kick and snare bar can **grow** (each bar
+rewritten from the last, off the grid in places) or come in **clusters** with silences between;
+bursts can be **gestures** (bounce, stutter, scatter, rush, fall) as well as trees, **cascade**
+(burst hits seed new bursts, paid from an energy pool, so activity swells and dies down), and
+**inherit** their sound down a lineage; and the whole thing can **evolve** by itself over minutes in
+phrases, until you **lock** it. The main view is five pages of macros; every single setting is in
+SETUP. With the new settings at their defaults Frond plays as Frond 1 did, so old patches sound the
+same.
+
 ---
 
 ## About
@@ -27,20 +36,63 @@ recalled.
 1. Add Frond to a slot and **patch Mix FL and Mix FR** to outputs (or all four Mix outputs for
    quad). The SSP only runs modules that are patched; until then the screen says *not running*.
 2. Press **RUN** (soft button 1). Kick and snare play at 120 BPM, bursts grow from them.
-3. Turn **Branch** and **Depth** (SHAPE and BURST pages) for more or fewer bursts; **Kick chance**
-   and **Snare chance** (KICK, SNARE pages) for a sparser or busier floor.
-4. Press **MUTATE** for a new burst pattern, **UNDO** to go back.
-5. Right shift **KITS** to load a kit (or keep the built-in synths); right arrow **SOUND** to
+3. GROUND page: **Theme** picks the starting groove (*clusters* for no beat at all), **Wander** up
+   lets the bar grow away from it, **Density** makes the floor sparser or busier.
+4. CANOPY page: **Bloom** for bigger bursts, **Contagion** for bursts that set off bursts,
+   **Mutate genes** for lineages that change their sound as they spread, **Rust** for dirt.
+5. WEATHER page: **Weather** up and Frond changes by itself, in phrases of **Season** bars. SEED
+   page: **Lock** freezes whatever you like.
+6. Press **MUTATE** for new seeds, **UNDO** to go back, **FILL** for a big cascade now.
+7. Right shift **KITS** to load a kit (or keep the built-in synths); right arrow **SOUND** to
    change the eight sounds. **STOP** (left arrow) stops and silences everything.
-6. Clocked from Teletype or a sequencer? Left shift **SETUP**, PLAY page: *Clock* auto (default)
-   follows the Clock input or MIDI clock; set *MIDI clk* / *Clock in* to what your clock sends.
-   Playing kick and snare yourself? *Mode* **triggers** (only what comes in) or **both**. See
-   [Playing it: clock, mode, notes](#playing-it-clock-mode-notes).
+8. Clocked or played from Teletype, Orca or a sequencer? See
+   [Playing it from outside](#playing-it-from-outside-teletype-orca).
+
+Every macro sits at 0.5 by default, which leaves the SETUP settings as they are: down calms them,
+up runs them wild. So SETUP sets the centre, the macro sweeps around it.
 
 For quad: patch Mix FL / FR / RL / RR to four speakers and leave *Output* (SETUP TRANSPORT) on *quad*. For
 headphones or a stereo mixer set it to *stereo*: the rear is folded into the front.
 
 ---
+
+## Grown, cascading, evolving
+
+**The floor.** *Form* (SETUP CLUSTERS, or Theme *clusters*) decides what kick and snare are:
+
+- **grid**: the theme (Euclidean kick and snare, SETUP KICK / SNARE, or a *Theme*) rewritten every
+  bar by *Growth* rules: a cell splits into 2, 3 or 5, cells merge, kick and snare swap, a hit is
+  pushed off the grid, a beat echoes another, hits are added or dropped. *Gravity* pulls the bar
+  back toward the theme (high: it stays close; low: it remembers up to 32 bars and strays far),
+  *Off-grid* allows the triplets, fives and pushed hits, *Density* tips add against drop. Growth 0 =
+  the theme every bar (Frond 1). Anchors still hold when they are on.
+- **clusters**: no beat skeleton: clumps of hits (*Clump*: scattered singles .. big tight clumps
+  with long silences), *Cluster hits* per bar on average, *Kick share* of them kicks. Only a clump's
+  first hit grows a burst, so the bursts stay apart.
+
+**Bursts** (*Shape*, SETUP SHAPE): the **tree** described below, or a **gesture**, one sound and
+colour per burst with its hits at least 30 ms apart: **bounce** (speeds up, like a dropped ball),
+**stutter**, **scatter**, **rush**, **fall** (slows down), or **mixed** (each burst rolls one).
+
+**Cascades** (SETUP CASCADE): a burst hit seeds a smaller, quieter burst with the chance *Cascade*
+x its velocity; that one can seed another, up to *Generations* bursts per lineage. They are paid
+from an energy **pool** (*Energy*: 8 .. 128 hits) that refills by *Refill* per bar, so activity
+builds, saturates and thins out again by itself. **FILL** (button, input, note) fills the pool and
+cascades hard for a bar.
+
+**Genes** (SETUP GENES): a branch hands its voice, pitch and effect colour (and a gesture its
+shape) to its children; each child changes one of them with the chance *Mutation*. At 0 a whole
+lineage keeps one sound; at 1 every tree hit rolls its own, as in Frond 1.
+
+**Evolve** (SETUP EVOLVE, the Weather macro): slow random walks around your knobs (growth, branch,
+depth, span, cascade, the effects, spread, density, off-grid, clusters), each with its own period of
+8 to 64 bars (*Drift rate* speeds them up), and **phrases** of *Season* bars, each with its own arc:
+a build to a peak, often a **breakdown** (kick and snare thin out, sometimes the kick drops out
+entirely, bursts get long and sparse) and a **fill** on the last bar. *Arc* sets how deep it goes.
+
+**Lock** loops the last 1, 2, 4 or 8 bars exactly, evolution included: the evolve clock stands
+still and the loop's bars replay as they were. Unlocking carries on from there. Everything is
+seeded: the same seeds grow the same bars.
 
 ## How a burst grows
 
@@ -83,26 +135,35 @@ slot 8), *scatter* (rolled per hit), or *one* (all on *One slot*).
 |  ──┼───────┼───────┼───────┼────────|─ base line                          |  \·  | |
 |  K ■       ■       ■       ■        |                                      |RL  RR| |
 |  S         ■               ■        |                                      +------+ |
-| BURST 4/12          ● clean ● filter ● crush ● decim ● drive                        |
+| GROUND 1/5          ● clean ● filter ● crush ● decim ● drive                        |
 +-------------------------------------------------------------------------------------+
- [ Spawn from ] [ Span ] [ Split ] [ Depth ]        [RUN][GATE][SPAWN][KICK]
-                                                    [SNARE][MUTATE][UNDO]
+ [ Theme ] [ Density ] [ Wander ] [ Sway ]          [RUN][GATE][SPAWN][KICK]
+                                                    [SNARE][MUTATE][UNDO][FILL]
 ```
 
 **Bar view** (left): one bar, left to right, with the playhead (orange) sweeping over it. The bar
 that just played stays and fades as the playhead comes round again.
 - **K / S lanes** under the base line: kick and snare hits, wider = louder.
-- **Bursts** grow up from their root, one row per level. Lines join each part to the part it
-  came from; dots are the hits, bigger = louder. A dot's colour is the effect it rolled
-  (green clean, blue filter, orange crush, purple decimate, red drive); a white ring means it also
-  went to the Throw send.
+- **Bursts** grow as one **mycelium** from the base cord: every hit is a glowing node, joined to
+  the part it grew from by a hypha that is thick near the cord and thins as it climbs. A cascade
+  grows on from the hit that seeded it, so a busy lineage climbs into a fine canopy at the top; its
+  hyphae take the generation's colour (green the first burst, then teal, pink, yellow). Nearby
+  nodes of the same voice are cross-linked by faint threads, as hyphae fuse. A node's colour is
+  the effect it rolled (green clean, blue filter, orange crush, purple decimate, red drive), bigger
+  = louder; a white ring means it also went to the Throw send.
 
 **Status** (top right): RUN / STOP (or WAIT: locked to a clock, waiting for its bar line),
 bar.step, speed (as a note value), gate and bursts on/off, lock, seed, undo steps, the clock and its
 tempo (LOCK while following an outside clock), sounding burst voices, the loaded kit.
 
+**Frond 2 on the bar view**: under the K / S lanes, the **grown bar's cells**: a tick per cell (taller = bigger cell), a mark where one plays (white kick, green snare,
+dim ghost). Under the status, the **phrase**: a box per bar, the current one lit (green, purple in a
+breakdown, orange on the fill), the bar below it the phrase's intensity, and its name (PEAK, BREAK,
+FILL).
+
 **Room** (bottom right): the room from above, front at the top. Every burst hit flashes where it
-sounded and fades over about a second; the line shows the room's rotation.
+sounded, on a thread out from the middle, and fades over about a second; the line shows the room's
+rotation.
 
 ---
 
@@ -112,33 +173,56 @@ Up / down change the parameter page; the four encoders change the four parameter
 encoder while turning for fine steps. The main view holds what you play with; what you set once
 lives in **SETUP** (left shift), the eight sounds in **SOUND** (right arrow).
 
-| page   | encoder 1   | encoder 2     | encoder 3      | encoder 4      |
-|--------|-------------|---------------|----------------|----------------|
-| KICK   | Kick hits   | Kick rotate   | Kick chance    | Kick length    |
-| SNARE  | Snare hits  | Snare rotate  | Snare chance   | Snare length   |
-| GROOVE | Swing       | Kick drift ms | Snare drift ms | Flam ms        |
-| BURST  | Spawn from  | Span          | Split          | Depth          |
-| SHAPE  | Branch      | Decay         | Lean           | Jitter ms      |
-| TIME   | Level drag ms | Burst swing | Snap           | Snap grid      |
-| PITCH  | Ratio st    | Pitch spread  | Burst level    | Level          |
-| FX     | Crush       | Decimate      | Drive          | Filter         |
-| FX %   | Crush %     | Decimate %    | Drive %        | Filter %       |
-| ROOM   | Spread      | Distance      | Rotate bars    | Room angle     |
-| PLAY   | Speed       | Fine          | Gate mode      | BPM            |
-| SEED   | Seed        | Base seed     | Mutate amount  | Lock           |
+| page    | encoder 1 | encoder 2    | encoder 3     | encoder 4 |
+|---------|-----------|--------------|---------------|-----------|
+| GROUND  | Theme     | Density      | Wander        | Sway      |
+| CANOPY  | Bloom     | Contagion    | Mutate genes  | Rust      |
+| WEATHER | Weather   | Season       | Room          | Level     |
+| PLAY    | Speed     | Fine         | Gate mode     | BPM       |
+| SEED    | Seed      | Base seed    | Mutate amount | Lock      |
+
+The macros (0.5 = the SETUP settings as they are; 0 = the calm end, 1 = the wild end):
+
+| macro | moves | calm .. wild |
+|---|---|---|
+| Theme | kick and snare, form: *custom* (SETUP KICK / SNARE), four, two-step, broken, half time, sparse, clusters | picks one |
+| Density | kick and snare chance, grow density, cluster hits | a sparse floor .. a busy one |
+| Wander | Growth up, Gravity down, Off-grid up | the theme every bar .. a groove that strays far, off the grid |
+| Sway | swing, drift, burst swing, level drag, jitter | straight .. loose and laid back |
+| Bloom | Branch, Depth, Span | single taps .. deep, long bursts |
+| Contagion | Cascade, Energy, Refill, Generations | bursts stay put .. bursts that spread and swell |
+| Mutate genes | Mutation, Pitch spread, Ratio | a lineage keeps its sound .. turns into others |
+| Rust | every effect amount and chance, the throw | clean .. broken |
+| Weather | Evolve, Drift rate, Arc | still .. changing by itself, in phrases |
+| Season | the phrase: 4, 8, 16 or 32 bars | (a setting, not a macro) |
+| Room | Spread, Distance, rotation | narrow and still .. wide and turning |
 
 **SETUP** (left shift; left shift again for BACK), with a short explanation of each page on screen:
 
-| page      | encoder 1      | encoder 2       | encoder 3     | encoder 4    |
-|-----------|----------------|-----------------|---------------|--------------|
-| PLAY      | Mode           | Clock           | MIDI clk      | Clock in     |
-| TRANSPORT | Stop at        | Choke           | Speed acts on | Output       |
-| FEEL      | Kick vel range | Snare vel range | Kick anchor   | Snare anchor |
-| VOICES    | Voice map      | One slot        | Leaves only   | Depth link   |
-| FX MORE   | Throw %        | Base drive      | Base crush    | Root angle   |
-| ROOM MORE | Rotate         | Rotate Hz       | Base spread   |              |
-| NOTES     | Notes          | Pitched         | Root          | Ctl notes    |
-| NOTE MAP  | Kick note      | Snare note      | Burst note    | Fixed CC     |
+| page      | encoder 1      | encoder 2       | encoder 3      | encoder 4     |
+|-----------|----------------|-----------------|----------------|---------------|
+| CLOCK     | Mode           | Clock           | MIDI clk       | Clock in      |
+| TRANSPORT | Stop at        | Choke           | Speed acts on  | Output        |
+| KICK      | Kick hits      | Kick rotate     | Kick chance    | Kick length   |
+| SNARE     | Snare hits     | Snare rotate    | Snare chance   | Snare length  |
+| BASE FEEL | Kick vel range | Snare vel range | Kick anchor    | Snare anchor  |
+| GROW      | Growth         | Gravity         | Off-grid       | Grow density  |
+| CLUSTERS  | Form           | Cluster hits    | Clump          | Kick share    |
+| SWING     | Swing          | Kick drift ms   | Snare drift ms | Flam ms       |
+| BURST     | Spawn from     | Span            | Split          | Depth         |
+| SHAPE     | Shape          | Branch          | Decay          | Lean          |
+| TIME      | Jitter ms      | Level drag ms   | Burst swing    | Snap          |
+| VOICES    | Voice map      | One slot        | Leaves only    | Snap grid     |
+| CASCADE   | Cascade        | Energy          | Refill         | Generations   |
+| GENES     | Mutation       | Ratio st        | Pitch spread   | Depth link    |
+| FX        | Crush          | Decimate        | Drive          | Filter        |
+| FX %      | Crush %        | Decimate %      | Drive %        | Filter %      |
+| FX MORE   | Throw %        | Base drive      | Base crush     | Burst level   |
+| ROOM      | Spread         | Distance        | Rotate bars    | Room angle    |
+| ROOM MORE | Rotate         | Rotate Hz       | Base spread    | Root angle    |
+| EVOLVE    | Evolve         | Drift rate      | Season         | Arc           |
+| NOTES     | Notes          | Pitched         | Root           | Ctl notes     |
+| NOTE MAP  | Kick note      | Snare note      | Burst note     | Fixed CC      |
 
 **SOUND** (right arrow): the eight slots as one table: source, pitch, decay, ctrl, level and the
 kit's sample. Encoder 1 picks the slot; encoders 2–4 edit the three lit columns (*source, pitch,
@@ -146,10 +230,10 @@ decay*; down switches to *ctrl, level*, up back). Push encoder 1, or soft button
 slot on its own.
 
 **Soft buttons** (main view): RUN (toggle), GATE (held), SPAWN (a burst now), KICK, SNARE (fire
-them now), MUTATE, UNDO. **Left arrow**: STOP. **Right arrow**: SOUND. **Right shift**: KITS.
+them now), MUTATE, UNDO, FILL (a big cascade now). **Left arrow**: STOP. **Right arrow**: SOUND. **Right shift**: KITS.
 **Left shift**: SETUP. Both shifts together: the SSP's system (MIDI) screen.
 
-### Kick and snare (KICK, SNARE, GROOVE, SETUP FEEL)
+### Kick and snare (SETUP KICK, SNARE, BASE FEEL, SWING)
 
 - *Hits*: a Euclidean pattern over the drum's *length* steps; *Rotate* shifts it. 0 hits = it only
   fires from its input, note and button.
@@ -164,7 +248,7 @@ them now), MUTATE, UNDO. **Left arrow**: STOP. **Right arrow**: SOUND. **Right s
   fourth quarter (steps 5 and 13 of 16) always play, whatever the chance. *Vel range*: how far a
   hit's velocity may fall below full.
 
-### Bursts (BURST, SHAPE, PITCH, SETUP VOICES)
+### Bursts (SETUP BURST, SHAPE, GENES, VOICES)
 
 - *Spawn from*: **kick+snare** (default), **kick**, **snare**, **grid** (a root every span, from the
   bar line), **gate** (only from the gate in *spawn* mode, SPAWN, the Spawn input and the burst note).
@@ -174,7 +258,7 @@ them now), MUTATE, UNDO. **Left arrow**: STOP. **Right arrow**: SOUND. **Right s
 - *Burst level*: the bursts against the kick and snare. *Level*: the Mix outputs.
 - SETUP VOICES: *Voice map*, *One slot*, *Leaves only*, *Depth link* (see Effects).
 
-### Microtiming (GROOVE, TIME)
+### Microtiming (SETUP SWING, TIME)
 
 Applied to every burst hit, in this order:
 
@@ -189,7 +273,7 @@ Applied to every burst hit, in this order:
 So *Jitter* and *Drag* loosen, *Snap* tightens: a high Snap with some Jitter gives hits that land on
 the grid but pick different grid points each time.
 
-### Effects (FX, FX %, SETUP FX MORE)
+### Effects (SETUP FX, FX %, FX MORE)
 
 Every burst hit rolls its own effects: each one with its *%* chance, at half to full its amount.
 The filter also rolls its type (low-, band- or high-pass) and cutoff. Order: filter → drive →
@@ -204,7 +288,7 @@ crush → decimate. Effects never change *which* hits play, only how they sound.
 - *Base drive*, *Base crush* (SETUP FX MORE): on kick and snare in the Mix outputs. Their own Kick /
   Snare outputs stay clean.
 
-### Room (ROOM, SETUP FX MORE, SETUP ROOM MORE)
+### Room (SETUP ROOM, ROOM MORE)
 
 - *Spread*: how far the parts of a burst fan out around their parent (up to ±90° at level 1,
   narrower each level down), so a burst grows across the room like a frond.
@@ -215,7 +299,7 @@ crush → decimate. Effects never change *which* hits play, only how they sound.
   the back; or **random**), *Rotate* (**sync** to bars or **free** at *Rotate Hz*), *Base spread*
   (pushes the snare toward the back; the kick stays in the middle).
 
-### Playing (PLAY, SETUP CLOCK, SETUP TRANSPORT)
+### Playing (PLAY, SETUP CLOCK, TRANSPORT)
 
 - *Speed*: the note value of one step: **1/4, 1/8., 1/8, 1/16., 1/8T, 1/16** (normal), **1/16T, 1/32,
   1/32T, 1/64**, i.e. ×1/4 … ×4 with dotted and triplet values. *Fine* ±50 % on top. CC 20 sweeps
@@ -239,8 +323,9 @@ crush → decimate. Effects never change *which* hits play, only how they sound.
 - *Lock* (1, 2, 4, 8 bars): the loop repeats exactly, effects and noise included. Off: every bar
   is new. (The room keeps turning over *Rotate bars*; set it to the lock length if the room should
   repeat too. Triggers from inputs and notes add on top of a locked loop.)
-- **MUTATE**: a new seed, and with *Mutate amount* above 0 Split, Depth, Branch, Lean, Ratio and
-  the four FX chances are nudged by up to ± that amount. **UNDO** steps back through the last 8
+- **MUTATE**: a new seed (and, while the grown rhythm, clusters or Evolve play, a new base seed
+  too), and with *Mutate amount* above 0 Split, Depth, Branch, Lean, Ratio and the four FX chances
+  are nudged by up to ± that amount. **UNDO** steps back through the last 8
   mutations; the list is saved with the preset.
 
 ### Slots (SOUND)
@@ -277,6 +362,9 @@ Slot 1 is the kick, slot 2 the snare, slots 3–8 the burst sources. *Source*:
 | Rotate CV | turns the room (5 V = one turn) |
 | Mutate | trigger: MUTATE |
 | FX CV | scales every effect amount (+5 V doubles, −5 V off) |
+| Wander CV, Bloom CV, Contagion CV, Weather CV | added to that macro (+5 V = the whole way up, −5 V down) |
+| Fill | trigger: FILL (voltage = velocity) |
+| Lock | gate: locked while high (the Lock setting's length, 2 bars when it is off) |
 
 | output | |
 |---|---|
@@ -345,9 +433,26 @@ default) or one pulse per **1/32, 1/16** (the Clock input default), **1/8** or *
 | 26 | gate, held as long as the note |
 | 27 | MUTATE |
 | 28 | UNDO |
+| 29 | FILL |
+| 30 | Lock, held as long as the note |
 
-The Run input is a gate (runs while high), the Reset input a trigger; the Gate and Mutate inputs
-are the same as the gate and mutate notes.
+The Run input is a gate (runs while high), the Reset input a trigger; the Gate, Mutate, Fill and
+Lock inputs are the same as those notes.
+
+### Playing it from outside (Teletype, Orca)
+
+Frond does not need its own sequencer. In **triggers** mode its kick and snare rest and only what
+comes in plays; **both** layers the two. Either way every outside hit grows bursts, cascades and
+genes as Frond's own hits do, and the pool and Evolve keep going in time even while the transport
+is stopped, so a module played only by triggers still swells, thins out and evolves.
+
+- **Teletype**: triggers into Kick, Snare and Spawn (the voltage is the velocity), Fill for a big
+  cascade, a gate into Lock to freeze the evolution while it is high, CV from `CV 1..4` into Wander,
+  Bloom, Contagion and Weather to steer it. Clock it through the Clock input or `I2M.CLK` (set
+  *Clock in* / *MIDI clk* to what you send), or leave it on its own BPM.
+- **Orca** (MIDI): notes 36 / 38 / 39 for kick / snare / burst (or *pitched* notes on one voice),
+  the control notes from 24 (run, reset, gate, mutate, undo, fill, lock), CC 28–31 for the four
+  macros, MIDI clock if you want it to follow.
 
 ---
 
@@ -369,17 +474,26 @@ see [above](#playing-it-clock-mode-notes).
 | 25 | Drive amount |
 | 26 | Kick and snare chance |
 | 27 | Room angle (a controller's tilt) |
+| 28 | Wander |
+| 29 | Bloom |
+| 30 | Contagion |
+| 31 | Weather |
 
 **MIDI learn** (the SSP's system screen, CCs only) works on every parameter, the triggers included:
 KICK, SNARE, SPAWN, MUTATE and UNDO fire when a learned CC rises from 0, with the CC's value as the
 velocity, however soft; GATE is high while the CC is above 0; RUN is on while the CC is above 63. If a learned CC
-is one of 20–27, turn *Fixed CC* off so the two don't fight. The SSP keeps MIDI mappings by
+is one of 20–31, turn *Fixed CC* off so the two don't fight. The SSP keeps MIDI mappings by
 parameter position: the new clock, mode and note settings took the places of the old ones (*Sync*
 became *Mode*), and new parameters are only ever added at the end.
 
 **From older patches**: *Clock* starts on **auto** (the old *Clock* / *Sync* settings are gone), the
 kick / snare notes, *MIDI clk*, *Clock in* and BPM carry over. The control notes moved from 40–44
 to 24–28 (*Ctl notes*), and the Run input is now a gate instead of a toggle.
+
+**From Frond 1 patches**: they sound the same (Growth, Cascade and Evolve open at 0, Mutation at 1,
+the macros at 0.5). The settings that were on the twelve main pages are now in SETUP, with the same
+values and MIDI mappings; the main view shows the macros. The new parameters, inputs, control
+notes (29, 30) and CCs (28–31) are all added at the end.
 
 ---
 

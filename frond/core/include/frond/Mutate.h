@@ -12,6 +12,7 @@ namespace frond {
 
 struct Genome {
     uint32_t seed = 1;
+    uint32_t baseSeed = 1;  // the grown rhythm's and the clusters' dice (rolled only when asked)
     int split = 3;  // Split enum
     int depth = 4;
     float branch = 0.6f, lean = 0.0f, ratio = 3.0f;
@@ -19,7 +20,8 @@ struct Genome {
     bool operator==(const Genome& o) const;
 };
 
-Genome mutate(const Genome& g, float amount, uint32_t key);
+// newBaseSeed: also a new base seed (when the grown rhythm or clusters play)
+Genome mutate(const Genome& g, float amount, uint32_t key, bool newBaseSeed = false);
 
 class UndoStack {
 public:
@@ -28,7 +30,7 @@ public:
     bool pop(Genome& out);
     int size() const { return count_; }
     void clear() { count_ = 0; }
-    // "seed,split,depth,branch,lean,ratio,c,d,v,f;..." oldest first, for the saved state
+    // "seed,split,depth,branch,lean,ratio,c,d,v,f,base;..." oldest first, for the saved state
     std::string serialise() const;
     void deserialise(const std::string& s);
 

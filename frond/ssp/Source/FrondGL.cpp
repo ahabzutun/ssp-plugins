@@ -41,55 +41,7 @@ unsigned compile(GLenum type, const char* src) {
     return s;
 }
 
-// a unit circle in 8 steps
-const float kCos[9] = { 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f, 0.70710678f, 1.0f };
-const float kSin[9] = { 0.0f, 0.70710678f, 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f };
-
 }  // namespace
-
-// ---- geometry ----
-
-void GLGeometry::put(std::vector<float>& v, float x, float y, juce::Colour c, float alpha) {
-    v.push_back(x);
-    v.push_back(y);
-    v.push_back(c.getFloatRed());
-    v.push_back(c.getFloatGreen());
-    v.push_back(c.getFloatBlue());
-    v.push_back(c.getFloatAlpha() * alpha);
-}
-
-void GLGeometry::line(float x1, float y1, float x2, float y2, juce::Colour c, float alpha) {
-    put(lines, x1, y1, c, alpha);
-    put(lines, x2, y2, c, alpha);
-}
-
-void GLGeometry::rect(float x, float y, float w, float h, juce::Colour c, float alpha) {
-    put(tris, x, y, c, alpha);
-    put(tris, x + w, y, c, alpha);
-    put(tris, x + w, y + h, c, alpha);
-    put(tris, x, y, c, alpha);
-    put(tris, x + w, y + h, c, alpha);
-    put(tris, x, y + h, c, alpha);
-}
-
-void GLGeometry::disc(float x, float y, float r, juce::Colour c, float alpha) {
-    for (int k = 0; k < 8; ++k) {
-        put(tris, x, y, c, alpha);
-        put(tris, x + r * kCos[k], y + r * kSin[k], c, alpha);
-        put(tris, x + r * kCos[k + 1], y + r * kSin[k + 1], c, alpha);
-    }
-}
-
-void GLGeometry::ring(float x, float y, float r, juce::Colour c, float alpha) {
-    for (int k = 0; k < 8; ++k) line(x + r * kCos[k], y + r * kSin[k], x + r * kCos[k + 1], y + r * kSin[k + 1], c, alpha);
-}
-
-void GLGeometry::frame(float x, float y, float w, float h, juce::Colour c, float alpha) {
-    line(x, y, x + w, y, c, alpha);
-    line(x + w, y, x + w, y + h, c, alpha);
-    line(x + w, y + h, x, y + h, c, alpha);
-    line(x, y + h, x, y, c, alpha);
-}
 
 // ---- renderer ----
 

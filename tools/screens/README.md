@@ -27,8 +27,9 @@ How it works:
 - `main.cpp` holds the scenes per module (`SCREENS_MOD_<name>`). It reaches the editor's views with
   `#define private public` around `PluginEditor.h` — a test-only trick, nothing in the modules changes
   for it.
-- GPU drawing (FrondGL, CloudGL) is stubbed (`glstubs.cpp`): main views drawn with GL are not what
-  this checks.
+- GPU drawing (FrondGL, CloudGL) is stubbed (`glstubs.cpp`). Frond's geometry itself
+  (`FrondGeometry.cpp`) is real, so its main view is painted by the software fallback: the scenes
+  `main-mycelium-*` play the processor for a few bars first.
 - The first build of a module compiles JUCE (a few minutes); later ones are incremental. Build folders
   are `build-screens/<module>-<tree id>` (ignored by git).
 

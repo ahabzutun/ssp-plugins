@@ -15,6 +15,7 @@ ssp_plugin(FROND
         DESCRIPTION "fractal percussion machine: kick and snare with recursive bursts in a quad room"
         SOURCES
         Source/FrondGL.cpp
+        Source/FrondGeometry.cpp
         Source/KitBrowser.cpp
         Source/MakeView.cpp
         Source/PluginEditor.cpp

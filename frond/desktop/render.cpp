@@ -2,7 +2,8 @@
 // heard without the module.
 //   frond-render <seconds> <out.wav> [preset] [bpm] [seed]
 // Writes <out.wav> (stereo fold) and <out>-quad.wav (4 channels: FL FR RL RR).
-// Presets: default, sparse, dense, rush, drag, grid, leaves, wide, fast
+// Presets: default, sparse, dense, rush, drag, grid, leaves, wide, fast; grown, wander, wild, homing; clusters, clumps, strewn, storm, sparse2;
+// contagion, lineage, swarm; seasons, weather, squall
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,6 +28,25 @@ static bool applyPreset(const std::string& p, frond::Settings& s) {
     if (p == "grid") { s.spawn = SPAWN_GRID; s.span = 2.0f; s.kick.chance = 0.5f; s.voiceMap = MAP_SCATTER; return true; }
     if (p == "leaves") { s.leavesOnly = true; s.depth = 5; s.branch = 0.7f; s.split = SPLIT_2; s.jitterMs = 8.0f; return true; }
     if (p == "wide") { s.spread = 1.0f; s.distance = 1.0f; s.rotateBars = 2; s.depth = 5; s.branch = 0.75f; return true; }
+    // grown rhythm (Frond 2, milestone 1)
+    if (p == "grown") { s.growth = 2.0f; s.gravity = 0.4f; s.offGrid = 0.3f; return true; }
+    if (p == "wander") { s.growth = 3.0f; s.gravity = 0.1f; s.offGrid = 0.6f; s.density = 0.6f; return true; }
+    if (p == "wild") { s.growth = 6.0f; s.gravity = 0.0f; s.offGrid = 1.0f; s.density = 0.7f; s.branch = 0.7f; return true; }
+    // clusters and gestures (Frond 2)
+    if (p == "clusters") { s.form = FORM_CLUSTERS; s.clusterRate = 8.0f; s.clump = 0.5f; s.shape = SHAPE_MIXED; return true; }
+    if (p == "clumps") { s.form = FORM_CLUSTERS; s.clusterRate = 10.0f; s.clump = 0.9f; s.shape = SHAPE_BOUNCE; s.span = 6.0f; return true; }
+    if (p == "strewn") { s.form = FORM_CLUSTERS; s.clusterRate = 6.0f; s.clump = 0.1f; s.offGrid = 1.0f; s.shape = SHAPE_SCATTER; return true; }
+    if (p == "storm") { s.form = FORM_CLUSTERS; s.clusterRate = 16.0f; s.clump = 0.7f; s.shape = SHAPE_MIXED; s.depth = 5; s.span = 3.0f; return true; }
+    // cascades: bursts seeding bursts, paid from the pool
+    if (p == "contagion") { s.form = FORM_CLUSTERS; s.clusterRate = 6.0f; s.clump = 0.5f; s.shape = SHAPE_MIXED; s.span = 6.0f; s.cascade = 0.7f; s.energy = 0.5f; s.refill = 0.25f; s.generations = 3; s.mutation = 0.6f; return true; }
+    if (p == "lineage") { s.form = FORM_CLUSTERS; s.clusterRate = 5.0f; s.clump = 0.4f; s.shape = SHAPE_TREE; s.span = 8.0f; s.cascade = 0.5f; s.energy = 0.6f; s.refill = 0.4f; s.generations = 3; s.mutation = 0.1f; return true; }
+    if (p == "swarm") { s.form = FORM_CLUSTERS; s.clusterRate = 10.0f; s.clump = 0.7f; s.shape = SHAPE_MIXED; s.span = 4.0f; s.cascade = 1.0f; s.energy = 1.0f; s.refill = 0.15f; s.generations = 4; s.mutation = 0.3f; return true; }
+    // evolve: drift and phrases (render 128 s = 64 bars at 120)
+    if (p == "seasons") { s.growth = 2.0f; s.gravity = 0.4f; s.offGrid = 0.4f; s.shape = SHAPE_MIXED; s.span = 6.0f; s.cascade = 0.3f; s.mutation = 0.3f; s.evolve = 0.4f; s.arc = 0.9f; s.phraseBars = 16; return true; }
+    if (p == "weather") { s.form = FORM_CLUSTERS; s.clusterRate = 7.0f; s.clump = 0.5f; s.shape = SHAPE_MIXED; s.span = 6.0f; s.cascade = 0.4f; s.refill = 0.3f; s.mutation = 0.4f; s.evolve = 0.6f; s.arc = 0.7f; s.phraseBars = 8; return true; }
+    if (p == "squall") { s.form = FORM_CLUSTERS; s.clusterRate = 10.0f; s.clump = 0.7f; s.shape = SHAPE_MIXED; s.span = 4.0f; s.cascade = 0.5f; s.mutation = 0.5f; s.evolve = 1.0f; s.driftRate = 2.0f; s.arc = 1.0f; s.phraseBars = 4; return true; }
+    if (p == "sparse2") { s.form = FORM_CLUSTERS; s.clusterRate = 4.0f; s.clump = 0.6f; s.shape = SHAPE_MIXED; s.span = 8.0f; s.offGrid = 0.7f; return true; }
+    if (p == "homing") { s.growth = 4.0f; s.gravity = 0.85f; s.offGrid = 0.4f; return true; }
     if (p == "fast") { s.speedStep = 7; s.speedFractalOnly = true; s.depth = 5; s.branch = 0.7f; return true; }
     return false;
 }

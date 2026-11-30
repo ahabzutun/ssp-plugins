@@ -14,6 +14,8 @@
 
 #include "ahz/Wav.h"
 #include "frond/Engine.h"
+#include "frond/Macros.h"
+#include "frond/Mutate.h"
 #include "frond/Mutate.h"
 #include "frond/Kits.h"
 #include "kette/Kit.h"
@@ -99,6 +101,31 @@ static double energy(const std::vector<float>& v) {
     return e;
 }
 
+// ---- grown rhythm helpers ----
+using Leaves = std::vector<std::tuple<long, int>>;  // (position in 1/960 step incl. shift, hit bits)
+static Leaves grownLeaves(const GrowSettings& g, int64_t bar, uint32_t seed = 7) {
+    std::array<uint8_t, kGrowSteps> theme{}, anchors{};
+    theme[0] = theme[10] = CELL_KICK;
+    theme[4] = theme[12] = CELL_SNARE;
+    anchors[0] = CELL_KICK;
+    anchors[4] = anchors[12] = CELL_SNARE;
+    GrownBar b;
+    b.grow(theme, anchors, g, seed, bar);
+    Leaves v;
+    for (int i = 0; i < b.leafCount(); ++i) {
+        const GrowLeaf& l = b.leaf(i);
+        v.emplace_back(std::lround((l.pos + l.shift) * 960.0), int(l.hits));
+    }
+    std::sort(v.begin(), v.end());
+    return v;
+}
+static double similarity(const Leaves& a, const Leaves& b) {  // Jaccard on (place, bits)
+    size_t same = 0;
+    for (const auto& x : a) same += std::count(b.begin(), b.end(), x) ? 1 : 0;
+    const size_t all = a.size() + b.size() - same;
+    return all ? double(same) / double(all) : 1.0;
+}
+
 // frond-tests bench: real-time cost of a few scenarios (run it on the SSP: % of one core), and
 // the slowest single block of the SSP's 128 samples (% of that block's time)
 static double cpuNow() {  // this thread's CPU time: on a busy SSP other threads take turns
@@ -151,6 +178,38 @@ static int bench() {
         cases.push_back({ "running, no hits", s, true });
     }
     cases.push_back({ "default settings", Settings{}, true });
+    {
+        Settings s;
+        s.growth = 8.0f;  // the most rules: 8 per bar over a 32-bar memory, grown again every step
+        s.gravity = 0.0f;
+        s.offGrid = 1.0f;
+        cases.push_back({ "grown rhythm, the most rules", s, true });
+    }
+    {
+        Settings s;
+        s.form = FORM_CLUSTERS;
+        s.clusterRate = 16.0f;
+        s.clump = 0.8f;
+        s.shape = SHAPE_MIXED;
+        s.depth = 5;
+        s.cascade = 1.0f;
+        s.energy = 1.0f;
+        s.refill = 1.0f;
+        s.generations = 4;
+        s.mutation = 0.5f;
+        cases.push_back({ "cascades, the fullest pool", s, true });
+    }
+    {
+        Settings s;
+        s.form = FORM_CLUSTERS;
+        s.shape = SHAPE_MIXED;
+        s.cascade = 0.6f;
+        s.evolve = 1.0f;
+        s.driftRate = 4.0f;
+        s.arc = 1.0f;
+        s.phraseBars = 4;
+        cases.push_back({ "evolve, everything moving", s, true });
+    }
     Settings worst;
     worst.kick = { 16, 0, 1.0f, false, 0.0f, 0.0f, 16 };
     worst.snare = { 16, 0, 1.0f, false, 0.0f, 0.0f, 16 };
@@ -272,6 +331,630 @@ int main(int argc, char** argv) {
         for (const auto& h : r.hits)
             if (h.h.kind == HIT_FRACTAL) deepest = std::max(deepest, int(h.h.level));
         CHECK(deepest == 2);
+    });
+
+    test("grown rhythm: bars change, but each stays close to the one before", [] {
+        GrowSettings g;
+        g.growth = 2.0f;
+        g.gravity = 0.3f;
+        double sim = 0.0;
+        std::vector<Leaves> seen;
+        for (int b = 20; b < 60; ++b) {
+            const Leaves now = grownLeaves(g, b), next = grownLeaves(g, b + 1);
+            sim += similarity(now, next);
+            if (std::find(seen.begin(), seen.end(), now) == seen.end()) seen.push_back(now);
+        }
+        sim /= 40.0;
+        std::printf("      neighbour similarity %.2f, %zu different bars of 40\n", sim, seen.size());
+        CHECK(sim > 0.5);
+        CHECK(seen.size() >= 20);
+    });
+
+    test("grown rhythm: gravity keeps it near the theme, no gravity wanders off", [] {
+        GrowSettings g;
+        g.growth = 3.0f;
+        const Leaves theme = grownLeaves(GrowSettings{}, 0);
+        auto nearTheme = [&](float gravity) {
+            g.gravity = gravity;
+            double sim = 0.0;
+            for (int b = 40; b < 80; ++b) sim += similarity(grownLeaves(g, b), theme);
+            return sim / 40.0;
+        };
+        const double home = nearTheme(1.0f), away = nearTheme(0.0f);
+        std::printf("      like the theme: gravity 1 %.2f, gravity 0 %.2f\n", home, away);
+        CHECK(home > away + 0.15);
+        CHECK(home > 0.4);
+    });
+
+    test("grown rhythm: off-grid 0 stays on 32nds; off-grid 1 leaves the grid", [] {
+        GrowSettings g;
+        g.growth = 3.0f;
+        g.offGrid = 0.0f;
+        bool onGrid = true;
+        for (int b = 0; b < 40; ++b)
+            for (const auto& l : grownLeaves(g, b)) onGrid = onGrid && std::get<0>(l) % 480 == 0;
+        CHECK(onGrid);
+        g.offGrid = 1.0f;
+        int off = 0;
+        for (int b = 0; b < 40; ++b)
+            for (const auto& l : grownLeaves(g, b)) off += std::get<0>(l) % 240 != 0;
+        CHECK(off > 20);
+    });
+
+    test("grown rhythm: anchors hold; density fills or thins", [] {
+        GrowSettings g;
+        g.growth = 4.0f;
+        g.gravity = 0.0f;
+        bool anchors = true;
+        for (int b = 0; b < 40; ++b) {
+            const Leaves v = grownLeaves(g, b);
+            auto has = [&](long at, int bit) {
+                for (const auto& l : v)
+                    if (std::get<0>(l) == at && (std::get<1>(l) & bit)) return true;
+                return false;
+            };
+            anchors = anchors && has(0, CELL_KICK) && has(4 * 960, CELL_SNARE) && has(12 * 960, CELL_SNARE);
+        }
+        CHECK(anchors);
+        auto hits = [&](float density) {
+            g.density = density;
+            size_t n = 0;
+            for (int b = 0; b < 40; ++b) n += grownLeaves(g, b).size();
+            return n;
+        };
+        CHECK(hits(1.0f) > hits(0.0f) + 40);
+    });
+
+    test("grown rhythm in the engine: Lock loops the bars just heard", [] {
+        Settings s;
+        s.growth = 2.0f;
+        s.kick.chance = s.snare.chance = 1.0f;
+        Engine e;
+        e.prepare(float(kSr));
+        e.set(s);
+        e.setSamplesPerStep(kStep);
+        e.setRunning(true);
+        Rec r;
+        long long clock = 0;
+        run(e, r, 5 * kBar + kBar / 2, clock);  // into bar 6 (index 5)
+        s.lockBars = 2;
+        e.set(s);  // loops bars 5 and 6 (index 4, 5)
+        run(e, r, 4 * kBar + kBar / 2, clock);
+        auto base = [&](int bar) {
+            auto v = barHits(r, bar);
+            v.erase(std::remove_if(v.begin(), v.end(), [](const auto& h) { return std::get<1>(h) == HIT_FRACTAL; }), v.end());
+            return v;
+        };
+        CHECK(!base(6).empty());
+        CHECK(base(6) == base(4));
+        CHECK(base(7) == base(5));
+        CHECK(base(8) == base(4));
+        CHECK(base(4) != base(5) || base(3) != base(4));
+    });
+
+    test("grown rhythm: kick and snare land off the 16th grid with off-grid", [] {
+        Settings s;
+        s.growth = 3.0f;
+        s.offGrid = 1.0f;
+        s.kick.chance = s.snare.chance = 1.0f;
+        s.kick.driftMs = s.snare.driftMs = 0.0f;
+        const Rec r = play(s, 16 * kBar);
+        int off = 0, all = 0;
+        for (const auto& h : r.hits) {
+            if (h.h.kind == HIT_FRACTAL) continue;
+            ++all;
+            off += std::abs(std::fmod(double(h.at), kStep)) > 1.0;
+        }
+        std::printf("      %d of %d base hits off the 16th grid\n", off, all);
+        CHECK(off > all / 10);
+    });
+
+    test("clusters: no beat skeleton, about the asked number of hits, clumpy", [] {
+        Settings s;
+        s.form = FORM_CLUSTERS;
+        s.spawn = SPAWN_GATE;  // base hits only
+        s.kick.driftMs = s.snare.driftMs = 0.0f;
+        s.clusterRate = 8.0f;
+        const int bars = 32;
+        auto ioiSpread = [&](float clump, double* perBar, double* onOne) {
+            s.clump = clump;
+            const Rec r = play(s, bars * kBar);
+            std::vector<long long> t;
+            int one = 0, kicks = 0;
+            for (const auto& h : r.hits) {
+                t.push_back(h.at);
+                if (h.h.kind == HIT_KICK) {
+                    ++kicks;
+                    one += h.at % kBar < 600;  // on the bar line
+                }
+            }
+            std::sort(t.begin(), t.end());
+            *perBar = double(t.size()) / bars;
+            *onOne = kicks ? double(one) / bars : 0.0;
+            double m = 0.0, v = 0.0;
+            const size_t k = t.size() > 1 ? t.size() - 1 : 1;
+            for (size_t i = 1; i < t.size(); ++i) m += double(t[i] - t[i - 1]);
+            m /= double(k);
+            for (size_t i = 1; i < t.size(); ++i) v += (double(t[i] - t[i - 1]) - m) * (double(t[i] - t[i - 1]) - m);
+            return std::sqrt(v / double(k)) / m;  // coefficient of variation of the gaps
+        };
+        double perBar = 0, onOne = 0, perBar2 = 0, onOne2 = 0;
+        const double scattered = ioiSpread(0.0f, &perBar, &onOne), clumped = ioiSpread(1.0f, &perBar2, &onOne2);
+        std::printf("      hits per bar %.1f / %.1f, bars with a kick on 1: %.0f%%, gap spread %.2f -> %.2f\n", perBar,
+                    perBar2, 100.0 * onOne2, scattered, clumped);
+        CHECK(perBar > 5.0 && perBar < 11.0);
+        CHECK(perBar2 > 5.0 && perBar2 < 11.0);
+        CHECK(clumped > scattered + 0.3);
+        CHECK(onOne2 < 0.5);
+    });
+
+    test("clusters loop under lock", [] {
+        Settings s;
+        s.form = FORM_CLUSTERS;
+        s.lockBars = 1;
+        const Rec r = play(s, 4 * kBar);
+        CHECK(!barHits(r, 2).empty());
+        CHECK(barHits(r, 2) == barHits(r, 3));
+    });
+
+    test("gestures: one voice per burst, hits at least 30 ms apart, a bounce speeds up", [] {
+        for (Shape sh : { SHAPE_BOUNCE, SHAPE_STUTTER, SHAPE_SCATTER, SHAPE_RUSH, SHAPE_FALL }) {
+            Settings s;
+            s.shape = sh;
+            s.kick.hits = 1;
+            s.snare.hits = 0;
+            s.snare.anchor = false;
+            s.kick.chance = 1.0f;
+            s.branch = 1.0f;
+            s.jitterMs = 0.0f;
+            s.span = 8.0f;
+            s.kick.driftMs = 0.0f;  // no early kick from the next bar
+            const Rec r = play(s, kBar - 600);
+            std::vector<long long> t;
+            std::vector<int> slots;
+            for (const auto& h : r.hits)
+                if (h.h.kind == HIT_FRACTAL) {
+                    t.push_back(h.at);
+                    slots.push_back(h.h.slot);
+                }
+            CHECK(t.size() >= 3);
+            bool spaced = true, oneSlot = true;
+            for (size_t i = 1; i < t.size(); ++i) spaced = spaced && t[i] - t[i - 1] >= kSr * 30 / 1000 - 1;
+            for (int sl : slots) oneSlot = oneSlot && sl == slots[0];
+            CHECK(spaced);
+            CHECK(oneSlot);
+            if (sh == SHAPE_BOUNCE && t.size() >= 4) CHECK(t[1] - t[0] > t[t.size() - 1] - t[t.size() - 2]);
+            if (sh == SHAPE_FALL && t.size() >= 4) CHECK(t[1] - t[0] < t[t.size() - 1] - t[t.size() - 2]);
+        }
+    });
+
+    test("cascades: off changes nothing, on adds later generations, capped by Generations", [] {
+        Settings s;
+        const Rec a = play(s, 8 * kBar);
+        Settings z = s;
+        z.energy = 1.0f;
+        z.generations = 4;  // cascade 0: the pool and the cap must not matter
+        const Rec b = play(z, 8 * kBar);
+        CHECK(a.hits.size() == b.hits.size());
+        bool same = a.hits.size() == b.hits.size();
+        for (size_t i = 0; same && i < a.hits.size(); ++i) same = a.hits[i].at == b.hits[i].at && a.hits[i].h.slot == b.hits[i].h.slot;
+        CHECK(same);
+        for (int g : { 2, 3 }) {
+            Settings c = s;
+            c.cascade = 1.0f;
+            c.energy = 1.0f;
+            c.refill = 1.0f;
+            c.generations = g;
+            const Rec r = play(c, 8 * kBar);
+            int maxGen = 0;
+            for (const auto& h : r.hits)
+                if (h.h.kind == HIT_FRACTAL) maxGen = std::max(maxGen, int(h.h.gen));
+            std::printf("    generations %d: %d fractal hits (without: %d), deepest %d\n", g, count(r, HIT_FRACTAL),
+                        count(a, HIT_FRACTAL), maxGen);
+            CHECK(count(r, HIT_FRACTAL) > count(a, HIT_FRACTAL));
+            CHECK(maxGen == g - 1);
+        }
+    });
+
+    test("cascades: the pool limits activity; without refill it runs dry", [] {
+        Settings s;
+        s.cascade = 1.0f;
+        s.generations = 4;
+        auto cascaded = [](const Rec& r, int fromBar, int toBar) {
+            int n = 0;
+            for (const auto& h : r.hits)
+                if (h.h.kind == HIT_FRACTAL && h.h.gen > 0 && h.at >= (long long)fromBar * kBar && h.at < (long long)toBar * kBar) ++n;
+            return n;
+        };
+        s.energy = 0.0f;
+        s.refill = 0.0f;
+        const Rec dry = play(s, 16 * kBar);
+        s.energy = 1.0f;
+        s.refill = 0.0f;
+        const Rec once = play(s, 16 * kBar);
+        s.refill = 1.0f;
+        const Rec full = play(s, 16 * kBar);
+        std::printf("    later generations, bars 8-16: dry %d, one pool %d, refilled %d (first bars of one pool: %d)\n",
+                    cascaded(dry, 8, 16), cascaded(once, 8, 16), cascaded(full, 8, 16), cascaded(once, 0, 2));
+        CHECK(cascaded(dry, 0, 16) <= 8);           // 8 hits is all the smallest pool has
+        CHECK(cascaded(once, 0, 2) > 0);
+        CHECK(cascaded(once, 8, 16) == 0);          // spent, never refilled
+        CHECK(cascaded(full, 8, 16) > 0);
+    });
+
+    test("inheritance: Mutation 0 keeps a lineage on one voice and colour, 1 lets it wander", [] {
+        auto voices = [](float mutation) {
+            Settings s;
+            s.kick.hits = 1;
+            s.snare.hits = 0;
+            s.snare.anchor = false;
+            s.kick.chance = 1.0f;
+            s.kick.driftMs = 0.0f;
+            s.branch = 1.0f;
+            s.depth = 4;
+            s.mutation = mutation;
+            s.cascade = 1.0f;
+            s.energy = 1.0f;
+            const Rec r = play(s, kBar - 600);
+            std::vector<int> seen;
+            for (const auto& h : r.hits)
+                if (h.h.kind == HIT_FRACTAL && std::find(seen.begin(), seen.end(), int(h.h.slot)) == seen.end()) seen.push_back(h.h.slot);
+            return int(seen.size());
+        };
+        const int v0 = voices(0.0f), v1 = voices(1.0f), vh = voices(0.4f);
+        std::printf("    voices in one lineage: mutation 0 -> %d, 0.4 -> %d, 1 -> %d\n", v0, vh, v1);
+        CHECK(v0 == 1);
+        CHECK(v1 > v0);
+        CHECK(vh >= v0);
+    });
+
+    test("cascades repeat under Lock", [] {
+        Settings s;
+        s.cascade = 0.8f;
+        s.generations = 4;
+        s.energy = 0.4f;
+        s.refill = 0.3f;
+        s.form = FORM_CLUSTERS;
+        s.shape = SHAPE_MIXED;
+        s.mutation = 0.5f;
+        s.lockBars = 2;
+        const Rec r = play(s, 7 * kBar);
+        auto bars = [&](int b) {
+            auto x = barHits(r, b);
+            auto y = barHits(r, b + 1);
+            for (auto& h : y) std::get<0>(h) += kBar;
+            x.insert(x.end(), y.begin(), y.end());
+            return x;
+        };
+        int later = 0;
+        for (const auto& h : r.hits) later += h.h.gen > 0;
+        CHECK(later > 0);
+        CHECK(!bars(2).empty());
+        CHECK(bars(2) == bars(4));
+    });
+
+    test("evolve 0 changes nothing, whatever drift rate, phrase and arc say", [] {
+        Settings s;
+        s.cascade = 0.5f;
+        const Rec a = play(s, 16 * kBar);
+        s.driftRate = 4.0f;
+        s.phraseBars = 4;
+        s.arc = 1.0f;
+        const Rec b = play(s, 16 * kBar);
+        bool same = a.hits.size() == b.hits.size();
+        for (size_t i = 0; same && i < a.hits.size(); ++i) same = a.hits[i].at == b.hits[i].at && a.hits[i].h.slot == b.hits[i].h.slot;
+        CHECK(same);
+    });
+
+    // one evolved setting per bar, read at the bar line
+    struct EvoBar {
+        Settings s;
+        Engine::Phase p;
+        int kicks = 0, snares = 0, fractal = 0;
+    };
+    auto evolveRun = [](const Settings& s, int bars, int lockAt = -1, int lockBars = 0, int unlockAt = -1) {
+        Engine e;
+        e.prepare(float(kSr));
+        e.set(s);
+        e.setSamplesPerStep(kStep);
+        e.setRunning(true);
+        std::vector<EvoBar> v;
+        long long clock = 0;
+        for (int b = 0; b < bars; ++b) {
+            Settings t = s;
+            t.lockBars = (lockAt >= 0 && b >= lockAt && (unlockAt < 0 || b < unlockAt)) ? lockBars : 0;
+            e.set(t);
+            Rec rec;
+            run(e, rec, kBar / 2, clock);  // the bar's settings are planned by now
+            EvoBar eb{ e.evolved(), e.phase() };
+            run(e, rec, kBar - kBar / 2, clock);
+            eb.kicks = count(rec, HIT_KICK);
+            eb.snares = count(rec, HIT_SNARE);
+            eb.fractal = count(rec, HIT_FRACTAL);
+            v.push_back(eb);
+        }
+        return v;
+    };
+
+    test("drift: slow walks around the knobs, within range, centred", [&] {
+        Settings s;
+        s.evolve = 1.0f;
+        s.arc = 0.0f;  // drift alone
+        s.span = 4.0f;
+        s.growth = 2.0f;
+        const auto v = evolveRun(s, 256);
+        double lo = 99, hi = -99, mean = 0, maxStep = 0, glo = 99, ghi = -99;
+        for (size_t i = 0; i < v.size(); ++i) {
+            const double sp = std::log2(double(v[i].s.span) / 4.0);
+            lo = std::min(lo, sp);
+            hi = std::max(hi, sp);
+            mean += sp / double(v.size());
+            glo = std::min(glo, double(v[i].s.growth));
+            ghi = std::max(ghi, double(v[i].s.growth));
+            if (i) maxStep = std::max(maxStep, std::fabs(double(v[i].s.growth - v[i - 1].s.growth)));
+        }
+        std::printf("    span %.2f..%.2f octaves (mean %+.2f), growth %.2f..%.2f, biggest step per bar %.2f\n", lo, hi, mean, glo, ghi, maxStep);
+        CHECK(hi - lo > 1.0);           // it moves
+        CHECK(lo >= -1.51 && hi <= 1.51); // by up to Evolve x its range
+        CHECK(std::fabs(mean) < 0.6);   // around the knob
+        CHECK(ghi - glo > 1.5);
+        CHECK(maxStep < 1.0);           // slowly: no jumps from bar to bar
+        Settings h = s;
+        h.evolve = 0.25f;
+        const auto w = evolveRun(h, 256);
+        double whi = -99, wlo = 99;
+        for (const auto& b : w) {
+            whi = std::max(whi, double(b.s.growth));
+            wlo = std::min(wlo, double(b.s.growth));
+        }
+        CHECK(whi - wlo < ghi - glo);   // less Evolve, smaller walks
+    });
+
+    test("phrases: breakdowns thin the floor, fills cascade, the kick sometimes goes", [&] {
+        Settings s;
+        s.evolve = 1.0f;
+        s.arc = 1.0f;
+        s.phraseBars = 8;
+        s.driftRate = 0.25f;
+        s.cascade = 0.2f;
+        const auto v = evolveRun(s, 160);
+        double floorPeak = 0, floorBreak = 0, fracFill = 0, fracRest = 0;
+        int nPeak = 0, nBreak = 0, nFill = 0, nRest = 0, kickOut = 0, kickOutKicks = 0;
+        for (const auto& b : v) {
+            const int floor = b.kicks + b.snares;
+            if (b.p.breakdown) {
+                floorBreak += floor;
+                ++nBreak;
+                if (b.p.kickOut) {
+                    ++kickOut;
+                    kickOutKicks += b.kicks;
+                }
+            } else if (b.p.intensity > 0.6f && !b.p.fill) {
+                floorPeak += floor;
+                ++nPeak;
+            }
+            if (b.p.fill) {
+                fracFill += b.fractal;
+                ++nFill;
+            } else {
+                fracRest += b.fractal;
+                ++nRest;
+            }
+        }
+        std::printf("    kick+snare per bar: peaks %.1f, breakdowns %.1f; burst hits: fills %.1f, other bars %.1f; %d kickless bars\n",
+                    floorPeak / nPeak, floorBreak / std::max(1, nBreak), fracFill / std::max(1, nFill), fracRest / nRest, kickOut);
+        CHECK(nBreak > 0 && nFill > 0 && nPeak > 0);
+        CHECK(floorBreak / nBreak < 0.6 * floorPeak / nPeak);
+        CHECK(fracFill / nFill > fracRest / nRest);
+        CHECK(kickOut > 0);
+        CHECK(kickOutKicks <= kickOut);  // at most a drifted kick from the bar before
+        // the phrase position steps through the phrase
+        CHECK(v[0].p.phraseBar == 0 && v[7].p.phraseBar == 7 && v[8].p.phraseBar == 0);
+    });
+
+    test("Lock freezes Evolve: the loop repeats, the clock stands, unlocking carries on", [&] {
+        Settings s;
+        s.evolve = 1.0f;
+        s.arc = 1.0f;
+        s.driftRate = 4.0f;
+        s.phraseBars = 4;
+        s.cascade = 0.5f;
+        s.form = FORM_CLUSTERS;
+        s.shape = SHAPE_MIXED;
+        const auto v = evolveRun(s, 30, 10, 2, 20);
+        bool repeats = true;
+        for (int b = 13; b < 20; ++b) repeats = repeats && v[size_t(b)].p.evoBar == v[size_t(b - 2)].p.evoBar &&
+                                                v[size_t(b)].s.span == v[size_t(b - 2)].s.span;
+        std::printf("    evolve bars: 8..11 %lld %lld %lld %lld, locked 18 19 %lld %lld, unlocked 20 21 %lld %lld\n",
+                    (long long)v[8].p.evoBar, (long long)v[9].p.evoBar, (long long)v[10].p.evoBar, (long long)v[11].p.evoBar,
+                    (long long)v[18].p.evoBar, (long long)v[19].p.evoBar, (long long)v[20].p.evoBar, (long long)v[21].p.evoBar);
+        CHECK(repeats);
+        // the loop is the bars just heard (bar 10 was planned before the lock came)
+        CHECK(v[11].p.evoBar < 10 && v[13].p.evoBar == v[11].p.evoBar);
+        // unlocked, it goes on from the loop, one bar per bar, and did not run on while locked
+        CHECK(v[22].p.evoBar == v[21].p.evoBar + 1 && v[23].p.evoBar == v[22].p.evoBar + 1);
+        CHECK(v[25].p.evoBar < 20);
+    });
+
+    test("Evolve under Lock: the hits repeat exactly", [] {
+        Settings s;
+        s.evolve = 1.0f;
+        s.arc = 1.0f;
+        s.driftRate = 4.0f;
+        s.phraseBars = 4;
+        s.cascade = 0.6f;
+        s.form = FORM_CLUSTERS;
+        s.shape = SHAPE_MIXED;
+        s.lockBars = 4;
+        const Rec r = play(s, 13 * kBar);
+        auto bars = [&](int b) {
+            std::vector<std::tuple<long long, int, int, int>> x;
+            for (int i = 0; i < 4; ++i) {
+                auto y = barHits(r, b + i);
+                for (auto& h : y) std::get<0>(h) += (long long)i * kBar;
+                x.insert(x.end(), y.begin(), y.end());
+            }
+            return x;
+        };
+        CHECK(!bars(4).empty());
+        CHECK(bars(4) == bars(8));
+    });
+
+    test("played from outside, stopped: the pool refills, Evolve moves on, a fill cascades", [] {
+        auto later = [](const Rec& r, long long from, long long to) {
+            int n = 0;
+            for (const auto& h : r.hits)
+                if (h.h.kind == HIT_FRACTAL && h.h.gen > 0 && h.at >= from && h.at < to) ++n;
+            return n;
+        };
+        Settings s;
+        s.pattern = false;  // Triggers mode
+        s.cascade = 1.0f;
+        s.energy = 0.3f;
+        s.refill = 0.5f;
+        s.generations = 4;
+        s.shape = SHAPE_MIXED;
+        s.evolve = 1.0f;
+        Engine e;
+        e.prepare(float(kSr));
+        e.set(s);
+        e.setSamplesPerStep(kStep);  // not running: Teletype only sends triggers
+        Rec r;
+        long long clock = 0;
+        for (int i = 0; i < 32; ++i) {  // a snare every half bar for 16 bars
+            e.fireSnare(1.0f);
+            run(e, r, kBar / 2, clock);
+        }
+        const long long evo = e.phase().evoBar;
+        std::printf("    cascade hits: bars 0-4 %d, bars 12-16 %d; evolve bar %lld after 16 bars\n",
+                    later(r, 0, 4LL * kBar), later(r, 12LL * kBar, 16LL * kBar), (long long)evo);
+        CHECK(later(r, 12LL * kBar, 16LL * kBar) > 0);  // still cascading: the pool refilled
+        CHECK(evo >= 14 && evo <= 16);
+        // a fill: one trigger, much more cascading than a plain burst
+        Settings f = s;
+        f.cascade = 0.1f;
+        f.evolve = 0.0f;
+        auto one = [&](bool fill) {
+            Engine x;
+            x.prepare(float(kSr));
+            x.set(f);
+            x.setSamplesPerStep(kStep);
+            Rec q;
+            long long c = 0;
+            run(x, q, 1000, c);
+            if (fill) x.fillNow(1.0f);
+            else x.spawnNow(1.0f);
+            run(x, q, kBar, c);
+            return later(q, 0, kBar);
+        };
+        const int plain = one(false), filled = one(true);
+        std::printf("    later generations from one burst: %d, from a fill: %d\n", plain, filled);
+        CHECK(filled > plain + 2);
+    });
+
+    test("Triggers mode, running: outside hits answer with bursts and cascades, Evolve runs", [&] {
+        Settings s;
+        s.pattern = false;
+        s.cascade = 0.8f;
+        s.evolve = 1.0f;
+        Engine e;
+        e.prepare(float(kSr));
+        e.set(s);
+        e.setSamplesPerStep(kStep);
+        e.setRunning(true);
+        Rec r;
+        long long clock = 0;
+        for (int i = 0; i < 16; ++i) {
+            e.fireKick(0.9f);
+            run(e, r, kBar, clock);
+        }
+        int gen0 = 0, gens = 0;
+        for (const auto& h : r.hits)
+            if (h.h.kind == HIT_FRACTAL) (h.h.gen ? gens : gen0)++;
+        CHECK(count(r, HIT_KICK) == 16);  // only the outside kicks: the pattern rests
+        CHECK(count(r, HIT_SNARE) == 0);
+        CHECK(gen0 > 0 && gens > 0);
+        CHECK(e.phase().evoBar >= 14);
+    });
+
+    test("macros: 0.5 changes nothing; down calms, up runs wild; themes set the groove", [] {
+        Settings s;
+        s.growth = 2.0f;
+        s.cascade = 0.3f;
+        s.evolve = 0.4f;
+        Settings n = s;
+        applyMacros(n, Macros{});
+        bool same = n.growth == s.growth && n.gravity == s.gravity && n.branch == s.branch && n.depth == s.depth &&
+                    n.span == s.span && n.cascade == s.cascade && n.generations == s.generations &&
+                    n.mutation == s.mutation && n.crush == s.crush && n.evolve == s.evolve &&
+                    n.driftRate == s.driftRate && n.rotateBars == s.rotateBars && n.kick.chance == s.kick.chance &&
+                    n.kick.hits == s.kick.hits && n.clusterRate == s.clusterRate && n.form == s.form;
+        CHECK(same);
+        Macros lo, hi;
+        for (float* f : { &lo.density, &lo.wander, &lo.sway, &lo.bloom, &lo.contagion, &lo.mutation, &lo.rust, &lo.weather, &lo.room })
+            *f = 0.0f;
+        for (float* f : { &hi.density, &hi.wander, &hi.sway, &hi.bloom, &hi.contagion, &hi.mutation, &hi.rust, &hi.weather, &hi.room })
+            *f = 1.0f;
+        Settings c = s, w = s;
+        applyMacros(c, lo);
+        applyMacros(w, hi);
+        CHECK(c.growth == 0.0f && w.growth == 8.0f);
+        CHECK(c.cascade == 0.0f && w.cascade == 1.0f && w.generations == 4);
+        CHECK(c.depth == 1 && w.depth == 6 && c.span == 1.0f && std::fabs(w.span - 16.0f) < 0.01f);
+        CHECK(c.evolve == 0.0f && w.evolve == 1.0f);
+        CHECK(c.crush == 0.0f && c.crushChance == 0.0f && w.crush == 1.0f);
+        CHECK(c.rotateBars == 16 && w.rotateBars == 1);
+        Macros t;
+        t.wander = 0.75f;  // half way up: half way to the wild end
+        Settings h = s;
+        applyMacros(h, t);
+        CHECK(std::fabs(h.growth - 5.0f) < 1e-4f);
+        t = Macros{};
+        t.theme = THEME_HALF_TIME;
+        Settings ht = s;
+        applyMacros(ht, t);
+        CHECK(ht.kick.hits == 2 && ht.snare.hits == 1 && ht.snare.rotate == 8 && !ht.snare.anchor);
+        t.theme = THEME_CLUSTERS;
+        Settings cl = s;
+        applyMacros(cl, t);
+        CHECK(cl.form == FORM_CLUSTERS);
+    });
+
+    test("mutate rolls a new base seed only when asked; the undo text keeps it", [] {
+        Genome g;
+        g.seed = 5;
+        g.baseSeed = 7;
+        const Genome a = mutate(g, 0.3f, 99, false), b = mutate(g, 0.3f, 99, true);
+        CHECK(a.baseSeed == 7 && b.baseSeed != 7 && a.seed == b.seed && a.branch == b.branch);
+        UndoStack u;
+        u.push(b);
+        UndoStack v;
+        v.deserialise(u.serialise());
+        Genome back;
+        CHECK(v.pop(back) && back.seed == b.seed && back.baseSeed == b.baseSeed && std::fabs(back.branch - b.branch) < 1e-3f);
+        UndoStack old;  // saved before the base seed was kept
+        old.deserialise("12,3,4,0.6000,0.0000,3.0000,0.2500,0.1500,0.2500,0.5000;");
+        CHECK(old.pop(back) && back.seed == 12 && back.baseSeed == 0);
+    });
+
+    test("drawing rows: a cascade grows on above the hit that seeded it", [] {
+        Settings s;
+        s.cascade = 1.0f;
+        s.energy = 1.0f;
+        s.generations = 4;
+        const Rec r = play(s, 4 * kBar);
+        bool treeRows = true;
+        int above = 0, cascaded = 0;
+        for (const auto& h : r.hits) {
+            if (h.h.kind != HIT_FRACTAL) continue;
+            treeRows = treeRows && h.h.row == h.h.parentRow + 1 && h.h.row >= h.h.level;
+            if (h.h.gen > 0) {
+                ++cascaded;
+                above += h.h.row > h.h.level;
+            }
+        }
+        CHECK(treeRows);
+        CHECK(cascaded > 0 && above == cascaded);
     });
 
     test("lock repeats the bar exactly; unlocked bars differ", [] {

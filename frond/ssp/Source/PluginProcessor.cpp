@@ -365,6 +365,35 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& v)
       lDrag(*v.getParameter(ID::ldrag)),
       snap(*v.getParameter(ID::snap)),
       snapGrid(*v.getParameter(ID::snapgrid)),
+      growth(*v.getParameter(ID::growth)),
+      gravity(*v.getParameter(ID::gravity)),
+      offGrid(*v.getParameter(ID::offgrid)),
+      gDensity(*v.getParameter(ID::gdensity)),
+      form(*v.getParameter(ID::form)),
+      clRate(*v.getParameter(ID::clrate)),
+      clump(*v.getParameter(ID::clump)),
+      kShare(*v.getParameter(ID::kshare)),
+      shape(*v.getParameter(ID::shape)),
+      cascade(*v.getParameter(ID::cascade)),
+      energy(*v.getParameter(ID::energy)),
+      refill(*v.getParameter(ID::refill)),
+      gens(*v.getParameter(ID::gens)),
+      mutation(*v.getParameter(ID::mutation)),
+      evolve(*v.getParameter(ID::evolve)),
+      driftRate(*v.getParameter(ID::driftrate)),
+      season(*v.getParameter(ID::season)),
+      arc(*v.getParameter(ID::arc)),
+      theme(*v.getParameter(ID::theme)),
+      mDensity(*v.getParameter(ID::m_density)),
+      wander(*v.getParameter(ID::wander)),
+      sway(*v.getParameter(ID::sway)),
+      bloom(*v.getParameter(ID::bloom)),
+      contagion(*v.getParameter(ID::contagion)),
+      mMutation(*v.getParameter(ID::m_mutation)),
+      rust(*v.getParameter(ID::rust)),
+      weather(*v.getParameter(ID::weather)),
+      room(*v.getParameter(ID::room)),
+      fill(*v.getParameter(ID::fill)),
       io(v, ioLayout()) {
     for (int i = 0; i < frond::kSlots; ++i) {
         auto& sp = slots[size_t(i)];
@@ -518,12 +547,52 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     drumio::Add::pitchedVoice(params, io);
     drumio::Add::root(params, io);
     drumio::Add::controlBase(params, io);
+    // Frond 2. Every default plays as Frond 1 did (growth, cascade, evolve 0; macros 0.5 =
+    // neutral), so old patches sound the same.
+    F(ID::growth, "Growth", 0.0f, 8.0f, d.growth, 0.1f);
+    F(ID::gravity, "Gravity", 0.0f, 1.0f, d.gravity);
+    F(ID::offgrid, "Off-grid", 0.0f, 1.0f, d.offGrid);
+    F(ID::gdensity, "Grow density", 0.0f, 1.0f, d.density);
+    C(ID::form, "Form", { "grid", "clusters" }, int(d.form));
+    F(ID::clrate, "Cluster hits", 1.0f, 32.0f, d.clusterRate, 0.5f);
+    F(ID::clump, "Clump", 0.0f, 1.0f, d.clump);
+    F(ID::kshare, "Kick share", 0.0f, 1.0f, d.kickShare);
+    {
+        StringArray shapes;
+        for (int i = 0; i < frond::SHAPE_COUNT; ++i) shapes.add(frond::shapeName(frond::Shape(i)));
+        C(ID::shape, "Shape", shapes, int(d.shape));
+    }
+    F(ID::cascade, "Cascade", 0.0f, 1.0f, d.cascade);
+    F(ID::energy, "Energy", 0.0f, 1.0f, d.energy);
+    F(ID::refill, "Refill", 0.0f, 1.0f, d.refill);
+    I(ID::gens, "Generations", 1, 4, d.generations);
+    F(ID::mutation, "Mutation", 0.0f, 1.0f, d.mutation);
+    F(ID::evolve, "Evolve", 0.0f, 1.0f, d.evolve);
+    F(ID::driftrate, "Drift rate", 0.25f, 4.0f, d.driftRate, 0.05f);
+    C(ID::season, "Season", { "4 bars", "8 bars", "16 bars", "32 bars" }, 1);
+    F(ID::arc, "Arc", 0.0f, 1.0f, d.arc);
+    {
+        StringArray themes;
+        for (int i = 0; i < frond::THEME_COUNT; ++i) themes.add(frond::themeName(frond::Theme(i)));
+        C(ID::theme, "Theme", themes, 0);
+    }
+    F(ID::m_density, "Density", 0.0f, 1.0f, 0.5f);
+    F(ID::wander, "Wander", 0.0f, 1.0f, 0.5f);
+    F(ID::sway, "Sway", 0.0f, 1.0f, 0.5f);
+    F(ID::bloom, "Bloom", 0.0f, 1.0f, 0.5f);
+    F(ID::contagion, "Contagion", 0.0f, 1.0f, 0.5f);
+    F(ID::m_mutation, "Mutate genes", 0.0f, 1.0f, 0.5f);
+    F(ID::rust, "Rust", 0.0f, 1.0f, 0.5f);
+    F(ID::weather, "Weather", 0.0f, 1.0f, 0.5f);
+    F(ID::room, "Room", 0.0f, 1.0f, 0.5f);
+    trigger(ID::fill, "Fill", lastFill_, [this](float) { fillRequest_.store(true); });
     return params;
 }
 
 const String PluginProcessor::getInputBusName(int i) {
     static const char* names[I_MAX] = { "Clock", "Reset", "Run", "Gate", "Spawn", "Kick", "Snare",
-                                        "Speed CV", "Branch CV", "Depth CV", "Rotate CV", "Mutate", "FX CV" };
+                                        "Speed CV", "Branch CV", "Depth CV", "Rotate CV", "Mutate", "FX CV",
+                                        "Wander CV", "Bloom CV", "Contagion CV", "Weather CV", "Fill", "Lock" };
     return i >= 0 && i < I_MAX ? String(names[i]) : "ZZIn-" + String(i);
 }
 
@@ -583,6 +652,10 @@ void PluginProcessor::handleCc(int cc, int value) {
         case CC_ROTATE: setParam(p.rotOffset, n); break;
         case CC_CRUSH: setParam(p.crush, n); break;
         case CC_DRIVE: setParam(p.drive, n); break;
+        case CC_WANDER: setParam(p.wander, n); break;
+        case CC_BLOOM: setParam(p.bloom, n); break;
+        case CC_CONTAGION: setParam(p.contagion, n); break;
+        case CC_WEATHER: setParam(p.weather, n); break;
         default: break;
     }
 }
@@ -602,7 +675,7 @@ const drumio::Layout& PluginProcessor::ioLayout() {
     static const drumio::Layout layout = [] {
         drumio::Layout l;
         l.voices = { { "Kick", 36, "knote" }, { "Snare", 38, "snote" }, { "Burst", 39 } };
-        l.controls = { { "Gate", true }, { "Mutate", false }, { "Undo", false } };
+        l.controls = { { "Gate", true }, { "Mutate", false }, { "Undo", false }, { "Fill", false }, { "Lock", true } };
         l.bpm = 120.0f;
         l.bpmMin = 40.0f;
         l.bpmMax = 300.0f;
@@ -616,7 +689,7 @@ const drumio::Layout& PluginProcessor::ioLayout() {
 }
 
 void PluginProcessor::releaseTriggers() {
-    for (auto* p : { &params_.spawn, &params_.kickFire, &params_.snareFire, &params_.mutate, &params_.undo })
+    for (auto* p : { &params_.spawn, &params_.kickFire, &params_.snareFire, &params_.mutate, &params_.undo, &params_.fill })
         if (p->getValue() > 0.0f) setParam(*p, 0.0f);
     // RUN mirrors the transport, which notes, inputs and MIDI start/stop also change: only when
     // the transport changed, so a fresh hand on RUN isn't undone before the audio thread saw it
@@ -648,7 +721,20 @@ PluginProcessor::UiState PluginProcessor::uiState() const {
     u.seed = uiSeed_.load(std::memory_order_relaxed);
     u.speedStep = uiSpeedStep_.load(std::memory_order_relaxed);
     u.seconds = uiSeconds_.load(std::memory_order_relaxed);
+    u.evolving = uiEvolving_.load(std::memory_order_relaxed);
+    u.breakdown = uiBreak_.load(std::memory_order_relaxed);
+    u.fill = uiFill_.load(std::memory_order_relaxed);
+    u.kickOut = uiKickOut_.load(std::memory_order_relaxed);
+    u.phraseBar = uiPhraseBar_.load(std::memory_order_relaxed);
+    u.phraseBars = uiPhraseBars_.load(std::memory_order_relaxed);
+    u.intensity = uiIntensity_.load(std::memory_order_relaxed);
     return u;
+}
+
+int PluginProcessor::copyUiLeaves(UiLeaf* out) const {
+    const int n = std::clamp(uiLeafCount_.load(std::memory_order_acquire), 0, kUiLeaves);
+    for (int i = 0; i < n; ++i) out[i] = uiLeaves_[size_t(i)];
+    return n;
 }
 
 int PluginProcessor::copyUiHits(UiHit* out, int max) const {
@@ -664,6 +750,7 @@ frond::Genome PluginProcessor::readGenome() {
     auto& p = params_;
     frond::Genome g;
     g.seed = uint32_t(ival(p.seed));
+    g.baseSeed = uint32_t(ival(p.baseSeed));
     g.split = ival(p.split);
     g.depth = ival(p.depth);
     g.branch = val(p.branch);
@@ -680,6 +767,7 @@ void PluginProcessor::writeGenome(const frond::Genome& g) {
     auto& p = params_;
     auto set = [](RangedAudioParameter& param, float v) { setParam(param, param.convertTo0to1(v)); };
     set(p.seed, float(g.seed));
+    if (g.baseSeed != 0) set(p.baseSeed, float(g.baseSeed));  // 0: an undo saved before it was kept
     set(p.split, float(g.split));
     set(p.depth, float(g.depth));
     set(p.branch, g.branch);
@@ -695,7 +783,8 @@ void PluginProcessor::doMutate() {
     std::lock_guard<std::mutex> l(undoLock_);
     const frond::Genome now = readGenome();
     undo_.push(now);
-    writeGenome(frond::mutate(now, val(params_.mutAmt), frond::mixKey(now.seed, ++mutations_, uint32_t(Time::getMillisecondCounter()))));
+    writeGenome(frond::mutate(now, val(params_.mutAmt), frond::mixKey(now.seed, ++mutations_, uint32_t(Time::getMillisecondCounter())),
+                              grows_.load(std::memory_order_relaxed)));
     uiUndo_.store(undo_.size());
 }
 
@@ -773,8 +862,8 @@ void PluginProcessor::writeDebugState() {
 
 // ---- audio ----
 
-frond::Settings PluginProcessor::buildSettings(float speedCv, float branchCv, float depthCv, float rotateCv,
-                                               float fxCv) {
+frond::Settings PluginProcessor::buildSettings(const Cv& cv) {
+    const float speedCv = cv.speed, branchCv = cv.branch, depthCv = cv.depth, rotateCv = cv.rotate, fxCv = cv.fx;
     auto& p = params_;
     frond::Settings s;
     s.kick = { ival(p.kHits), ival(p.kRot), val(p.kChance), ival(p.kAnchor) == 1, val(p.kDrift), val(p.kVel), ival(p.kLen) };
@@ -840,6 +929,40 @@ frond::Settings PluginProcessor::buildSettings(float speedCv, float branchCv, fl
         sl.ctrl = val(*sp.ctrl);
         sl.level = val(*sp.level);
     }
+    // Frond 2
+    s.growth = val(p.growth);
+    s.gravity = val(p.gravity);
+    s.offGrid = val(p.offGrid);
+    s.density = val(p.gDensity);
+    s.form = frond::BaseForm(jlimit(0, int(frond::FORM_COUNT) - 1, ival(p.form)));
+    s.clusterRate = val(p.clRate);
+    s.clump = val(p.clump);
+    s.kickShare = val(p.kShare);
+    s.shape = frond::Shape(jlimit(0, int(frond::SHAPE_COUNT) - 1, ival(p.shape)));
+    s.cascade = val(p.cascade);
+    s.energy = val(p.energy);
+    s.refill = val(p.refill);
+    s.generations = ival(p.gens);
+    s.mutation = val(p.mutation);
+    s.evolve = val(p.evolve);
+    s.driftRate = val(p.driftRate);
+    static constexpr int kSeasons[] = { 4, 8, 16, 32 };
+    s.phraseBars = kSeasons[jlimit(0, 3, ival(p.season))];
+    s.arc = val(p.arc);
+    // the macros, CV on top (5 V = the whole way)
+    frond::Macros m;
+    m.theme = frond::Theme(jlimit(0, int(frond::THEME_COUNT) - 1, ival(p.theme)));
+    m.density = val(p.mDensity);
+    m.wander = val(p.wander) + cv.wander;
+    m.sway = val(p.sway);
+    m.bloom = val(p.bloom) + cv.bloom;
+    m.contagion = val(p.contagion) + cv.contagion;
+    m.mutation = val(p.mMutation);
+    m.rust = val(p.rust);
+    m.weather = val(p.weather) + cv.weather;
+    m.room = val(p.room);
+    frond::applyMacros(s, m);
+    if (lockHeld_ && s.lockBars == 0) s.lockBars = 2;  // the Lock input / note
     return s;
 }
 
@@ -861,10 +984,23 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     auto cv = [&](int ch) { return isInputEnabled(unsigned(ch)) ? buffer.getSample(ch, 0) : 0.0f; };
     applyPendingKit();
     if (const int a = auditionSlot_.exchange(0)) engine_.audition(a - 1, 0.9f);
-    frond::Settings settings = buildSettings(cv(I_SPEED), cv(I_BRANCH), cv(I_DEPTH), cv(I_ROTATE), cv(I_FX));
+    Cv cvs;
+    cvs.speed = cv(I_SPEED);
+    cvs.branch = cv(I_BRANCH);
+    cvs.depth = cv(I_DEPTH);
+    cvs.rotate = cv(I_ROTATE);
+    cvs.fx = cv(I_FX);
+    cvs.wander = cv(I_WANDER);
+    cvs.bloom = cv(I_BLOOM);
+    cvs.contagion = cv(I_CONTAGION);
+    cvs.weather = cv(I_WEATHER);
+    frond::Settings settings = buildSettings(cvs);
     const drumio::Settings io = params_.io.read(params_.run.getValue() > 0.5f);
     settings.pattern = drumio::patternPlays(io.mode);  // Triggers mode: kick, snare and grid roots rest
     engine_.set(settings);
+    grows_.store(settings.growth > 0.0f || settings.form == frond::FORM_CLUSTERS || settings.evolve > 0.0f,
+                 std::memory_order_relaxed);
+    if (fillRequest_.exchange(false)) engine_.fillNow(1.0f);
 
     // drumio: what the clock, MIDI, the inputs and the buttons do in this block, in time order.
     // Every input is read here, before anything is written to the shared buffer.
@@ -878,6 +1014,8 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     in.voice[V_BURST] = input(I_SPAWN);
     in.control[CTL_GATE] = input(I_GATE);
     in.control[CTL_MUTATE] = input(I_MUTATE);
+    in.control[CTL_FILL] = input(I_FILL);
+    in.control[CTL_LOCK] = input(I_LOCK);
     io_.process(io, in, sz);
     const drumio::ClockState& clock = io_.clock();
     engine_.setLocked(clock.locked());  // an outside clock leads: the engine follows its pulses
@@ -907,6 +1045,9 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             u.level = hit.level;
             u.fx = hit.fx;
             u.slot = hit.slot;
+            u.gen = hit.gen;
+            u.row = hit.row;
+            u.parentRow = hit.parentRow;
         }
         uiHitWrite_.store(uw, std::memory_order_release);
     };
@@ -926,9 +1067,12 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
                 if (e.index == CTL_GATE) {
                     gateHeld_ = e.type == E::CONTROL_ON;
                     setGate();
+                } else if (e.index == CTL_LOCK) {
+                    lockHeld_ = e.type == E::CONTROL_ON;  // takes hold from the next block (a bar line decides)
                 } else if (e.type == E::CONTROL_ON) {
                     if (e.index == CTL_MUTATE) mutateRequest_.store(true);
                     if (e.index == CTL_UNDO) undoRequest_.store(true);
+                    if (e.index == CTL_FILL) engine_.fillNow(e.velocity > 0.0f ? e.velocity : 1.0f);
                 }
                 break;
             case E::PULSE: engine_.clockPulse(e.steps); break;
@@ -1004,6 +1148,26 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     uiKicks_.store(uint32_t(engine_.totalHits(frond::HIT_KICK)), std::memory_order_relaxed);
     uiSnares_.store(uint32_t(engine_.totalHits(frond::HIT_SNARE)), std::memory_order_relaxed);
     uiFractal_.store(uint32_t(engine_.totalHits(frond::HIT_FRACTAL)), std::memory_order_relaxed);
+    const frond::Engine::Phase& ph = engine_.phase();
+    const frond::Settings& ev = engine_.evolved();
+    uiEvolving_.store(settings.evolve > 0.0f, std::memory_order_relaxed);
+    uiBreak_.store(ph.breakdown, std::memory_order_relaxed);
+    uiFill_.store(ph.fill, std::memory_order_relaxed);
+    uiKickOut_.store(ph.kickOut, std::memory_order_relaxed);
+    uiPhraseBar_.store(ph.phraseBar, std::memory_order_relaxed);
+    uiPhraseBars_.store(ph.phraseBars, std::memory_order_relaxed);
+    uiIntensity_.store(ph.intensity, std::memory_order_relaxed);
+    // the grown bar's cells (a frame racing this can draw a stale cell)
+    int leaves = 0;
+    if (settings.pattern && ev.form == frond::FORM_GRID && ev.growth > 0.0f) {
+        const frond::GrownBar& gb = engine_.grownBar();
+        leaves = std::min(gb.leafCount(), kUiLeaves);
+        for (int i = 0; i < leaves; ++i) {
+            const frond::GrowLeaf& l = gb.leaf(i);
+            uiLeaves_[size_t(i)] = { float(l.pos + l.shift), float(l.len), l.depth, l.hits };
+        }
+    }
+    uiLeafCount_.store(leaves, std::memory_order_release);
 }
 
 AudioProcessorEditor* PluginProcessor::createEditor() {

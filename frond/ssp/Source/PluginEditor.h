@@ -32,6 +32,7 @@ private:
     bool builtForGpu_ = false, glSeen_ = false;
     PluginProcessor& processor_;
     std::vector<PluginProcessor::UiHit> hits_ = std::vector<PluginProcessor::UiHit>(PluginProcessor::kUiHits);
+    std::vector<PluginProcessor::UiLeaf> leaves_ = std::vector<PluginProcessor::UiLeaf>(PluginProcessor::kUiLeaves);
     uint32_t lastBlocks_ = 0;
     double lastBlocksChange_ = 0;  // ms; audio counts as stopped after 500 ms without a block
 };

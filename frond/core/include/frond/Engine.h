@@ -2,8 +2,9 @@
 // engine runs on the SSP, in the desktop tests and in the offline renderer.
 //
 // Two layers:
-//   base     kick and snare, each a Euclidean pattern over 16 steps, thinned by chance and pushed
-//            early/late by drift.
+//   base     kick and snare, each a Euclidean pattern over 16 steps (the theme), thinned by chance
+//            and pushed early/late by drift. With Growth above 0 the bar grows instead: the theme
+//            as a tree of cells that rewrites itself bar by bar (Grow.h).
 //   fractal  bursts. A burst has a root (a kick or snare hit by default, so bursts answer the base)
 //            and a span of time. The span is split into 2, 3 or 5 parts, each part is kept by
 //            chance (branch) and split again, down to `depth` levels. Every kept part is a hit;
@@ -14,7 +15,8 @@
 // speed / samplesPerStep per sample. Base hits are planned one step ahead (drift can be early).
 //
 // Dice: every decision comes from kette::Rng seeded from (seed, bar, step, salt), so a bar plays
-// the same way every time it comes round. Lock wraps the bar number, so the loop repeats exactly.
+// the same way every time it comes round. Lock loops the bar number over the last 1..8 bars
+// (those you just heard), so the loop repeats exactly.
 //
 // Real-time rules (as in Surge and Hypha): no allocation, no locks, no I/O after construction.
 #pragma once
@@ -25,6 +27,7 @@
 
 #include "kette/Engine.h"  // kette::Rng
 #include "kette/Kit.h"     // kette::Sample (kit samples; milestone 5 loads them)
+#include "frond/Grow.h"    // the grown rhythm
 
 namespace frond {
 
@@ -65,6 +68,14 @@ enum GateMode : uint8_t { GATE_HOLD, GATE_TOGGLE, GATE_SPAWN, GATE_DUCK };
 enum Quantise : uint8_t { Q_OFF, Q_BEAT, Q_BAR };
 enum RootAngle : uint8_t { ROOT_FRONT_BACK, ROOT_RANDOM };
 enum HitKind : uint8_t { HIT_KICK, HIT_SNARE, HIT_FRACTAL };
+// How kick and snare are made: the grid (Euclidean theme, grown with Growth) or clusters
+// (clumps of hits with silences between, no beat skeleton; the clock sets the average rate).
+enum BaseForm : uint8_t { FORM_GRID, FORM_CLUSTERS, FORM_COUNT };
+// What a burst is: the fractal tree, or one recognisable gesture. Mixed: each burst rolls one.
+enum Shape : uint8_t { SHAPE_TREE, SHAPE_BOUNCE, SHAPE_STUTTER, SHAPE_SCATTER, SHAPE_RUSH, SHAPE_FALL, SHAPE_MIXED,
+                       SHAPE_COUNT };
+const char* formName(BaseForm f);
+const char* shapeName(Shape s);
 
 const char* sourceName(Source s);
 
@@ -91,11 +102,36 @@ struct Settings {
     Drum kick{ 4, 0, 0.7f, true, 4.0f, 0.2f, 16 };
     Drum snare{ 2, 4, 0.85f, true, 6.0f, 0.25f, 16 };
     float baseSwing = 0.0f;     // 0..0.6 of a step: every second 16th of kick and snare comes late
+    // grown rhythm: the bar rewrites itself (Grow.h). growth 0 = the theme every bar.
+    float growth = 0.0f;        // 0..8 rules per bar
+    float gravity = 0.3f;       // 0..1: wanders far (memory 32 bars) .. stays home (1 bar)
+    float offGrid = 0.3f;       // 0..1: odd splits (3, 5) and pushed hits
+    float density = 0.5f;       // 0..1: grown bars thin out .. fill up
+    BaseForm form = FORM_GRID;
+    // clusters: how many hits a bar on average, how they clump, how many are kicks
+    float clusterRate = 8.0f;   // 1..32 hits per bar
+    float clump = 0.5f;         // 0..1: single scattered hits .. big tight clumps, long silences
+    float kickShare = 0.5f;     // 0..1: all snares .. all kicks (a clump's first hit leans kick)
 
     // bursts
     Spawn spawn = SPAWN_KICK_SNARE;
     float span = 4.0f;          // steps: 0.5 .. 32
     Split split = SPLIT_MIXED;
+    Shape shape = SHAPE_TREE;   // the tree, or a gesture per burst (see grow)
+    // cascades: burst hits seed smaller bursts, paid from an energy pool that refills per bar
+    float cascade = 0.0f;       // 0..1: chance (x the hit's velocity) a hit seeds a burst
+    float energy = 0.5f;        // 0..1: the pool, 8 .. 128 hits
+    float refill = 0.5f;        // 0..1 of the pool back per bar
+    int generations = 3;        // 1..4: a lineage's bursts, the first included
+    // inheritance: a branch passes its voice, pitch, effect colour (and a gesture its shape) on;
+    // each child changes one of them with this chance. 1 = every tree hit rolls its own (as before).
+    float mutation = 1.0f;
+    // evolve: Frond changes by itself over minutes (0 = off). Drift: slow random walks around the
+    // knobs (growth, bursts, cascade, effects, room); phrases: build, peak, breakdown and a fill.
+    float evolve = 0.0f;        // 0..1: how far the walks go, and how much of Arc is heard
+    float driftRate = 1.0f;     // 0.25..4: walk periods are 8..64 bars divided by this
+    int phraseBars = 8;         // 4, 8, 16 or 32
+    float arc = 0.5f;           // 0..1: how deep build, breakdown and fill go
     int depth = 4;              // 1..kMaxDepth
     float branch = 0.6f;        // 0..1, chance a part is kept
     bool leavesOnly = false;    // only the deepest level sounds
@@ -172,6 +208,10 @@ struct Hit {
     double nodePos = 0.0;    // where its part of the tree starts (before swing / jitter)
     double parentPos = 0.0;  // where its parent part starts (level 1: the root)
     uint8_t fx = 0;          // FX_* bits it rolled
+    uint8_t gen = 0;         // cascade generation: 0 = the first burst of a lineage
+    // for drawing a lineage as one growing network: a hit's row counts on from the hit that
+    // seeded its burst (a cascade grows on above it), and the row of the part it comes from
+    uint8_t row = 0, parentRow = 0;
 };
 
 enum FxBit : uint8_t { FX_CRUSH = 1, FX_DECIMATE = 2, FX_DRIVE = 4, FX_FILTER = 8, FX_THROW = 16 };
@@ -200,6 +240,8 @@ public:
     void reset();               // back to bar 1, step 1
     void gate(bool high);
     void spawnNow(float velocity = 1.0f, float semis = 0.0f);  // a burst right now (gate, SPAWN button)
+    // a fill right now (Fill input / note): the pool full, a bar of strong cascades, and a burst
+    void fillNow(float velocity = 1.0f);
     // One slot on its own, in the middle of the room (kit browser, printing kits). fxKey 0 = dry,
     // else the slot's hit rolls effects from these dice. Plays even when the bursts are off.
     void audition(int slot, float velocity, uint32_t fxKey = 0);
@@ -219,11 +261,22 @@ public:
     int64_t bar() const { return pos_ >= 0 ? int64_t(pos_) / kStepsPerBar : 0; }
     float rotation() const { return rotation_; }  // turns
     const Hit* hits() const { return hitLog_.data(); }
+    // Evolve: where the phrase is, and the settings as evolved for the bar being planned.
+    struct Phase {
+        int64_t evoBar = 0;     // the evolve clock: stands still under Lock
+        int phraseBar = 0;      // 0 .. phraseBars-1
+        int phraseBars = 8;
+        float intensity = 0.0f; // -1 (breakdown) .. 1 (peak, fill)
+        bool breakdown = false, fill = false, kickOut = false;
+    };
+    const Phase& phase() const { return phase_; }
+    const Settings& evolved() const { return s_; }
     int hitCount() const { return hitCount_; }
     uint64_t totalHits(HitKind k) const { return totals_[k]; }
     int activeFractalVoices() const;
     int pendingEvents() const { return eventCount_; }
     int lastBurstSize() const { return lastBurstSize_; }
+    const GrownBar& grownBar() const { return grown_; }  // the last bar grown (tests, screen)
 
 private:
     struct Event {
@@ -232,6 +285,10 @@ private:
         uint8_t slot = 0, level = 0;
         float velocity = 0.0f, pitch = 0.0f, angle = 0.0f, dist = 0.0f, decayScale = 1.0f;
         uint32_t key = 0;  // base hits: dice key for the burst they may spawn; fractal hits: effects
+        uint32_t fxKey = 0;  // gestures: one effect roll for all their hits (0 = use key)
+        bool noBurst = false;  // base hits: grows no burst (the later hits of a cluster)
+        uint8_t gen = 0;       // fractal hits: cascade generation
+        uint8_t row = 0, parentRow = 0;  // fractal hits: for drawing (see Hit)
         double nodeT = 0.0, parentT = 0.0;  // fractal hits: tree part starts, for drawing
         bool audition = false;
     };
@@ -275,12 +332,52 @@ private:
     void startVoice(Voice& v, int slot, float velocity, float pitch, float decayScale, uint32_t dice);
     uint8_t rollFx(Voice& v, uint32_t key, int level);
     double posAt(double t) const { return pos_ + (t - time_) / samplesPerBaseStep(); }
+    void planGrown(int64_t step, uint32_t eb, double sps);
+    void planClusters(int64_t step, uint32_t eb, double sps);
+    // A burst to grow: where, how big, which generation, and what it inherited.
+    struct Gene {
+        uint8_t slot = kFirstFractalSlot;
+        float pitch = 0.0f;  // semitones on top
+        uint32_t fxKey = 0;
+        Shape shape = SHAPE_TREE;
+    };
+    struct Burst {
+        double t = 0.0;
+        float angle = 0.0f, velocity = 1.0f, semis = 0.0f, span = 4.0f;  // span in steps
+        uint32_t key = 0;
+        int depth = 4, gen = 0;
+        Gene gene;
+        int row0 = 0;           // drawing: the seeding hit's row (0: the root on the base line)
+        double rootNodeT = -1;  // drawing: the seeding hit's part (-1: the burst's own start)
+    };
+    void applyEvolve(int64_t evoBar);
+    void barLine(int64_t bar);  // evolve and the pool, at every bar line of the transport
+    void freeBarLine();         // the same while stopped (outside triggers only), a bar per bar of time
+    double freeSamples_ = 0.0, fillUntil_ = -1.0;
+    float walk(uint32_t target, int64_t evoBar) const;
+    Settings base_;  // as set(); s_ is base_ evolved for the bar
+    Phase phase_;
+    int64_t evoClock_ = 0, evoPos_ = 0, lockEvoBase_ = 0, lastPlanBar_ = 0;
+    void tree(const Burst& b);
+    void gesture(const Burst& b);
+    void cascadeFrom(const Burst& b, const Event& hit);
+    Gene mutate(Gene g, kette::Rng& r) const;
+    double poolCap() const { return 8.0 + 120.0 * double(s_.energy); }
+    static constexpr int kCascadeQueue = 32;
+    std::array<Burst, kCascadeQueue> cascadeQueue_{};
+    int cascadeCount_ = 0;
+    int lineageHits_ = 0;
+    double pool_ = 64.0, savedPool_ = 0.0;
+    bool poolSaved_ = false;
     void renderVoices(float* const* out, int offset, int n);
     void setGains(float* g, float angleTurns, float dist) const;
     Hit* logHit(int offset, HitKind kind, int slot, int level, float vel, float angle, float dist);
     double samplesPerBaseStep() const;
     double samplesPerBurstStep() const;
     uint32_t effectiveBar(int64_t step) const;
+    int64_t lockStart_ = 0;  // the first bar of the locked loop
+    int lastLock_ = 0;
+    GrownBar grown_;
     void setFractalOn(bool on);
 
     float sr_ = 48000.0f;

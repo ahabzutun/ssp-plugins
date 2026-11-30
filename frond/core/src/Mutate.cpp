@@ -10,18 +10,24 @@
 namespace frond {
 
 bool Genome::operator==(const Genome& o) const {
-    return seed == o.seed && split == o.split && depth == o.depth && branch == o.branch && lean == o.lean
+    return seed == o.seed && baseSeed == o.baseSeed && split == o.split && depth == o.depth && branch == o.branch && lean == o.lean
            && ratio == o.ratio && crushChance == o.crushChance && decimateChance == o.decimateChance
            && driveChance == o.driveChance && filterChance == o.filterChance;
 }
 
-Genome mutate(const Genome& g, float amount, uint32_t key) {
+Genome mutate(const Genome& g, float amount, uint32_t key, bool newBaseSeed) {
     kette::Rng r;
     r.seed(mixKey(key, g.seed, 0x3077u));
     auto bi = [&] { return r.uniform() * 2.0f - 1.0f; };
     Genome m = g;
     m.seed = 1u + r.next() % 9999u;
     if (m.seed == g.seed) m.seed = m.seed % 9999u + 1u;
+    if (newBaseSeed) {
+        kette::Rng b;  // own dice: the rest of a mutation stays as it was
+        b.seed(mixKey(key, g.baseSeed, 0xBA5Eu));
+        m.baseSeed = 1u + b.next() % 9999u;
+        if (m.baseSeed == g.baseSeed) m.baseSeed = m.baseSeed % 9999u + 1u;
+    }
     const float a = std::clamp(amount, 0.0f, 1.0f);
     if (a <= 0.0f) return m;
     if (r.uniform() < 0.5f * a) m.split = int(r.next() % 4u);
@@ -53,9 +59,9 @@ std::string UndoStack::serialise() const {
     for (int i = 0; i < count_; ++i) {
         const Genome& g = ring_[size_t((head_ - count_ + i + 2 * kUndo) % kUndo)];
         char buf[200];
-        std::snprintf(buf, sizeof buf, "%u,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f;", g.seed, g.split, g.depth,
+        std::snprintf(buf, sizeof buf, "%u,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%u;", g.seed, g.split, g.depth,
                       double(g.branch), double(g.lean), double(g.ratio), double(g.crushChance),
-                      double(g.decimateChance), double(g.driveChance), double(g.filterChance));
+                      double(g.decimateChance), double(g.driveChance), double(g.filterChance), g.baseSeed);
         o << buf;
     }
     return o.str();
@@ -67,11 +73,13 @@ void UndoStack::deserialise(const std::string& s) {
     std::string item;
     while (std::getline(in, item, ';')) {
         Genome g;
-        unsigned seed = 1;
-        if (std::sscanf(item.c_str(), "%u,%d,%d,%f,%f,%f,%f,%f,%f,%f", &seed, &g.split, &g.depth, &g.branch, &g.lean,
-                        &g.ratio, &g.crushChance, &g.decimateChance, &g.driveChance, &g.filterChance)
-            == 10) {
+        unsigned seed = 1, base = 0;
+        const int n = std::sscanf(item.c_str(), "%u,%d,%d,%f,%f,%f,%f,%f,%f,%f,%u", &seed, &g.split, &g.depth, &g.branch,
+                                  &g.lean, &g.ratio, &g.crushChance, &g.decimateChance, &g.driveChance,
+                                  &g.filterChance, &base);
+        if (n >= 10) {  // 10: saved before the base seed was kept (0: leave it as it is)
             g.seed = seed;
+            g.baseSeed = n == 11 ? base : 0;
             push(g);
         }
     }
