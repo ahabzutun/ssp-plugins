@@ -293,6 +293,10 @@ public:
     void stop() { io_.stopNow(); }  // STOP (left arrow): stops dead
     // screen: touch /tmp/frond-nogl on the SSP to draw without the GPU (checked every 2 s)
     bool cpuDrawing() const { return noGl_.load(std::memory_order_relaxed); }
+    // touch /tmp/frond-shot on the SSP: the next GPU frame is saved to /tmp/frond-shot.ppm
+    bool takeShotRequest() { return shot_.exchange(false, std::memory_order_relaxed); }
+    // touch /tmp/frond-reload: the shaders are built again (from /tmp/frond.vert / .frag if there)
+    bool takeReloadRequest() { return reload_.exchange(false, std::memory_order_relaxed); }
     void reportRender(float ms) {  // the whole software repaint, framework included
         uiRenderMs_.store(uiRenderMs_.load(std::memory_order_relaxed) * 0.9f + ms * 0.1f, std::memory_order_relaxed);
     }
@@ -397,7 +401,7 @@ private:
     // to the UI / diagnostics
     std::atomic<bool> uiRunning_{ false }, uiWantRun_{ false }, uiFractalOn_{ true }, uiGate_{ false };
     std::atomic<bool> uiWaiting_{ false }, uiLocked_{ false };
-    std::atomic<bool> noGl_{ false }, uiGpu_{ false };
+    std::atomic<bool> noGl_{ false }, uiGpu_{ false }, shot_{ false }, reload_{ false };
     std::atomic<float> uiDrawMs_{ 0.0f }, uiRenderMs_{ 0.0f };
     std::atomic<uint32_t> uiFrames_{ 0 };
     std::atomic<double> uiPos_{ 0.0 };

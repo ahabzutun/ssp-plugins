@@ -123,6 +123,18 @@ void MainView::drawView(Graphics& g) {
     const bool gpu = glSeen_ && !gl_.failed() && !processor_.cpuDrawing();
     if (t0 - lastBuild_ >= 45.0 || gpu != builtForGpu_) {
         const int n = processor_.copyUiHits(hits_.data(), kDrawHits);
+        buildNow_ = now();
+        engineAt_ = u.seconds;
+        // the playhead's speed, for the shader to carry it on between builds
+        const float dt = buildNow_ - lastPosT_;
+        if (!u.running) {
+            stepsPerSecond_ = 0.0f;
+        } else if (dt > 0.02f && dt < 0.5f && u.pos > lastPos_ && u.pos - lastPos_ < 8.0) {
+            const float measured = float((u.pos - lastPos_) / double(dt));
+            stepsPerSecond_ = stepsPerSecond_ <= 0.0f ? measured : stepsPerSecond_ * 0.8f + measured * 0.2f;
+        }
+        lastPos_ = u.pos;
+        lastPosT_ = buildNow_;
         geo_.clear();
         buildBar(u, n);
         buildRoom(u, n);
@@ -162,12 +174,20 @@ void MainView::drawGL(int width, int height) {
     // the editor is 1600 x 480; draw between the title line and the parameter row, left of the
     // SSP's menu column
     static const int clip[4] = { 0, 38, 1528, 376 - 38 };
-    if (builtForGpu_) gl_.draw(geo_, 1600, 480, clip, width, height);
+    if (!builtForGpu_) return;
+    if (processor_.takeReloadRequest()) gl_.reloadShaders();
+    gl_.draw(geo_, 1600, 480, clip, width, height, now(), float(kBarX), float(kBarW));
+    if (processor_.takeShotRequest()) {
+        FrondGL::capture(width, height, "/tmp/frond-shot.ppm");
+        gl_.writeLog("/tmp/frond-gl.txt", now());
+    }
 }
 
-// Software fallback: the GPU geometry, painted with JUCE (only when there is no GPU pass). The
-// triangles of one shape share a colour, so runs of the same colour are filled as one path.
+// Software fallback: the GPU geometry, painted with JUCE (only when there is no GPU pass), as it
+// stands once grown: no animation, hard edges. Runs of triangles of one colour are filled as one
+// path; a node or glow quad (found by its first triangle) is a circle.
 void MainView::paintGeometry(Graphics& g) {
+    constexpr int S = GLGeometry::kStride;
     auto colour = [](const float* v) { return Colour::fromFloatRGBA(v[2], v[3], v[4], v[5]); };
     const auto& t = geo_.tris;
     Path p;
@@ -178,19 +198,35 @@ void MainView::paintGeometry(Graphics& g) {
         g.fillPath(p);
         p.clear();
     };
-    for (size_t i = 0; i + 18 <= t.size(); i += 18) {
-        const Colour c = colour(&t[i]);
+    for (size_t i = 0; i + 3 * S <= t.size(); i += 3 * S) {
+        const float* v0 = &t[i];
+        const float* v1 = v0 + S;
+        const float* v2 = v1 + S;
+        const int mode = int(v0[9] + 0.5f);
+        if (mode == GLGeometry::NODE || mode == GLGeometry::GLOW) {
+            if (!(v0[6] < 0.0f && v1[6] > 0.0f && v1[7] < 0.0f)) continue;  // the quad's second triangle
+            flush();
+            const float cx = 0.5f * (v0[0] + v2[0]), cy = 0.5f * (v0[1] + v2[1]);
+            const float r = 0.5f * (v2[0] - v0[0]) / v2[6] * (mode == GLGeometry::GLOW ? 0.6f : 1.0f);
+            g.setColour(colour(v0).withMultipliedAlpha(mode == GLGeometry::GLOW ? 0.6f : 1.0f));
+            g.fillEllipse(cx - r, cy - r, 2.0f * r, 2.0f * r);
+            continue;
+        }
+        const Colour c = colour(v0);
         if (c != run) {
             flush();
             run = c;
         }
-        p.addTriangle(t[i], t[i + 1], t[i + 6], t[i + 7], t[i + 12], t[i + 13]);
+        if (mode == GLGeometry::SWEEP)  // at its left edge plus v (see GLGeometry::sweep)
+            p.addTriangle(v0[0] + v0[7], v0[1], v1[0] + v1[7], v1[1], v2[0] + v2[7], v2[1]);
+        else
+            p.addTriangle(v0[0], v0[1], v1[0], v1[1], v2[0], v2[1]);
     }
     flush();
     const auto& l = geo_.lines;
-    for (size_t i = 0; i + 12 <= l.size(); i += 12) {
+    for (size_t i = 0; i + 2 * S <= l.size(); i += 2 * S) {
         g.setColour(colour(&l[i]));
-        g.drawLine(l[i], l[i + 1], l[i + 6], l[i + 7], 1.0f);
+        g.drawLine(l[i], l[i + 1], l[i + S], l[i + S + 1], 1.0f);
     }
 }
 
@@ -235,8 +271,9 @@ void MainView::buildBar(const PluginProcessor::UiState& u, int n) {
             const bool kick = h.kind == frond::HIT_KICK;
             const Colour c = kick ? kText : kColour.brighter(0.3f);
             const float y = float(kBaseY + (kick ? 9 : 23)), r = 2.5f + 4.0f * h.velocity;
-            G.disc(x, y, r * 2.4f, c, alpha * 0.12f);
-            G.disc(x, y, r, c, alpha);
+            const float born = birthOf(h.t);
+            G.glow(x, y, r * 3.2f, c, alpha * 0.35f, born);
+            G.node(x, y, r, c, alpha, born);
             continue;
         }
         const int row = std::max<int>(1, h.row ? h.row : h.level);
@@ -244,22 +281,25 @@ void MainView::buildBar(const PluginProcessor::UiState& u, int n) {
         const float xn = xOf(h.nodePos), yn = yAt(h.nodePos, row);
         const float xp = xOf(h.parentPos), yp = yAt(h.parentPos, prow);
         const Colour gc = genColour(h.gen);
+        const float born = birthOf(h.t);
         if (age < bar * 0.6 && xn >= xp - 1.0f && h.nodePos - h.parentPos < bar)
-            G.strand(xp, yp, xn, yn, widthAt(prow), widthAt(row), gc, alpha * strandAlpha, hashOf(h.nodePos, row));
-        if (std::fabs(x - xn) > 1.5f) G.line(xn, yn, x, yn, gc, alpha * strandAlpha * 0.6f);  // its swing and jitter
+            G.strand(xp, yp, xn, yn, widthAt(prow), widthAt(row), gc, alpha * strandAlpha, hashOf(h.nodePos, row),
+                     born - 0.16f);  // it reaches its node as the hit sounds
+        if (std::fabs(x - xn) > 1.5f)  // its swing and jitter
+            G.strand(xn, yn, x, yn, widthAt(row), widthAt(row) * 0.8f, gc, alpha * strandAlpha * 0.6f, 3u, born - 0.05f);
         // fusing: the last close node of the same voice
         const int slot = jlimit(0, frond::kSlots - 1, int(h.slot));
         if (const int j = lastOfSlot[slot]; j >= 0) {
             const auto& o = hits_[size_t(j)];
             const float xo = xOf(o.pos), yo = yAt(o.nodePos, std::max<int>(1, o.row ? o.row : o.level));
             if (std::fabs(xo - x) < 70.0f && std::fabs(yo - yn) < 45.0f && x > xo)
-                G.line(xo, yo, x, yn, gc, alpha * 0.22f);
+                G.strand(xo, yo, x, yn, 0.9f, 0.7f, gc, alpha * 0.3f, hashOf(h.pos, slot + 99), born);
         }
         lastOfSlot[slot] = i;
         const Colour c = fxColour(h.fx);
-        const float r = 1.8f + 3.8f * h.velocity * (age < 0.25 ? 1.6f : 1.0f);
-        G.disc(x, yn, r * 2.6f, c, alpha * 0.1f);  // its glow
-        G.disc(x, yn, r, c, alpha);
+        const float r = 1.8f + 3.8f * h.velocity;
+        G.glow(x, yn, r * 3.4f, c, alpha * 0.3f, born);
+        G.node(x, yn, r, c, alpha, born);
         if (h.fx & frond::FX_THROW) G.ring(x, yn, r + 3.0f, kText, alpha * 0.8f);
     }
 
@@ -285,9 +325,9 @@ void MainView::buildBar(const PluginProcessor::UiState& u, int n) {
         const int P = std::max(1, u.phraseBars);
         const float x0 = float(kBarX + kBarW + 30), w = 262.0f / float(P), y0 = float(kFy + 196);
         for (int k = 0; k < P; ++k) {
-            const bool now = k == u.phraseBar;
-            const Colour col = !now ? kDim : u.fill ? kAccent : u.breakdown ? Colour(0xffb07cff) : kColour;
-            G.rect(x0 + float(k) * w, y0, std::max(1.0f, w - 2.0f), 14.0f, col, now ? 0.95f : (k < u.phraseBar ? 0.55f : 0.25f));
+            const bool cur = k == u.phraseBar;
+            const Colour col = !cur ? kDim : u.fill ? kAccent : u.breakdown ? Colour(0xffb07cff) : kColour;
+            G.rect(x0 + float(k) * w, y0, std::max(1.0f, w - 2.0f), 14.0f, col, cur ? 0.95f : (k < u.phraseBar ? 0.55f : 0.25f));
         }
         // intensity, -1 .. 1, as a bar under the boxes
         const float iw = 131.0f * u.intensity;
@@ -295,7 +335,9 @@ void MainView::buildBar(const PluginProcessor::UiState& u, int n) {
     }
 
     // playhead
-    G.rect(xOf(u.pos) - 1.0f, float(kTopY), 2.0f, float(kBaseY + 30 - kTopY), u.running ? kAccent : kDim, 0.9f);
+    // (the shader carries it on between builds, at the speed measured over the last ones)
+    G.sweep(xOf(u.pos) - 1.0f, float(kTopY), 2.0f, float(kBaseY + 30 - kTopY), u.running ? kAccent : kDim, 0.9f,
+            buildNow_, stepsPerSecond_ * float(kBarW) / float(bar));
 
     // legend dots (their names are text, see drawLabels)
     const Colour legend[] = { kColour, fxColour(frond::FX_FILTER), fxColour(frond::FX_CRUSH),
@@ -316,10 +358,11 @@ void MainView::buildRoom(const PluginProcessor::UiState& u, int n) {
         const float a = 6.2831853f * h.angle, alpha = float(1.0 - age / 1.2);
         const float px = cx + std::sin(a) * h.dist * half, py = cy - std::cos(a) * h.dist * half;
         // a hypha out from the middle to where it sounded, then the node
-        G.strand(cx, cy, px, py, 1.6f, 0.5f, genColour(h.gen), alpha * 0.45f, hashOf(h.t * 50.0, h.slot));
+        const float born = birthOf(h.t);
+        G.strand(cx, cy, px, py, 1.6f, 0.5f, genColour(h.gen), alpha * 0.45f, hashOf(h.t * 50.0, h.slot), born - 0.16f);
         const float r = 1.6f + 3.4f * h.velocity;
-        G.disc(px, py, r * 2.4f, fxColour(h.fx), alpha * 0.12f);
-        G.disc(px, py, r, fxColour(h.fx), alpha);
+        G.glow(px, py, r * 3.0f, fxColour(h.fx), alpha * 0.3f, born);
+        G.node(px, py, r, fxColour(h.fx), alpha, born);
     }
     // the room's rotation: 0 = facing front (up)
     const float a = 6.2831853f * u.rotation;

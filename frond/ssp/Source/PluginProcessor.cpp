@@ -823,6 +823,16 @@ void PluginProcessor::midiFromXml(XmlElement* xml) {
 // every 2 s: diagnostics; if the MIDI input's id has gone (USB re-enumerated), reconnect by name
 void PluginProcessor::housekeeping() {
     noGl_.store(File("/tmp/frond-nogl").exists(), std::memory_order_relaxed);
+    const File reload("/tmp/frond-reload");
+    if (reload.exists()) {
+        reload.deleteFile();
+        reload_.store(true, std::memory_order_relaxed);
+    }
+    const File shot("/tmp/frond-shot");
+    if (shot.exists()) {
+        shot.deleteFile();
+        shot_.store(true, std::memory_order_relaxed);
+    }
     if (File("/tmp/frond-debug").exists()) writeDebugState();
     const String to = midiIn_.reconnect(String(getMidiInId()));
     if (to.isNotEmpty()) setMidiInDevice(to.toStdString());

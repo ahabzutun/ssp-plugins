@@ -161,6 +161,14 @@ dim ghost). Under the status, the **phrase**: a box per bar, the current one lit
 breakdown, orange on the fill), the bar below it the phrase's intensity, and its name (PEAK, BREAK,
 FILL).
 
+**Animation**: the GPU moves the picture at the screen's frame rate. A hypha grows out to its
+node just before the hit sounds, with a bright growing tip, and a pulse of light runs along it
+once it lands; the node pops in with a white-hot flash and settles to its effect colour; its glow
+flares and fades; glows add up like light, so busy clusters shine; every edge is soft
+(anti-aliased); the playhead sweeps on smoothly. The room view grows its threads the same way.
+Without the GPU (or with `/tmp/frond-nogl`) the same picture is painted in software, without
+animation.
+
 **Room** (bottom right): the room from above, front at the top. Every burst hit flashes where it
 sounded, on a thread out from the middle, and fades over about a second; the line shows the room's
 rotation.
@@ -558,14 +566,19 @@ these numbers are for this module alone, and steadier.
 - **A locked loop doesn't sound the same**: the room still turns over *Rotate bars*, and inputs or
   notes add hits. Set *Rotate bars* to the lock length.
 - **A CC jumps two parameters**: it is learned and also one of the fixed CCs: *Fixed CC* off.
-- **The screen feels slow on very dense settings**: the main view draws up to 640 recent hits
-  (`copyUiHits(..., 640)` in `ssp/Source/PluginEditor.cpp`); a lower number draws faster.
+- **The screen feels slow on very dense settings**: the main view draws up to 400 recent hits
+  (`kDrawHits` in `ssp/Source/PluginEditor.cpp`); a lower number draws faster.
+- **The main view draws wrongly** (blocks, missing threads): `touch /tmp/frond-nogl` switches to
+  the plain software drawing (no animation), `rm` it to go back to the GPU.
 
 **Diagnostics** (from a shell on the SSP):
 ```
 touch /tmp/frond-debug   # every 2 s: /tmp/frond-state.txt (transport, clock, inputs, MIDI, hits)
 rm /tmp/frond-debug      # stop
+touch /tmp/frond-shot    # the next GPU frame -> /tmp/frond-shot.ppm, what GL said -> /tmp/frond-gl.txt
+touch /tmp/frond-reload  # build the shaders again, from /tmp/frond.vert / /tmp/frond.frag if there
 ```
+(The `/tmp/frond-*` files are checked every 2 s.)
 
 ---
 

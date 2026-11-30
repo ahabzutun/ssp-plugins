@@ -28,6 +28,14 @@ private:
     void drawStatus(Graphics& g, const PluginProcessor::UiState& u);
     FrondGL gl_;
     GLGeometry geo_;
+    // the view's own clock (seconds), for the shaders' animation; engine time -> view time
+    const double clock0_ = Time::getMillisecondCounterHiRes();
+    float now() const { return float((Time::getMillisecondCounterHiRes() - clock0_) * 0.001); }
+    float buildNow_ = 0.0f;   // when the geometry was built
+    double engineAt_ = 0.0;   // the engine's seconds then
+    float birthOf(double engineSeconds) const { return buildNow_ - float(engineAt_ - engineSeconds); }
+    double lastPos_ = 0.0;    // the playhead's speed, steps per second, measured between builds
+    float lastPosT_ = 0.0f, stepsPerSecond_ = 0.0f;
     double lastGL_ = 0.0, lastBuild_ = 0.0;
     bool builtForGpu_ = false, glSeen_ = false;
     PluginProcessor& processor_;
