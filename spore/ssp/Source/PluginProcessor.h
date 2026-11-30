@@ -95,6 +95,8 @@ PARAMETER_ID(chord)
 PARAMETER_ID(chordtype)
 PARAMETER_ID(chordmode)
 PARAMETER_ID(chordroot)
+PARAMETER_ID(limiter)
+PARAMETER_ID(ceiling)
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -144,6 +146,7 @@ public:
         Parameter &saveBtn, &image, &notes;
         Parameter &formant, &shift, &contrast, &blur;
         Parameter &chord, &chordType, &chordMode, &chordRoot;
+        Parameter &limiter, &ceiling;
     } params_;
 
     static BusesProperties getBusesProperties() {
@@ -188,6 +191,7 @@ public:
         float chord = 0.0f;    // with the Chord input
         int chordType = 4;
         bool chordSplit = false;
+        float limiterDb = 0.0f;  // gain reduction, dB (<= 0), the most in the last few blocks
         float cutoffHz = 0.0f;
         std::array<float, spore::kLanes> fzF{}, fzA{}, fzB{};  // the frozen spectrum (amp 0 = none)
         float fundamental = 110.0f;

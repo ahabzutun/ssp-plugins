@@ -164,7 +164,9 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       chord(*apvt.getParameter(ID::chord)),
       chordType(*apvt.getParameter(ID::chordtype)),
       chordMode(*apvt.getParameter(ID::chordmode)),
-      chordRoot(*apvt.getParameter(ID::chordroot)) {
+      chordRoot(*apvt.getParameter(ID::chordroot)),
+      limiter(*apvt.getParameter(ID::limiter)),
+      ceiling(*apvt.getParameter(ID::ceiling)) {
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -191,7 +193,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     choice(ID::loop, "Loop", kLoopNames, 1);
     f(ID::slew, "Slew", 0.0f, 1.0f, 0.0f, 0.01f);
     f(ID::skew, "Skew", -1.0f, 1.0f, 0.0f, 0.01f);
-    f(ID::noise, "Noise", 0.0f, 2.0f, 1.0f, 0.01f);
+    f(ID::noise, "Noise", 0.0f, 2.0f, 1.0f, 0.005f);
     // gate
     f(ID::attack, "Attack s", 0.001f, 4.0f, 0.01f, 0.001f);
     f(ID::decay, "Decay s", 0.01f, 10.0f, 0.8f, 0.01f);
@@ -255,6 +257,8 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     }
     choice(ID::chordmode, "Mode", kChordModes, 0);
     params.add(std::make_unique<BaseIntParameter>(ID::chordroot, "Root st", -12, 12, 0));
+    choice(ID::limiter, "Limiter", kOffOn, 1);
+    f(ID::ceiling, "Ceiling dB", -24.0f, 0.0f, -6.0f, 0.5f);
     // Parameters added after the first release go HERE, at the end: the SSP stores MIDI mappings
     // by parameter position, so inserting one earlier moves every mapping after it.
     return params;
@@ -735,6 +739,8 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     s.chordType = jlimit(0, spore::kChordTypes - 1, int(val(params_.chordType) + 0.5f));
     s.chordMode = val(params_.chordMode) > 0.5f ? spore::ChordMode::Split : spore::ChordMode::Snap;
     s.chordRoot = int(std::lround(val(params_.chordRoot)));
+    s.limiter = val(params_.limiter) > 0.5f;
+    s.ceilingDb = val(params_.ceiling);
     s.filter = spore::Filter(jlimit(0, int(spore::Filter::Count) - 1, int(val(params_.filtMode) + 0.5f)));
     s.cutoff = val(params_.cutoff);
     s.slope = val(params_.slope);
@@ -878,6 +884,8 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             snap_.chord = s.chord;
             snap_.chordType = s.chordType;
             snap_.chordSplit = s.chordMode == spore::ChordMode::Split;
+            // the readout holds the most reduction for a moment, then follows the limiter back
+            snap_.limiterDb = std::min(engine_.limiterDb(), snap_.limiterDb * 0.97f);
             snap_.cutoffHz = cutoffHz;
             engine_.frozenSpectrum(snap_.fzF.data(), snap_.fzA.data(), snap_.fzB.data());
             snap_.fundamental = engine_.fundamental();

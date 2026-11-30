@@ -8,8 +8,8 @@ using bcontrol_type = ssp::ParamButton;
 
 namespace {
 
-const char* kPageNames[] = { "PLAY", "SPECTRUM", "SHAPE", "CHORD", "FILTER", "MAP", "GATE", "PULSE", "CLOCK", "SPACE", "ROOM", "MOD", "OUT" };
-constexpr int kPages = 13;
+const char* kPageNames[] = { "PLAY", "SPECTRUM", "SHAPE", "CHORD", "FILTER", "MAP", "GATE", "PULSE", "CLOCK", "SPACE", "ROOM", "MOD", "OUT", "LIMIT" };
+constexpr int kPages = 14;
 const char* kFilterShort[] = { "", "LP", "HP", "BP" };
 const char* kClockNames[] = { "INT", "CLOCK IN", "MIDI" };
 const char* kRateLabels[] = { "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2", "1/1", "2/1" };
@@ -50,7 +50,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     addParamPage(c(pr.formant, 0.1f, 0.01f), c(pr.shift, 0.05f, 0.01f), c(pr.contrast, 0.05f, 0.01f), c(pr.blur, 0.05f, 0.01f));
     addParamPage(c(pr.chord, 0.05f, 0.01f), c(pr.chordType, 1.0f, 1.0f), c(pr.chordMode, 1.0f, 1.0f), c(pr.chordRoot, 1.0f, 1.0f));
     addParamPage(c(pr.filtMode, 1.0f, 1.0f), c(pr.cutoff, 0.1f, 0.01f), c(pr.slope, 6.0f, 6.0f), c(pr.reso, 0.05f, 0.01f));
-    addParamPage(c(pr.loop, 1.0f, 1.0f), c(pr.slew, 0.05f, 0.01f), c(pr.skew, 0.05f, 0.01f), c(pr.noise, 0.05f, 0.01f));
+    addParamPage(c(pr.loop, 1.0f, 1.0f), c(pr.slew, 0.05f, 0.01f), c(pr.skew, 0.05f, 0.01f), c(pr.noise, 0.02f, 0.005f));
     addParamPage(c(pr.attack, 0.05f, 0.005f), c(pr.decay, 0.1f, 0.01f), c(pr.spread, 0.05f, 0.01f), c(pr.lpg, 1.0f, 1.0f));
     addParamPage(c(pr.pulseAmount, 0.05f, 0.01f), c(pr.center, 0.02f, 0.01f), c(pr.width, 0.02f, 0.01f), c(pr.rate, 1.0f, 1.0f));
     addParamPage(c(pr.bpm, 5.0f, 1.0f), c(pr.midiClk, 1.0f, 1.0f), c(pr.clockIn, 1.0f, 1.0f), c(pr.notes, 1.0f, 1.0f));
@@ -58,6 +58,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     addParamPage(c(pr.home, 1.0f, 1.0f), c(pr.distance, 0.05f, 0.01f), c(pr.doppler, 0.05f, 0.01f), c(pr.air, 0.05f, 0.01f));
     addParamPage(c(pr.modMode, 1.0f, 1.0f), c(pr.ratio, 0.25f, 0.01f), c(pr.index, 0.02f, 0.01f), c(pr.shimmer, 0.05f, 0.01f));
     addParamPage(c(pr.level, 0.05f, 0.01f), c(pr.drive, 0.05f, 0.01f), c(pr.seed, 1.0f, 1.0f), c(pr.image, 0.05f, 0.01f));
+    addParamPage(c(pr.limiter, 1.0f, 1.0f), c(pr.ceiling, 1.0f, 0.5f), nullptr, nullptr);
 
     auto b = [](RangedAudioParameter& param, Colour col, bool momentary) {
         return std::make_shared<bcontrol_type>(param, 24, col, Colours::black, momentary);
@@ -126,6 +127,13 @@ void MainView::drawView(Graphics& g) {
         g.drawText("CHORD " + String(spore::chordName(snap_.chordType)).toUpperCase() + (snap_.chordSplit ? " SPLIT " : " SNAP ") +
                        String(int(snap_.chord * 100.0f + 0.5f)) + "%",
                    kFx + 10, kFy + 34, 500, 26, Justification::left);
+        g.setFont(mono(24.0f));
+    }
+    if (snap_.limiterDb < -0.5f) {  // the limiter is working: how much
+        g.setColour(snap_.limiterDb < -6.0f ? kAccent : kColour);
+        g.setFont(mono(20.0f));
+        g.drawText("LIMIT " + String(snap_.limiterDb, 1) + " dB", kFx + kRoomW - 310, kFy + kFh - 32, 300, 26,
+                   Justification::right);
         g.setFont(mono(24.0f));
     }
     if (snap_.filter > 0) {  // the filter and where its cutoff sits now

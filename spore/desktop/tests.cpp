@@ -531,6 +531,51 @@ int main() {
         CHECK(std::abs(up[3].amp / upFlat[3].amp - 0.7071f) < 0.01f);
     });
 
+    test("limiter: nothing above the ceiling, whatever the settings", [&] {
+        for (float ceilingDb : {-6.0f, -12.0f, 0.0f}) {
+            Settings s;  // the loudest things at once: chord snap, contrast, resonance, level 1, drive
+            s.level = 1.0f;
+            s.chord = 1.0f;
+            s.chordType = 0;
+            s.contrast = 1.0f;
+            s.resonance = 1.0f;  // (no filter: the resonance alone does nothing; kept for the mix)
+            s.drive = 0.5f;
+            s.ceilingDb = ceilingDb;
+            Engine e = make(harmonic, s);
+            e.gate(true);
+            float most = 0.0f, peak = 0.0f;  // the largest reduction the limiter reported
+            double sum = 0.0;
+            std::vector<float> b0(100), b1(100), b2(100), b3(100);
+            float* out[4] = {b0.data(), b1.data(), b2.data(), b3.data()};
+            for (int k = 0; k < 960; ++k) {
+                e.render(out, 100);
+                most = std::min(most, e.limiterDb());
+                for (int j = 0; j < 100; ++j) {
+                    peak = std::max({peak, std::abs(b0[j]), std::abs(b1[j]), std::abs(b2[j]), std::abs(b3[j])});
+                    sum += double(b0[j]) * b0[j];
+                }
+            }
+            const float ceil = std::pow(10.0f, ceilingDb / 20.0f);
+            CHECK(peak <= ceil + 1e-6f);
+            CHECK(std::sqrt(sum / 96000.0) > 0.05 * ceil);  // turned down, not silenced
+            if (ceilingDb < 0.0f) CHECK(most < -1.0f);      // and it says so
+        }
+    });
+
+    test("limiter: below the ceiling the sound passes untouched, 1.5 ms later", [&] {
+        Settings s = still();
+        s.level = 0.05f;
+        Engine on = make(harmonic, s);
+        s.limiter = false;
+        Engine off = make(harmonic, s);
+        on.gate(true);
+        off.gate(true);
+        const Out a = run(on, 9600), b = run(off, 9600);
+        const size_t ahead = 72;  // 1.5 ms at 48 kHz
+        for (size_t k = 1000; k < 9600; k += 37) CHECK(a.ch[0][k] == b.ch[0][k - ahead]);
+        CHECK(on.limiterDb() == 0.0f);
+    });
+
     // ---- spectral shaping and chords ----
     auto shaped = [&](const std::function<void(Settings&)>& set) {
         Settings s = still();

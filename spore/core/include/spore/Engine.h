@@ -101,6 +101,8 @@ struct Settings {
     float level = 0.5f;
     float drive = 0.0f;  // 0..1, soft clip
     bool quad = true;    // false: stereo on outputs 1-2
+    bool limiter = true;     // a look-ahead limiter before the outputs (linked across all four)
+    float ceilingDb = -6.0f; // -24..0 dB of full scale (1.0 = 5 V): nothing louder comes out
     float image = 0.5f;  // 0..1: left/right timing cue, the far side hears a partial up to 0.7 ms later
     uint32_t seed = 1;
 };
@@ -137,6 +139,7 @@ public:
     float playhead() const { return head_[0]; }  // seconds since the gate (lane 0)
     bool gateHigh() const { return gate_; }
     bool frozen() const { return frozen_; }
+    float limiterDb() const { return limDb_; }  // gain reduction in the last render, dB (<= 0)
     // the captured partials (64 each; amplitude 0 = none), and putting a saved capture back (audio
     // thread; FREEZE must be on in the settings for it to play)
     void frozenSpectrum(float* freq, float* amp, float* bw) const;
@@ -186,6 +189,18 @@ private:
     std::array<float, kLanes> pc_{}, ps_{};             // timing cue: phase offset per side, cos / sin of half of it
     std::array<float, kLanes> shF_{}, shA_{};           // the shaped spectrum: frequency (Hz, before Doppler), level
     void shapeSpectrum(int live, float fund, float pitchMul);
+    // limiter: 1.5 ms look-ahead (delay lines), sliding minimum of the gain each sample needs,
+    // fast attack within the look-ahead, ~150 ms release
+    static constexpr int kLimBuf = 512;  // > look-ahead at up to 192 kHz
+    void limit(float* o0, float* o1, float* o2, float* o3, int n, float drivePre);
+    std::array<std::array<float, kLimBuf>, kOutputs> limDelay_{};
+    std::array<float, kLimBuf> limReq_{};
+    std::array<int64_t, kLimBuf> limQ_{};  // monotonic queue of sample indices (sliding minimum)
+    int limQHead_ = 0, limQSize_ = 0;
+    int64_t limN_ = 0;
+    int limAhead_ = 72;
+    float limGain_ = 1.0f, limAtk_ = 0.1f, limRel_ = 0.0001f, limDb_ = 0.0f;
+    float noiseSm_ = -1.0f, noiseK_ = 0.02f;  // Noise, squared and glided at control rate
     std::array<bool, kLanes> active_{};
     float fieldTime_ = 0.0f;
     // cached from the settings (set()): per lane and per frame constants

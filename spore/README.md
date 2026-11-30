@@ -90,6 +90,7 @@ encoder while turning for fine steps.
 | ROOM     | Home           | Distance     | Doppler     | Air        |
 | MOD      | Mod            | Ratio        | Index       | Shimmer    |
 | OUT      | Level          | Drive        | Seed        | Image      |
+| LIMIT    | Limiter        | Ceiling dB   |             |            |
 
 **PLAY**: what plays and how fast.
 - *Pitch* (±48 semitones) and *Fine* (±100 cents): added to V/Oct and MIDI notes. 0 = the map's own
@@ -147,7 +148,8 @@ A lowpass at 2–4 octaves is the quickest cure for harsh highs, especially on b
   high, then plays to the end.
 - *Slew*: smooths the steps of the map: 0 = as analysed, up = blurred, glassy.
 - *Skew*: high partials run faster (+) or slower (−) than low ones, so the sound smears in time.
-- *Noise*: scales each partial's noise band (0 = pure sines, 1 = as analysed, 2 = twice as noisy).
+- *Noise*: each partial's noise band (0 = pure sines, 1 = as analysed, 2 = noisier still). The noise
+  level follows the knob evenly (0.1 = a tenth of the analysed noise), and changes glide smoothly.
 
 **GATE**: how partials open and close. Gate, MIDI notes and the GATE button all open them.
 - *Attack*: time to open (s). *Decay*: time to fade to −60 dB after the gate falls (s).
@@ -218,12 +220,23 @@ wide and only shifts its balance as it turns.
   a living surface. Costs nothing extra.
 
 **OUT**:
-- *Level*: output level. A full map peaks around 0.8 at 0.5; above ±0.5 a soft clipper rounds it off.
-- *Drive*: pushes into the soft clipper.
+- *Level*: output level. A full map peaks around 0.8 at 0.5. With the limiter on, nothing passes the
+  ceiling however high Level goes; with it off, a soft clipper rounds off peaks above ±0.5.
+- *Drive*: saturation. With the limiter on it saturates just under the ceiling (louder and denser, but
+  never over it); with it off it pushes into the soft clipper.
 - *Seed*: the dice for random homes, drift and pulses: the same seed gives the same behaviour.
 - *Image*: how strongly timing places partials left and right. Besides being louder on the side it
   sits, a partial reaches that side earlier: up to 0.7 ms between left and right at 1, as between
   two ears. That is what makes positions and movement clear, in stereo especially. 0 = level only.
+
+**LIMIT**: a safety limiter on all four outputs, on by default, so a loud freeze, a big chord or a
+high Level can't hurt your ears or the modules after Spore.
+- *Limiter*: on/off. It looks 1.5 ms ahead and turns all outputs down together (the room image stays
+  put), then comes back over 150 ms. Below the ceiling the sound passes untouched, only 1.5 ms later.
+- *Ceiling dB*: the highest peak Spore sends, −24 to 0 dB (0 dB = full scale, ±5 V-ish on the SSP).
+  Default −6 dB leaves headroom for whatever follows (a compressor such as Thrum, a mixer).
+- While the limiter works, the room shows **LIMIT −x dB** (orange beyond −6 dB). If it is orange all
+  the time, turn *Level* down instead: a limiter working that hard flattens the dynamics.
 
 **Buttons**: **GATE** (held = gate high), **FREEZE** (see below), **RESET** (partials home), **STILL** (the partials stop moving in the room), **QUAD** (on =
 four outputs, off = stereo on Out 1 and 2), **PULSE** (pulses on), **SAVE** (the frozen spectrum as a map
@@ -378,6 +391,8 @@ these numbers are for this module alone, and steadier.
 - **Clicks with FM**: high Index with a high Ratio aliases; lower Index or Ratio.
 - **Pulses far too rare with MIDI clock**: set *MIDI clk* (CLOCK page) to what your source sends;
   most sequencers send 24 ppqn, Teletype's I2M.CLK one message per call.
+- **Too loud / distorted further down the chain**: check LIMIT is on and lower *Ceiling dB*; the
+  next module sees no peak above it. Distortion *in* Spore with the limiter on comes from *Drive*.
 - **A map does not load**: the bottom of the screen says why; the old map keeps playing.
 
 **Diagnostics** (from a shell on the SSP):

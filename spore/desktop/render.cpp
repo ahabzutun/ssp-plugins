@@ -61,6 +61,8 @@ static bool apply(spore::Settings& s, double& gateSeconds, double& pulseRate, co
     else if (key == "index") s.modIndex = v;
     else if (key == "shimmer") s.shimmer = v;
     else if (key == "image") s.image = v;
+    else if (key == "limiter") s.limiter = v != 0.0f;
+    else if (key == "ceiling") s.ceilingDb = v;
     else if (key == "formant") s.formant = v;
     else if (key == "shift") s.shift = v;
     else if (key == "contrast") s.contrast = v;

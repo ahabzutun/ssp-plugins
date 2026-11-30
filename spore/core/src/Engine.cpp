@@ -215,6 +215,45 @@ void Engine::shapeSpectrum(int live, float fund, float pitchMul) {
     }
 }
 
+// The output limiter. Each sample needs gain min(1, ceiling / peak of the four outputs); the
+// gain used for the sample leaving the delay is the smallest any of the next limAhead_ samples
+// needs (sliding minimum), reached by a fast one-pole and left by a slow one. So peaks are turned
+// down before they arrive instead of clipped. Drive then saturates under the ceiling, and a hard
+// clamp catches the last fraction of a dB the attack may leave.
+void Engine::limit(float* o0, float* o1, float* o2, float* o3, int n, float drivePre) {
+    float* ch[kOutputs] = { o0, o1, o2, o3 };
+    const float ceil = std::pow(10.0f, settings_.ceilingDb / 20.0f);
+    const bool drive = drivePre > 1.0f;
+    float minGain = 1.0f;
+    for (int j = 0; j < n; ++j) {
+        float peak = 0.0f;
+        for (int k = 0; k < kOutputs; ++k) peak = std::max(peak, std::fabs(ch[k][j]));
+        const float req = peak > ceil ? ceil / peak : 1.0f;
+        // sliding minimum over the last limAhead_ + 1 requests
+        while (limQSize_ > 0 && limReq_[size_t(limQ_[size_t((limQHead_ + limQSize_ - 1) % kLimBuf)] % kLimBuf)] >= req) --limQSize_;
+        limQ_[size_t((limQHead_ + limQSize_) % kLimBuf)] = limN_;
+        ++limQSize_;
+        limReq_[size_t(limN_ % kLimBuf)] = req;
+        while (limQ_[size_t(limQHead_)] <= limN_ - limAhead_ - 1) {
+            limQHead_ = (limQHead_ + 1) % kLimBuf;
+            --limQSize_;
+        }
+        const float target = limReq_[size_t(limQ_[size_t(limQHead_)] % kLimBuf)];
+        limGain_ += (target < limGain_ ? limAtk_ : limRel_) * (target - limGain_);
+        minGain = std::min(minGain, limGain_);
+        // delay by the look-ahead, apply the gain
+        const size_t w = size_t(limN_ % kLimBuf), r = size_t((limN_ - limAhead_ + kLimBuf * 64) % kLimBuf);
+        for (int k = 0; k < kOutputs; ++k) {
+            limDelay_[size_t(k)][w] = ch[k][j];
+            float y = limDelay_[size_t(k)][r] * limGain_;
+            if (drive) y = ceil * softClip(y / ceil * drivePre);
+            ch[k][j] = std::clamp(y, -ceil, ceil);
+        }
+        ++limN_;
+    }
+    limDb_ = std::min(limDb_, 20.0f * std::log10(std::max(minGain, 1e-4f)));
+}
+
 void Engine::prepare(float sampleRate) {
     sr_ = sampleRate > 0.0f ? sampleRate : 48000.0f;
     // noise band of each partial: uniform noise through a one-pole low-pass at ~400 Hz, scaled to
@@ -255,6 +294,18 @@ void Engine::prepare(float sampleRate) {
     ringRc_ = 1.0f;
     ringOn_ = false;
     frozen_ = false;
+    // limiter
+    limAhead_ = std::clamp(int(std::lround(0.0015 * sr_)), 8, kLimBuf - 2);
+    limAtk_ = 1.0f - std::exp(-4.0f / float(limAhead_));  // ~98 % of the way within the look-ahead
+    limRel_ = 1.0f - std::exp(-1.0f / (0.15f * sr_));
+    for (auto& d : limDelay_) d.fill(0.0f);
+    limReq_.fill(1.0f);
+    limQHead_ = limQSize_ = 0;
+    limN_ = 0;
+    limGain_ = 1.0f;
+    noiseSm_ = -1.0f;
+    noiseK_ = 1.0f - std::exp(-float(kControlBlock) / (0.03f * sampleRate));  // ~30 ms glide
+    limDb_ = 0.0f;
     ctrlLeft_ = 0;
     fieldTime_ = 0.0f;
     cache(settings_, true);
@@ -290,6 +341,7 @@ void Engine::set(const Settings& in) {
     s.modIndex = std::clamp(s.modIndex, 0.0f, 1.0f);
     s.shimmer = std::clamp(s.shimmer, 0.0f, 1.0f);
     s.image = std::clamp(s.image, 0.0f, 1.0f);
+    s.ceilingDb = std::clamp(s.ceilingDb, -24.0f, 0.0f);
     s.formant = std::clamp(s.formant, -2.0f, 2.0f);
     s.shift = std::clamp(s.shift, -1.0f, 1.0f);
     s.contrast = std::clamp(s.contrast, -1.0f, 1.0f);
@@ -488,6 +540,10 @@ void Engine::speakerGains(float x, float y, float* g) const {
 
 void Engine::control() {
     const Settings& s = settings_;
+    // Noise feels even across its range: the noise band's level follows the knob (its power the
+    // knob squared), and changes glide so turning it gives no steps
+    const float noiseTarget = s.noise * s.noise;
+    noiseSm_ = noiseSm_ < 0.0f ? noiseTarget : noiseSm_ + noiseK_ * (noiseTarget - noiseSm_);
     const float dt = float(kControlBlock) / sr_;
     const float nyquist = 0.45f * sr_;
 
@@ -702,7 +758,7 @@ void Engine::control() {
             }
             amp = shA_[i] * shape * gateGain * distGain * airGain * filterGain * rearGain;
             if (playFreq < 10.0f || playFreq > nyquist || !(amp > 1e-6f)) amp = 0.0f;
-            bw = std::clamp(mb_[i] * s.noise, 0.0f, 1.0f);
+            bw = std::clamp(mb_[i] * noiseSm_, 0.0f, 1.0f);
         } else {
             lpg_[i] = 0.0f;
             pulseEnv_[i] = 0.0f;
@@ -803,7 +859,10 @@ inline void mix4(float* o, float32x4_t x, float32x4_t& g, float32x4_t d) {
 #endif
 
 void Engine::render(float* const* out, int n) {
-    const float pre = settings_.level * (1.0f + 4.0f * settings_.drive);  // level 0.5: a full map peaks near 0.8
+    // without the limiter: level and drive into the soft clipper, as it always was. With it: level,
+    // then the limiter (which also applies Drive's saturation under the ceiling)
+    const float pre = settings_.limiter ? settings_.level : settings_.level * (1.0f + 4.0f * settings_.drive);
+    limDb_ = 0.0f;
     int done = 0;
     while (done < n) {
         if (ctrlLeft_ == 0) {
@@ -1016,11 +1075,12 @@ void Engine::render(float* const* out, int n) {
             ringS_ = sn;
         }
         for (int j = 0; j < m; ++j) {
-            o0[j] = softClip(o0[j] * pre);
-            o1[j] = softClip(o1[j] * pre);
-            o2[j] = softClip(o2[j] * pre);
-            o3[j] = softClip(o3[j] * pre);
+            o0[j] = settings_.limiter ? o0[j] * pre : softClip(o0[j] * pre);
+            o1[j] = settings_.limiter ? o1[j] * pre : softClip(o1[j] * pre);
+            o2[j] = settings_.limiter ? o2[j] * pre : softClip(o2[j] * pre);
+            o3[j] = settings_.limiter ? o3[j] * pre : softClip(o3[j] * pre);
         }
+        if (settings_.limiter) limit(o0, o1, o2, o3, m, 1.0f + 4.0f * settings_.drive);
         ctrlLeft_ -= m;
         done += m;
     }
