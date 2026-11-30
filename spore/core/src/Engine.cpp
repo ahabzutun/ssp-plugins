@@ -64,6 +64,157 @@ void sinCos(float w, float& s, float& c) {
 }
 }  // namespace
 
+// ---- chords ----
+namespace {
+struct ChordDef {
+    const char* name;
+    int count;
+    int notes[6];
+};
+constexpr ChordDef kChords[kChordTypes] = {
+    { "octaves", 3, { 0, 12, 24 } },         { "fifths", 4, { 0, 7, 12, 19 } },
+    { "sus2", 3, { 0, 2, 7 } },              { "sus4", 3, { 0, 5, 7 } },
+    { "major", 3, { 0, 4, 7 } },             { "minor", 3, { 0, 3, 7 } },
+    { "maj7", 4, { 0, 4, 7, 11 } },          { "min7", 4, { 0, 3, 7, 10 } },
+    { "dom7", 4, { 0, 4, 7, 10 } },          { "dim", 4, { 0, 3, 6, 9 } },
+    { "aug", 3, { 0, 4, 8 } },               { "add9", 4, { 0, 4, 7, 14 } },
+    { "min9", 5, { 0, 3, 7, 10, 14 } },      { "quartal", 4, { 0, 5, 10, 15 } },
+    { "cluster", 4, { 0, 1, 2, 3 } },        { "harmonics", 6, { 0, 12, 19, 24, 28, 31 } },
+};
+constexpr int kHarmonicsChord = kChordTypes - 1;  // snap: to whole multiples of the root
+}  // namespace
+
+const char* chordName(int type) {
+    return kChords[std::clamp(type, 0, kChordTypes - 1)].name;
+}
+
+int chordNotes(int type, const int** semitones) {
+    const ChordDef& c = kChords[std::clamp(type, 0, kChordTypes - 1)];
+    *semitones = c.notes;
+    return c.count;
+}
+
+// The spectrum as a whole: chord, shift, formant, contrast, blur. In: mf_ / ma_ (map or freeze);
+// out: shF_ (Hz, before Doppler and shimmer) and shA_ (level). All neutral = a plain copy.
+void Engine::shapeSpectrum(int live, float fund, float pitchMul) {
+    const Settings& s = settings_;
+    const float stretchK = 1.0f + 0.15f * s.stretch;
+    for (int l = 0; l < live; ++l) {
+        const size_t i = size_t(l);
+        const float r = std::max(mf_[i], 1e-3f) / fund;
+        shF_[i] = s.stretch != 0.0f ? fund * pitchMul * fastExp2(stretchK * fastLog2(r)) : mf_[i] * pitchMul;
+        shA_[i] = ma_[i];
+    }
+    const bool split = s.chord > 0.0f && s.chordMode == ChordMode::Split;
+    const bool resample = s.formant != 0.0f || split;  // levels read from the spectrum's envelope
+    if (s.chord <= 0.0f && s.shift == 0.0f && !resample && s.contrast == 0.0f && s.blur <= 0.0f) return;
+
+    // the envelope before anything moves: (log2 Hz, level) of the sounding partials, by pitch
+    float ex[kLanes], ey[kLanes];
+    int ne = 0;
+    if (resample)
+        for (int l = 0; l < live; ++l) {
+            const size_t i = size_t(l);
+            if (!(ma_[i] > 1e-6f) || !(shF_[i] > 1.0f)) continue;
+            const float x = fastLog2(shF_[i]);
+            int k = ne++;
+            while (k > 0 && ex[k - 1] > x) {  // insertion sort: lanes are nearly in order already
+                ex[k] = ex[k - 1];
+                ey[k] = ey[k - 1];
+                --k;
+            }
+            ex[k] = x;
+            ey[k] = ma_[i];
+        }
+
+    // chord: snap each partial to the nearest chord note, or transpose it to its voice of the chord
+    if (s.chord > 0.0f) {
+        const int* notes;
+        const int count = chordNotes(s.chordType, &notes);
+        const float root = fund * pitchMul * std::exp2(float(s.chordRoot) / 12.0f);
+        for (int l = 0; l < live; ++l) {
+            const size_t i = size_t(l);
+            const float f = shF_[i];
+            if (!(f > 1.0f)) continue;
+            float semis = 0.0f;  // how far to move, in semitones
+            if (split) {
+                semis = float(notes[l % count]);
+            } else if (s.chordType == kHarmonicsChord) {
+                const float n = std::max(1.0f, std::round(f / root));
+                semis = 12.0f * std::log2(n * root / f);
+            } else {
+                const float at = 12.0f * fastLog2(f / root);  // semitones above the root
+                const float oct = 12.0f * std::floor(at / 12.0f);
+                float best = 1e9f;
+                for (int k = 0; k < count; ++k)
+                    for (int o = -12; o <= 12; o += 12) {
+                        const float d = oct + float(o) + float(notes[k] % 12) - at;
+                        if (std::fabs(d) < std::fabs(best)) best = d;
+                    }
+                semis = best;
+            }
+            shF_[i] = f * std::exp2(s.chord * semis / 12.0f);  // exact: chords must be in tune
+        }
+    }
+    // shift: the same number of Hz added to every partial (following the pitch)
+    if (s.shift != 0.0f) {
+        const float hz = s.shift * fund * pitchMul;
+        for (int l = 0; l < live; ++l) shF_[size_t(l)] = std::max(1.0f, shF_[size_t(l)] + hz);
+    }
+
+    double before = 0.0, after = 0.0;
+    for (int l = 0; l < live; ++l) before += double(shA_[size_t(l)]) * shA_[size_t(l)];
+    // formant (and split chords, so each voice keeps the sound's colour): every partial takes the
+    // level the original envelope has at its new pitch, moved by Formant octaves
+    if (resample && ne >= 2) {
+        for (int l = 0; l < live; ++l) {
+            const size_t i = size_t(l);
+            if (!(ma_[i] > 1e-6f)) continue;
+            const float x = fastLog2(std::max(shF_[i], 1.0f)) - s.formant;
+            float y;
+            if (x <= ex[0]) y = ey[0];
+            else if (x >= ex[ne - 1]) y = ey[ne - 1];
+            else {
+                int lo = 0, hi = ne - 1;
+                while (hi - lo > 1) {
+                    const int mid = (lo + hi) / 2;
+                    (ex[mid] <= x ? lo : hi) = mid;
+                }
+                const float u = ex[hi] > ex[lo] ? (x - ex[lo]) / (ex[hi] - ex[lo]) : 0.0f;
+                y = ey[lo] + (ey[hi] - ey[lo]) * u;
+            }
+            shA_[i] = y;
+        }
+    }
+    // contrast: level ^ p, p from 0.35 (flat) to 2.8 (peaks only)
+    if (s.contrast != 0.0f) {
+        const float p = fastExp2(1.5f * s.contrast);
+        for (int l = 0; l < live; ++l) {
+            float& a = shA_[size_t(l)];
+            a = a > 1e-6f ? fastExp2(p * fastLog2(a)) : 0.0f;
+        }
+    }
+    // blur: each partial takes some of its neighbours' level (lanes run low to high)
+    if (s.blur > 0.0f && live > 2) {
+        const int passes = 1 + int(s.blur * 3.0f);
+        const float w = 0.6f * s.blur;
+        float tmp[kLanes];
+        for (int p = 0; p < passes; ++p) {
+            for (int l = 0; l < live; ++l) {
+                const float left = shA_[size_t(std::max(l - 1, 0))], right = shA_[size_t(std::min(l + 1, live - 1))];
+                tmp[l] = (1.0f - w) * shA_[size_t(l)] + w * 0.5f * (left + right);
+            }
+            for (int l = 0; l < live; ++l) shA_[size_t(l)] = tmp[l];
+        }
+    }
+    // loudness as before
+    for (int l = 0; l < live; ++l) after += double(shA_[size_t(l)]) * shA_[size_t(l)];
+    if (after > 1e-12 && before > 0.0) {
+        const float g = float(std::sqrt(before / after));
+        for (int l = 0; l < live; ++l) shA_[size_t(l)] *= g;
+    }
+}
+
 void Engine::prepare(float sampleRate) {
     sr_ = sampleRate > 0.0f ? sampleRate : 48000.0f;
     // noise band of each partial: uniform noise through a one-pole low-pass at ~400 Hz, scaled to
@@ -139,6 +290,14 @@ void Engine::set(const Settings& in) {
     s.modIndex = std::clamp(s.modIndex, 0.0f, 1.0f);
     s.shimmer = std::clamp(s.shimmer, 0.0f, 1.0f);
     s.image = std::clamp(s.image, 0.0f, 1.0f);
+    s.formant = std::clamp(s.formant, -2.0f, 2.0f);
+    s.shift = std::clamp(s.shift, -1.0f, 1.0f);
+    s.contrast = std::clamp(s.contrast, -1.0f, 1.0f);
+    s.blur = std::clamp(s.blur, 0.0f, 1.0f);
+    s.chord = std::clamp(s.chord, 0.0f, 1.0f);
+    s.chordType = std::clamp(s.chordType, 0, kChordTypes - 1);
+    s.chordRoot = std::clamp(s.chordRoot, -24, 24);
+    if (s.chordMode != ChordMode::Split) s.chordMode = ChordMode::Snap;
     s.cutoff = std::clamp(s.cutoff, -2.0f, 8.0f);
     s.slope = std::clamp(s.slope, 6.0f, 48.0f);
     s.resonance = std::clamp(s.resonance, 0.0f, 1.0f);
@@ -412,7 +571,6 @@ void Engine::control() {
     // speed of sound in room units per second (1 unit ~ 2 m): real at 0, a slow-motion world at 1
     const float invC = (1.0f + 15.0f * s.doppler) / 170.0f / dt;
     const float tiltK = s.tilt * 0.16609640f;  // dB/oct -> log2 gain per octave (log2(10) / 20)
-    const float stretchK = 1.0f + 0.15f * s.stretch;
     const float airK = s.air * 1.442695f / 4000.0f;
     const float distK = 3.0f * s.distance;
     const int live = map_ ? std::min(s.count, map_->lanes) : 0;
@@ -423,10 +581,9 @@ void Engine::control() {
     const float shimNorm = 1.0f / std::sqrt(shimK / (2.0f - shimK) / 3.0f);  // -> about unit RMS
     float envSum = 0.0f, fSum = 0.0f, loSum = 0.0f;
 
+    // pass 1: playheads, and the map (or the freeze) read for every sounding lane
     for (int l = 0; l < kLanes; ++l) {
         const size_t i = size_t(l);
-
-        // playhead
         float head = head_[i] + step * rate_[i];
         float t = head + offset;
         bool inside = dur > 0.0f;
@@ -441,6 +598,34 @@ void Engine::control() {
             }
         }
         head_[i] = head;
+        if (l >= live) continue;
+        if (frozen_ && !fzEmpty_) {  // the captured partials are the sound
+            mf_[i] = fzF_[i];
+            ma_[i] = fzA_[i];
+            mb_[i] = fzB_[i];
+        } else {
+            // map values at t (linear between frames), slewed
+            const float fpos = std::clamp(t, 0.0f, dur) * kMapFrameRate;
+            const int f0 = std::min(int(fpos), map_->frames - 2);
+            const float u = fpos - float(f0);
+            const float f = map_->f(f0, l) + (map_->f(f0 + 1, l) - map_->f(f0, l)) * u;
+            float a = 0.0f, b = 0.0f;
+            if (inside) {
+                a = map_->a(f0, l) + (map_->a(f0 + 1, l) - map_->a(f0, l)) * u;
+                b = map_->b(f0, l) + (map_->b(f0 + 1, l) - map_->b(f0, l)) * u;
+            }
+            if (mf_[i] <= 0.0f) mf_[i] = f;  // first frame: no glide up from 0 Hz
+            mf_[i] += slewK_ * (f - mf_[i]);
+            ma_[i] += slewK_ * (a - ma_[i]);
+            mb_[i] += slewK_ * (b - mb_[i]);
+        }
+    }
+    // pass 2: the spectrum as a whole (SHAPE and CHORD pages)
+    shapeSpectrum(live, fund, pitchMul);
+
+    // pass 3: per lane: gates, filter, space -> oscillator settings and speaker gains
+    for (int l = 0; l < kLanes; ++l) {
+        const size_t i = size_t(l);
 
         // envelope (ASR on the gate)
         env_[i] = gate_ ? env_[i] + attackK_ * (1.0f - env_[i]) : env_[i] * decayMul_[i];
@@ -467,27 +652,6 @@ void Engine::control() {
 
         float amp = 0.0f, playFreq = 0.0f, bw = 0.0f;
         if (l < live) {
-            if (frozen_ && !fzEmpty_) {  // the captured partials are the sound
-                mf_[i] = fzF_[i];
-                ma_[i] = fzA_[i];
-                mb_[i] = fzB_[i];
-            } else {
-                // map values at t (linear between frames), slewed
-                const float fpos = std::clamp(t, 0.0f, dur) * kMapFrameRate;
-                const int f0 = std::min(int(fpos), map_->frames - 2);
-                const float u = fpos - float(f0);
-                const float f = map_->f(f0, l) + (map_->f(f0 + 1, l) - map_->f(f0, l)) * u;
-                float a = 0.0f, b = 0.0f;
-                if (inside) {
-                    a = map_->a(f0, l) + (map_->a(f0 + 1, l) - map_->a(f0, l)) * u;
-                    b = map_->b(f0, l) + (map_->b(f0 + 1, l) - map_->b(f0, l)) * u;
-                }
-                if (mf_[i] <= 0.0f) mf_[i] = f;  // first frame: no glide up from 0 Hz
-                mf_[i] += slewK_ * (f - mf_[i]);
-                ma_[i] += slewK_ * (a - ma_[i]);
-                mb_[i] += slewK_ * (b - mb_[i]);
-            }
-
             const float r = std::max(mf_[i], 1e-3f) / fund;  // partial / fundamental
             const float log2r = fastLog2(r);
 
@@ -509,7 +673,7 @@ void Engine::control() {
             }
 
             // frequency: pitch, stretch, Doppler
-            const float freq = s.stretch != 0.0f ? fund * pitchMul * fastExp2(stretchK * log2r) : mf_[i] * pitchMul;
+            const float freq = shF_[i];  // pitch, stretch, chord, shift (shapeSpectrum)
             float shimMul = 1.0f;
             if (s.shimmer > 0.0f) {  // slow random detune: smoothed noise, about +-1, up to 25 cents
                 shim_[i] += shimK * ((rng_.uniform() * 2.0f - 1.0f) * shimNorm - shim_[i]);
@@ -536,7 +700,7 @@ void Engine::control() {
                 const float rear = std::clamp(-oy / dist, 0.0f, 1.0f) * std::min(dist / 0.4f, 1.0f);
                 if (rear > 0.0f) rearGain = (1.0f - 0.35f * rear) * fastExp2(-rear * playFreq / 3000.0f);
             }
-            amp = ma_[i] * shape * gateGain * distGain * airGain * filterGain * rearGain;
+            amp = shA_[i] * shape * gateGain * distGain * airGain * filterGain * rearGain;
             if (playFreq < 10.0f || playFreq > nyquist || !(amp > 1e-6f)) amp = 0.0f;
             bw = std::clamp(mb_[i] * s.noise, 0.0f, 1.0f);
         } else {

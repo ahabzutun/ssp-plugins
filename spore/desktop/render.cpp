@@ -6,7 +6,8 @@
 //       field (0 rotate, 1 orbit, 2 drift, 3 wave), speed, theta, scale, home (0 ring, 1 line,
 //       2 grid, 3 cluster, 4 random), distance, doppler, air, level, drive, quad (0/1), seed,
 //       pulses (0/1), amount, center, width, pulserate (Hz, default 8), mod (0 FM, 1 ring), ratio, index, shimmer, hold (0/1), freeze (0/1),
-//       filter (0 off, 1 lowpass, 2 highpass, 3 bandpass), cutoff (octaves), slope (dB/oct), reso
+//       filter (0 off, 1 lowpass, 2 highpass, 3 bandpass), cutoff (octaves), slope (dB/oct), reso,
+//       image, formant (oct), shift, contrast, blur, chord, chordtype (0-15), chordmode (0 snap, 1 split), root
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -60,6 +61,14 @@ static bool apply(spore::Settings& s, double& gateSeconds, double& pulseRate, co
     else if (key == "index") s.modIndex = v;
     else if (key == "shimmer") s.shimmer = v;
     else if (key == "image") s.image = v;
+    else if (key == "formant") s.formant = v;
+    else if (key == "shift") s.shift = v;
+    else if (key == "contrast") s.contrast = v;
+    else if (key == "blur") s.blur = v;
+    else if (key == "chord") s.chord = v;
+    else if (key == "chordtype") s.chordType = int(v);
+    else if (key == "chordmode") s.chordMode = ChordMode(int(v));
+    else if (key == "root") s.chordRoot = int(v);
     else if (key == "filter") s.filter = Filter(int(v));
     else if (key == "cutoff") s.cutoff = v;
     else if (key == "slope") s.slope = v;

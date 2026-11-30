@@ -86,6 +86,15 @@ PARAMETER_ID(reso)
 PARAMETER_ID(savebtn)  // momentary: save the frozen spectrum as a map and a WAV
 PARAMETER_ID(image)    // left/right timing cue
 PARAMETER_ID(notes)    // what a MIDI note does: gate + pitch / pitch / off
+// SHAPE and CHORD pages
+PARAMETER_ID(formant)
+PARAMETER_ID(shift)
+PARAMETER_ID(contrast)
+PARAMETER_ID(blur)
+PARAMETER_ID(chord)
+PARAMETER_ID(chordtype)
+PARAMETER_ID(chordmode)
+PARAMETER_ID(chordroot)
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -114,7 +123,7 @@ public:
     // New inputs / outputs only ever go at the end (before I_MAX / O_MAX): patches store them by index.
     // Center and Clock drive the pulses (milestone 3); Pulse is their output.
     enum { I_GATE, I_VOCT, I_TIME, I_POSITION, I_TILT, I_CENTER, I_SPEED, I_THETA, I_RESET, I_CLOCK,
-           I_FREEZE, I_CUTOFF, I_MAX };
+           I_FREEZE, I_CUTOFF, I_CHORD, I_FORMANT, I_MAX };
     enum { O_OUT1, O_OUT2, O_OUT3, O_OUT4, O_ENV, O_CENTROID, O_PULSE, O_LO, O_HI, O_MAX };
 
     struct PluginParams {
@@ -133,6 +142,8 @@ public:
         Parameter &shimmer, &midiClk, &clockIn;
         Parameter &filtMode, &cutoff, &slope, &reso;
         Parameter &saveBtn, &image, &notes;
+        Parameter &formant, &shift, &contrast, &blur;
+        Parameter &chord, &chordType, &chordMode, &chordRoot;
     } params_;
 
     static BusesProperties getBusesProperties() {
@@ -174,6 +185,9 @@ public:
         float playhead = 0.0f, duration = 0.0f, envelope = 0.0f;
         bool gate = false, quad = true, pulses = false, frozen = false;
         int filter = 0;        // spore::Filter
+        float chord = 0.0f;    // with the Chord input
+        int chordType = 4;
+        bool chordSplit = false;
         float cutoffHz = 0.0f;
         std::array<float, spore::kLanes> fzF{}, fzA{}, fzB{};  // the frozen spectrum (amp 0 = none)
         float fundamental = 110.0f;

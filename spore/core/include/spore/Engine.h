@@ -27,6 +27,14 @@ enum class Home : int { Ring = 0, Line, Grid, Cluster, Random, Count };
 enum class Field : int { Rotate = 0, Orbit, Drift, Wave, Gyre, Count };
 enum class Mod : int { Fm = 0, Ring };
 enum class Filter : int { Off = 0, Lowpass, Highpass, Bandpass, Count };
+enum class ChordMode : int { Snap = 0, Split };
+
+// Chords for the CHORD page: semitones above the root. Snap pulls every partial to the nearest of
+// these notes (any octave); Split shares the partials out between the notes and transposes them.
+constexpr int kChordTypes = 16;
+const char* chordName(int type);
+int chordNotes(int type, const int** semitones);  // returns the count
+
 constexpr int kFmLanes = 16;  // FM runs on the lowest 16 partials only (the upper ones would alias, and it saves CPU)
 
 struct Settings {
@@ -68,6 +76,16 @@ struct Settings {
     float cutoff = 4.0f;    // octaves above the played fundamental, -2..8 (follows V/Oct)
     float slope = 24.0f;    // dB per octave, 6..48
     float resonance = 0.0f; // 0..1: a peak at the cutoff, up to +12 dB
+    // spectral shaping (SHAPE page): on the whole spectrum at once, at control rate
+    float formant = 0.0f;   // octaves, -2..2: the spectrum's colour (its envelope) moved up / down, pitch kept
+    float shift = 0.0f;     // -1..1 x the played fundamental, added to every partial: inharmonic, metallic
+    float contrast = 0.0f;  // -1..1: flatten (<0) or sharpen (>0) the spectrum, loudness kept
+    float blur = 0.0f;      // 0..1: neighbouring partials smeared into each other
+    // chord (CHORD page): the spectrum morphs into a chord
+    float chord = 0.0f;     // 0..1: how far (0 = the sound as it is)
+    int chordType = 4;      // 0..kChordTypes-1 (4 = major)
+    ChordMode chordMode = ChordMode::Snap;
+    int chordRoot = 0;      // semitones, the chord's root above / below the played pitch
     float shimmer = 0.0f;   // 0..1, slow random detune of every partial (up to +-25 cents): no per-sample cost
     // space
     Field field = Field::Rotate;
@@ -166,6 +184,8 @@ private:
     void capture();
     std::array<std::array<float, kOutputs>, kLanes> g_{}, dg_{};  // gain per speaker + ramp step
     std::array<float, kLanes> pc_{}, ps_{};             // timing cue: phase offset per side, cos / sin of half of it
+    std::array<float, kLanes> shF_{}, shA_{};           // the shaped spectrum: frequency (Hz, before Doppler), level
+    void shapeSpectrum(int live, float fund, float pitchMul);
     std::array<bool, kLanes> active_{};
     float fieldTime_ = 0.0f;
     // cached from the settings (set()): per lane and per frame constants

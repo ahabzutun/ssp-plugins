@@ -43,7 +43,7 @@ writes, so maps made with Vutu work here too.
 ```
  spore : spectral-spatial voice @ ahabzutun                        (SSP title line)
 +--------------------------------------------------------+--------------------------+
-| PLAY 1/11                             ORBIT  QUAD      | PULSE 1/8  INT           |
+| PLAY 1/13                             ORBIT  QUAD      | PULSE 1/8  INT           |
 |   [1]                                       [2]        |       ___                |
 |          .  o~~            o                           |   |  /   \  bell          |
 |       o~~       O    +    (o)  o                       |  ||||/|    \     |  |     |
@@ -79,6 +79,8 @@ encoder while turning for fine steps.
 |----------|----------------|--------------|-------------|------------|
 | PLAY     | Pitch          | Fine ct      | Time        | Position   |
 | SPECTRUM | Tilt dB/oct    | Odd/Even     | Count       | Stretch    |
+| SHAPE    | Formant oct    | Shift        | Contrast    | Blur       |
+| CHORD    | Chord          | Type         | Mode        | Root st    |
 | FILTER   | Filter         | Cutoff oct   | Slope dB    | Reso       |
 | MAP      | Loop           | Slew         | Skew        | Noise      |
 | GATE     | Attack s       | Decay s      | Spread      | LPG        |
@@ -103,6 +105,31 @@ encoder while turning for fine steps.
   fundamental). In between: partly.
 - *Count*: how many partials sound, from the lowest (1–64). Fewer = purer, and less CPU.
 - *Stretch*: pulls the partials apart (+) or together (−) from the fundamental: bells, metal.
+
+**SHAPE**: reshaping the spectrum as a whole. Loudness stays the same whatever you do here.
+- *Formant*: moves the spectrum's colour (its envelope: where it is loud and where quiet) up or
+  down by up to two octaves while every pitch stays where it is: a voice turned into a child or a
+  giant, a vowel turned into another. The **Formant** input adds 1 V/oct.
+- *Shift*: adds the same number of Hz to every partial (in fractions of the played fundamental, so
+  it follows the pitch). The partials stop being harmonics: bells, metal, radio. Negative values
+  pull them down.
+- *Contrast*: above 0 the loud partials get louder and the quiet ones quieter (peaky, whistling,
+  glassy); below 0 the spectrum flattens (thin, buzzy, airy).
+- *Blur*: each partial takes on some of its neighbours' level: a soft, smeared, choir-like colour.
+
+**CHORD**: the spectrum turned into a chord. *Chord* is how far: 0 = the sound as it is, 1 = all
+the way, anything between is a glide from one to the other (try the **Chord** input: +5 V = the
+whole way).
+- *Mode*:
+  - **snap**: every partial moves to the nearest note of the chord (in any octave), so the timbre
+    itself becomes the chord, a chord-coloured cloud.
+  - **split**: the partials are dealt out to the chord's notes in turn and each share is
+    transposed to its note: the sound itself plays the chord. Each voice keeps the sound's colour.
+- *Type*: octaves, fifths, sus2, sus4, major, minor, maj7, min7, dom7, dim, aug, add9, min9, quartal,
+  cluster, harmonics (snap: every partial onto an exact harmonic of the root, which makes noisy or
+  stretched sounds pure again).
+- *Root*: the chord's root in semitones above or below the played pitch (V/Oct and notes move it
+  too). The screen shows the chord and how far into it you are.
 
 **FILTER**: a filter on the partials. Spore works out a gain for every partial from its pitch, so
 the filter costs nothing per sample and has no filter noise of its own.
@@ -251,6 +278,8 @@ screen (MIDI settings and MIDI learn).
 | Clock | clock for the pulses: one trigger = a 16th by default (*Clock in*, CLOCK page) |
 | Freeze | gate: high = FREEZE (together with the button); each rising edge takes a new snapshot |
 | Cutoff | 1 V/oct, added to the filter's Cutoff |
+| Chord | +5 V = the whole way into the chord, added to Chord |
+| Formant | 1 V/oct, added to Formant |
 
 | output | |
 |---|---|

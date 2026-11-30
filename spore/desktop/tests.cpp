@@ -531,6 +531,125 @@ int main() {
         CHECK(std::abs(up[3].amp / upFlat[3].amp - 0.7071f) < 0.01f);
     });
 
+    // ---- spectral shaping and chords ----
+    auto shaped = [&](const std::function<void(Settings&)>& set) {
+        Settings s = still();
+        s.lpg = false;
+        s.distance = 0.0f;
+        set(s);
+        Engine e = make(harmonic, s);
+        e.gate(true);
+        run(e, 9600);
+        return e.lanes();
+    };
+    auto loudness = [](const std::array<Engine::Lane, kLanes>& ls) {
+        double e = 0.0;
+        for (const auto& l : ls) e += double(l.amp) * l.amp;
+        return std::sqrt(e);
+    };
+    auto centroidOf = [](const std::array<Engine::Lane, kLanes>& ls) {
+        double a = 0.0, f = 0.0;
+        for (const auto& l : ls) {
+            a += l.amp;
+            f += l.amp * l.freq;
+        }
+        return a > 0.0 ? f / a : 0.0;
+    };
+
+    test("shape: neutral settings change nothing", [&] {
+        const auto a = shaped([](Settings&) {});
+        const auto b = shaped([](Settings& s) { s.chordType = 7; s.chordRoot = 5; s.chordMode = ChordMode::Split; });
+        for (int l = 0; l < kLanes; ++l) CHECK(a[size_t(l)].amp == b[size_t(l)].amp && a[size_t(l)].freq == b[size_t(l)].freq);
+    });
+
+    test("shape: formant moves the colour, not the pitches; loudness kept", [&] {
+        // 32 harmonics of 110 Hz with a formant peak at harmonic 6 (660 Hz)
+        std::vector<Track> tracks;
+        for (int n = 1; n <= 32; ++n) {
+            const float a = std::exp(-0.5f * std::pow(std::log2(float(n) / 6.0f) / 0.4f, 2.0f)) + 0.01f;
+            tracks.push_back({{0, 2}, {110.0f * n, 110.0f * n}, {a, a}, {0, 0}});
+        }
+        Map vowel;
+        std::string err;
+        CHECK(buildMap(tracks, 110.0f, "vowel", vowel, err));
+        auto play = [&](float formant) {
+            Settings s = still();
+            s.lpg = false;
+            s.distance = 0.0f;
+            s.formant = formant;
+            Engine e = make(vowel, s);
+            e.gate(true);
+            run(e, 9600);
+            return e.lanes();
+        };
+        const auto flat = play(0.0f), up = play(1.0f);
+        int peakFlat = 0, peakUp = 0;
+        for (int l = 0; l < 32; ++l) {
+            CHECK(up[size_t(l)].freq == flat[size_t(l)].freq);  // pitches stay
+            if (flat[size_t(l)].amp > flat[size_t(peakFlat)].amp) peakFlat = l;
+            if (up[size_t(l)].amp > up[size_t(peakUp)].amp) peakUp = l;
+        }
+        CHECK(peakFlat == 5 && peakUp == 11);  // the peak moves from harmonic 6 to 12
+        CHECK(std::abs(loudness(up) / loudness(flat) - 1.0) < 0.01);
+    });
+
+    test("shape: shift adds the same Hz to every partial", [&] {
+        const auto flat = shaped([](Settings&) {});
+        const auto sh = shaped([](Settings& s) { s.shift = 0.5f; });
+        for (int l : {0, 5, 30}) CHECK(std::abs(sh[size_t(l)].freq - flat[size_t(l)].freq - 55.0f) < 0.05f);
+    });
+
+    test("shape: contrast sharpens or flattens, loudness kept; blur smooths", [&] {
+        const auto flat = shaped([](Settings&) {});
+        const auto sharp = shaped([](Settings& s) { s.contrast = 1.0f; });
+        const auto soft = shaped([](Settings& s) { s.contrast = -1.0f; });
+        CHECK(sharp[0].amp / sharp[9].amp > 3.0f * flat[0].amp / flat[9].amp);
+        CHECK(soft[0].amp / soft[9].amp < 0.5f * flat[0].amp / flat[9].amp);
+        CHECK(std::abs(loudness(sharp) / loudness(flat) - 1.0) < 0.01);
+        Settings odd = still();
+        (void)odd;
+        const auto holes = shaped([](Settings& s) { s.oddEven = 1.0f; });  // even harmonics silent ...
+        CHECK(holes[1].amp == 0.0f);
+        const auto blurred = shaped([](Settings& s) { s.blur = 1.0f; s.contrast = 0.0f; });
+        CHECK(blurred[0].amp / blurred[1].amp < flat[0].amp / flat[1].amp);  // ... blur evens neighbours out
+    });
+
+    test("chord snap: at 1 every partial sits on a chord note; at 0.5 halfway", [&] {
+        const auto c = shaped([](Settings& s) { s.chord = 1.0f; s.chordType = 5; });  // minor on A (110 Hz)
+        for (int l = 0; l < 48; ++l) {
+            const float semis = 12.0f * std::log2(c[size_t(l)].freq / 110.0f);
+            const int pc = ((int(std::lround(semis)) % 12) + 12) % 12;
+            CHECK(std::abs(semis - std::round(semis)) < 0.01f);
+            CHECK(pc == 0 || pc == 3 || pc == 7);
+        }
+        // harmonic 5 (550 Hz, C#) is 1 semitone above C (minor third): halfway is 0.5 semitone down
+        // harmonic 5 (550 Hz) is 0.863 semitones above C, the minor third: halfway is 0.43 down
+        const auto h = shaped([](Settings& s) { s.chord = 0.5f; s.chordType = 5; });
+        const float toC = 12.0f * std::log2(550.0f / (110.0f * std::exp2(27.0f / 12.0f)));
+        CHECK(std::abs(12.0f * std::log2(550.0f / h[4].freq) - 0.5f * toC) < 0.01f);
+    });
+
+    test("chord split: partials go to the chord's voices, transposed; root follows", [&] {
+        const auto c = shaped([](Settings& s) { s.chord = 1.0f; s.chordType = 4; s.chordMode = ChordMode::Split; });
+        // lanes 0, 1, 2 -> root, +4, +7 semitones
+        CHECK(std::abs(c[0].freq - 110.0f) < 0.01f);
+        CHECK(std::abs(c[1].freq - 220.0f * std::exp2(4.0f / 12.0f)) < 0.05f);
+        CHECK(std::abs(c[2].freq - 330.0f * std::exp2(7.0f / 12.0f)) < 0.05f);
+        CHECK(std::abs(c[3].freq - 440.0f) < 0.01f);
+        const auto r = shaped([](Settings& s) { s.chord = 1.0f; s.chordType = 4; s.chordRoot = 5; });  // snap on D
+        const float semis = 12.0f * std::log2(r[0].freq / (110.0f * std::exp2(5.0f / 12.0f)));
+        const int pc = ((int(std::lround(semis)) % 12) + 12) % 12;
+        CHECK(pc == 0 || pc == 4 || pc == 7);
+    });
+
+    test("chord: harmonics snaps to whole multiples of the root", [&] {
+        const auto c = shaped([](Settings& s) { s.stretch = 0.5f; s.chord = 1.0f; s.chordType = kChordTypes - 1; });
+        for (int l = 0; l < 20; ++l) {
+            const float n = c[size_t(l)].freq / 110.0f;
+            CHECK(std::abs(n / std::round(n) - 1.0f) < 1e-4f);
+        }
+    });
+
     test("shimmer detunes partials a little, and only when on", [&] {
         Settings s = still();
         Engine e = make(harmonic, s);

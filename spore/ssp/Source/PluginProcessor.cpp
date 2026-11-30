@@ -33,6 +33,7 @@ const StringArray kFieldNames{ "rotate", "orbit", "drift", "wave", "gyre" };
 const StringArray kHomeNames{ "ring", "line", "grid", "cluster", "random" };
 const StringArray kModNames{ "FM", "Ring" };
 const StringArray kNotesModes{ "gate+pitch", "pitch", "off" };
+const StringArray kChordModes{ "snap", "split" };
 const StringArray kFilterNames{ "off", "lowpass", "highpass", "bandpass" };
 // pulse every n clock ticks (24 per quarter note): labels in note values, T = triplet
 const StringArray kRateNames{ "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2", "1/1", "2/1" };
@@ -155,7 +156,15 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& apvt)
       reso(*apvt.getParameter(ID::reso)),
       saveBtn(*apvt.getParameter(ID::savebtn)),
       image(*apvt.getParameter(ID::image)),
-      notes(*apvt.getParameter(ID::notes)) {
+      notes(*apvt.getParameter(ID::notes)),
+      formant(*apvt.getParameter(ID::formant)),
+      shift(*apvt.getParameter(ID::shift)),
+      contrast(*apvt.getParameter(ID::contrast)),
+      blur(*apvt.getParameter(ID::blur)),
+      chord(*apvt.getParameter(ID::chord)),
+      chordType(*apvt.getParameter(ID::chordtype)),
+      chordMode(*apvt.getParameter(ID::chordmode)),
+      chordRoot(*apvt.getParameter(ID::chordroot)) {
 }
 
 AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout() {
@@ -233,6 +242,19 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     }));
     f(ID::image, "Image", 0.0f, 1.0f, 0.5f, 0.01f);
     choice(ID::notes, "Notes", kNotesModes, 0);
+    // SHAPE and CHORD pages
+    f(ID::formant, "Formant oct", -2.0f, 2.0f, 0.0f, 0.01f);
+    f(ID::shift, "Shift", -1.0f, 1.0f, 0.0f, 0.01f);
+    f(ID::contrast, "Contrast", -1.0f, 1.0f, 0.0f, 0.01f);
+    f(ID::blur, "Blur", 0.0f, 1.0f, 0.0f, 0.01f);
+    f(ID::chord, "Chord", 0.0f, 1.0f, 0.0f, 0.01f);
+    {
+        StringArray names;
+        for (int k = 0; k < spore::kChordTypes; ++k) names.add(spore::chordName(k));
+        choice(ID::chordtype, "Type", names, 4);
+    }
+    choice(ID::chordmode, "Mode", kChordModes, 0);
+    params.add(std::make_unique<BaseIntParameter>(ID::chordroot, "Root st", -12, 12, 0));
     // Parameters added after the first release go HERE, at the end: the SSP stores MIDI mappings
     // by parameter position, so inserting one earlier moves every mapping after it.
     return params;
@@ -241,7 +263,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
 const String PluginProcessor::getInputBusName(int i) {
     static const char* names[I_MAX] = { "Gate", "V/Oct", "Time", "Position", "Tilt",
                                         "Center", "Speed", "Theta", "Reset", "Clock",
-                                        "Freeze", "Cutoff" };
+                                        "Freeze", "Cutoff", "Chord", "Formant" };
     return i >= 0 && i < I_MAX ? String(names[i]) : "ZZIn-" + String(i);
 }
 
@@ -705,6 +727,14 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     s.modIndex = val(params_.index);
     s.shimmer = val(params_.shimmer);
     s.image = val(params_.image);
+    s.formant = val(params_.formant) + cv(I_FORMANT) * 5.0f;  // 1 V/oct
+    s.shift = val(params_.shift);
+    s.contrast = val(params_.contrast);
+    s.blur = val(params_.blur);
+    s.chord = jlimit(0.0f, 1.0f, val(params_.chord) + cv(I_CHORD));  // +5 V = the whole way
+    s.chordType = jlimit(0, spore::kChordTypes - 1, int(val(params_.chordType) + 0.5f));
+    s.chordMode = val(params_.chordMode) > 0.5f ? spore::ChordMode::Split : spore::ChordMode::Snap;
+    s.chordRoot = int(std::lround(val(params_.chordRoot)));
     s.filter = spore::Filter(jlimit(0, int(spore::Filter::Count) - 1, int(val(params_.filtMode) + 0.5f)));
     s.cutoff = val(params_.cutoff);
     s.slope = val(params_.slope);
@@ -845,6 +875,9 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             snap_.pulses = s.pulses;
             snap_.frozen = engine_.frozen();
             snap_.filter = int(s.filter);
+            snap_.chord = s.chord;
+            snap_.chordType = s.chordType;
+            snap_.chordSplit = s.chordMode == spore::ChordMode::Split;
             snap_.cutoffHz = cutoffHz;
             engine_.frozenSpectrum(snap_.fzF.data(), snap_.fzA.data(), snap_.fzB.data());
             snap_.fundamental = engine_.fundamental();
