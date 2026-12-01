@@ -221,6 +221,30 @@ int main() {
         return ok && io.clock().source == Clock::Own;
     });
 
+    test("RUN says where it came from: Play, Run input, run note, button", [] {
+        DrumIO io;
+        io.prepare(kSr);
+        Settings s = drums();
+        s.run = true;  // the Play parameter
+        auto r = run(io, s, 1);
+        bool ok = r.size() == 1 && r[0].e.type == Event::RUN && r[0].e.index == FROM_PARAM;
+        io.stopNow();
+        run(io, s, 1);
+        io.midi.note(24, 100);  // the run note
+        r = run(io, s, 1);
+        ok = ok && r.size() == 1 && r[0].e.type == Event::RUN && r[0].e.index == FROM_NOTE;
+        io.midi.note(24, 100);  // toggles: a stop
+        run(io, s, 1);
+        io.fireControl(CTL_RUN);  // a screen button / learned toggle
+        r = run(io, s, 1);
+        ok = ok && r.size() == 1 && r[0].e.type == Event::RUN && r[0].e.index == FROM_BUTTON;
+        io.stopNow();
+        run(io, s, 1);
+        std::vector<float> g(kBlock, 1.0f);
+        r = run(io, s, 1, [&](int, Inputs& in) { in.run = g.data(); });
+        return ok && r.size() == 1 && r[0].e.type == Event::RUN && r[0].e.index == FROM_INPUT;
+    });
+
     std::printf("\n%s\n", failures ? "SOME TESTS FAILED" : "all tests passed");
     return failures ? 1 : 0;
 }

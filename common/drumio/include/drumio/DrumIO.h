@@ -50,6 +50,10 @@ extern const char* const kNotesNames[2];  // "drum map", "pitched"
 // handled here; the plugin's own controls (gate, mutate, pause ...) follow from CTL_FIRST_CUSTOM.
 enum : int { CTL_RUN = 0, CTL_RESET = 1, CTL_FIRST_CUSTOM = 2 };
 
+// Where a RUN came from: its Event::index (so a plugin can show what started it).
+enum RunFrom : int { FROM_PARAM = 0, FROM_INPUT = 1, FROM_NOTE = 2, FROM_BUTTON = 3, FROM_CONTROL_INPUT = 4 };
+extern const char* const kRunFromNames[5];  // "play", "run input", "run note", "button", "control input"
+
 // ---- settings: read from the plugin's parameters once per block ----------------------------
 
 struct Settings {
@@ -83,7 +87,7 @@ struct Event {
         STEP,         // one 16th step from whichever clock (only with Settings::wantSteps)
         START,        // MIDI start: play from bar 1
         CONTINUE,     // MIDI continue: play on from where it is
-        RUN,          // play (RUN parameter, Run input, run note): the engine's usual way in
+        RUN,          // play (RUN parameter, Run input, run note): the engine's usual way in; `index` = RunFrom
         STOP,         // stop (`index` 1: at once, from a STOP button; 0: the engine's usual way out)
         RESET,        // back to bar 1 (Reset input, reset note)
     };
@@ -165,7 +169,7 @@ private:
              double steps = 0.0);
     void transport(int offset, Event::Type type, int index = 0);
     void routeNote(const Settings& s, int note, int velocity);
-    void control(const Settings& s, int offset, int index, bool on);
+    void control(const Settings& s, int offset, int index, bool on, int from);
     void pulseSteps(int offset, double steps, double spacing);
 
     double sr_ = 48000.0;

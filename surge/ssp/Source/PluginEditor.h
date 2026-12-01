@@ -31,6 +31,8 @@ private:
     static constexpr int kVisiblePages = 5;
     int firstPage_ = 0;
     int playLabel_ = -1;
+    uint32_t startSeq_ = UINT32_MAX;     // the processor's start count when last seen
+    uint32_t startShownAt_ = 0;  // ms counter: when that start was seen (its cause shows for a while)
     PluginProcessor& processor_;
     uint32_t lastHits_[kette::kBoxes] = {};
     double flashUntil_[kette::kBoxes] = {};

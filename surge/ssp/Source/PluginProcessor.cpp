@@ -73,6 +73,11 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
             lastPlay = play;
             if ((params_.play.getValue() > 0.5f) != (play != 0)) setValue(params_.play, play != 0 ? 1.0f : 0.0f);
         }
+        const uint32_t seq = startSeq_.load(std::memory_order_acquire);
+        if (seq != lastStartSeq_) {  // log what started the transport (the SSP's stderr / journal)
+            lastStartSeq_ = seq;
+            fprintf(stderr, "surge: started by %s\n", startCauseText().toRawUTF8());
+        }
         if (tick % 20 == 0) housekeeping();
     });
     StateLink::Hooks hooks;
@@ -89,7 +94,9 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
         sendMidiMessagesNow(b);
     };
     hooks.processor = this;
-    hooks.skip = { "hit", "pausenow", "savetake", "throwp", "playbtn" };  // momentary buttons: not part of a snapshot
+    // momentary buttons and the transport are not part of a snapshot: a grid macro recalled on the Pi
+    // must not start (or stop) Surge ("play" also covers "playbtn"; Frond leaves out "run" the same way)
+    hooks.skip = { "hit", "pausenow", "savetake", "throwp", "play" };
     stateLink_ = std::make_unique<StateLink>("surge", std::move(hooks));
 }
 
@@ -98,8 +105,12 @@ void PluginProcessor::handleIncomingMidiMessage(MidiInput* source, const MidiMes
     if (stateLink_ && stateLink_->handleMidi(message)) return;
     // notes go to drumio here, whether or not the SSP's "note input" is on (off by default)
     const bool ours = midiChannel() == 0 || message.getChannel() == midiChannel();
-    if (ours && message.isNoteOnOrOff())  // note offs too: the throw note is held
+    if (ours && message.isNoteOnOrOff()) {  // note offs too: the throw note is held
         io_.midi.note(message.getNoteNumber(), message.isNoteOn() ? message.getVelocity() : 0);
+        const int runNote = drumio::Params::ival(params_.io.controlBase) - 1 + drumio::CTL_RUN;  // -1: off
+        if (message.isNoteOn() && runNote >= 0 && message.getNoteNumber() == runNote)
+            runNoteSeen_.store((message.getChannel() << 8) | runNote, std::memory_order_relaxed);
+    }
     BaseProcessor::handleIncomingMidiMessage(source, message);  // MIDI learn, clock, transport
 }
 
@@ -312,6 +323,30 @@ const drumio::Layout& PluginProcessor::ioLayout() {
 }
 
 void PluginProcessor::togglePlay() { io_.fireControl(drumio::CTL_RUN); }
+
+// What started the transport last (shown on screen for a while and logged): Surge can be started
+// from many places (MIDI start / continue, the run note, the Play parameter, the Run input ...).
+void PluginProcessor::noteStart(int cause) {
+    startCause_.store(cause, std::memory_order_relaxed);
+    startSeq_.fetch_add(1, std::memory_order_release);
+}
+
+String PluginProcessor::startCauseText() const {
+    const int cause = startCause_.load(std::memory_order_relaxed);
+    switch (cause) {
+        case CAUSE_MIDI_START: return "MIDI start";
+        case CAUSE_MIDI_CONTINUE: return "MIDI continue";
+        case drumio::FROM_NOTE: {
+            const int seen = runNoteSeen_.load(std::memory_order_relaxed);
+            if (seen < 0) return "run note";
+            return "run note " + MidiMessage::getMidiNoteName(seen & 0x7f, true, true, 3) + " ch " + String(seen >> 8);
+        }
+        case drumio::FROM_PARAM: return "Play";
+        default:
+            if (cause >= 0 && cause < 5) return drumio::kRunFromNames[cause];
+            return "?";
+    }
+}
 
 // MIDI start / stop / continue (e.g. I2M.START / I2M.STOP / I2M.CONT): from bar 1, stop, play on
 void PluginProcessor::onMidiStop(double) { io_.midi.stop(); }
@@ -738,15 +773,18 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
                     if (ev->index == CTL_THROW) throwHeld_ = false;
                     break;
                 case E::START:  // MIDI start: bar 1 with the clock's next step
+                    if (!playing_ && !startArmed_) noteStart(CAUSE_MIDI_START);
                     playing_ = true;
                     startArmed_ = false;
                     resetArmed_ = true;
                     break;
                 case E::CONTINUE:  // MIDI continue: on from where it is
+                    if (!playing_ && !startArmed_) noteStart(CAUSE_MIDI_CONTINUE);
                     playing_ = true;
                     startArmed_ = false;
                     break;
                 case E::RUN:
+                    if (!playing_ && !startArmed_) noteStart(ev->index);  // drumio::RunFrom
                     if (clock.locked()) {
                         startArmed_ = true;  // outside clock: in on its next bar, on the beat
                     } else {

@@ -116,6 +116,15 @@ void MainView::drawView(Graphics& g) {
         g.setColour(play == 2 ? Colours::yellow : Colours::red);
         clockText = String(play == 2 ? "STARTS NEXT BAR  " : "STOPPED  ") + clockText;
     }
+    const uint32_t seq = processor_.startSeq();
+    if (seq != startSeq_) {  // (the first look only takes the count: an old start is not news)
+        startShownAt_ = startSeq_ == UINT32_MAX ? 0 : Time::getMillisecondCounter();
+        startSeq_ = seq;
+    }
+    if (play != 0 && startShownAt_ != 0 && Time::getMillisecondCounter() - startShownAt_ < 10000) {
+        g.setColour(Colours::lightgreen);  // for 10 s after a start: what started it
+        clockText = "STARTED BY " + processor_.startCauseText().toUpperCase() + "  " + clockText;
+    }
     if (playLabel_ != play) {
         playLabel_ = play;
         if (onPlayChanged) onPlayChanged(play);

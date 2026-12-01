@@ -10,6 +10,7 @@ const char* const kClockNames[4] = { "own bpm", "midi", "clock in", "auto" };
 const double kUnitSteps[UNIT_COUNT] = { 1.0 / 6.0, 0.5, 1.0, 2.0, 4.0 };
 const char* const kUnitNames[UNIT_COUNT] = { "24 ppqn", "1/32", "1/16", "1/8", "1/4" };
 const char* const kNotesNames[2] = { "drum map", "pitched" };
+const char* const kRunFromNames[5] = { "play", "run input", "run note", "button", "control input" };
 
 namespace {
 
@@ -103,9 +104,9 @@ void DrumIO::transport(int offset, Event::Type type, int index) {
     add(offset, type, index);
 }
 
-void DrumIO::control(const Settings& s, int offset, int index, bool on) {
+void DrumIO::control(const Settings& s, int offset, int index, bool on, int from) {
     if (index == CTL_RUN) {
-        if (on) transport(offset, running_ ? Event::STOP : Event::RUN);
+        if (on) transport(offset, running_ ? Event::STOP : Event::RUN, running_ ? 0 : from);
     } else if (index == CTL_RESET) {
         if (on) transport(offset, Event::RESET);
     } else if (on) {
@@ -117,7 +118,7 @@ void DrumIO::control(const Settings& s, int offset, int index, bool on) {
 
 void DrumIO::routeNote(const Settings& s, int note, int velocity) {
     if (s.controlBase >= 0 && note >= s.controlBase && note < s.controlBase + s.controls) {
-        control(s, 0, note - s.controlBase, velocity > 0);
+        control(s, 0, note - s.controlBase, velocity > 0, FROM_NOTE);
         return;
     }
     if (velocity == 0 || !outsidePlays(s.mode)) return;  // drums: a note off means nothing
@@ -212,7 +213,7 @@ void DrumIO::process(const Settings& s, const Inputs& in, int n) {
     }
     const uint32_t ctl = fireControls_.exchange(0, std::memory_order_acquire);
     for (int c = 0; c < s.controls && c < kMaxControls; ++c)
-        if (ctl & (1u << c)) control(s, 0, c, true);
+        if (ctl & (1u << c)) control(s, 0, c, true, FROM_BUTTON);
     if (source == Clock::Midi)
         for (int t = 0; t < ticks; ++t) {
             add(0, Event::PULSE, 0, 0.0f, 0.0f, unitMidi);
@@ -235,7 +236,7 @@ void DrumIO::process(const Settings& s, const Inputs& in, int n) {
                 add(i, Event::STEP);
             }
         }
-        if (in.run && changes(in.run[i], runHigh_)) transport(i, runHigh_ ? Event::RUN : Event::STOP);
+        if (in.run && changes(in.run[i], runHigh_)) transport(i, runHigh_ ? Event::RUN : Event::STOP, runHigh_ ? FROM_INPUT : 0);
         if (in.reset && rises(in.reset[i], resetHigh_)) transport(i, Event::RESET);
         if (in.clock) {
             ++sinceInputPulse_;
@@ -258,7 +259,7 @@ void DrumIO::process(const Settings& s, const Inputs& in, int n) {
         }
         for (int c = 0; c < s.controls && c < kMaxControls; ++c) {
             const float* x = in.control[size_t(c)];
-            if (x && changes(x[i], controlHigh_[size_t(c)])) control(s, i, c, controlHigh_[size_t(c)]);
+            if (x && changes(x[i], controlHigh_[size_t(c)])) control(s, i, c, controlHigh_[size_t(c)], FROM_CONTROL_INPUT);
         }
     }
     // events at the same sample keep the order they were made in; everything was made in order

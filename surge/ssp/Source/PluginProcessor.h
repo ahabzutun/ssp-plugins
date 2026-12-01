@@ -198,6 +198,8 @@ public:
     int uiPause() const { return uiPause_.load(std::memory_order_relaxed); }  // kette::PauseKind
     float uiMidiBpm() const { return uiMidiBpm_.load(std::memory_order_relaxed); }  // the outside clock's tempo, 0 = none
     int uiPlay() const { return uiPlay_.load(std::memory_order_relaxed); }  // 0 stopped, 1 playing, 2 starting
+    uint32_t startSeq() const { return startSeq_.load(std::memory_order_acquire); }  // counts starts
+    String startCauseText() const;  // what started it last: "MIDI start", "run note C1 ch 3", "Play" ...
     void togglePlay();
 
     // Kits: folders of WAVs under kitsRoot(). Loading runs on a worker thread.
@@ -270,6 +272,13 @@ private:
     bool startArmed_ = false;       // start on the next bar (outside clock)
     uint32_t gridStep_ = 0;
     std::atomic<int> uiPlay_{ 0 };  // 0 stopped, 1 playing, 2 starting on the next bar
+    // what started the transport: a drumio::RunFrom, or one of these
+    enum { CAUSE_MIDI_START = 10, CAUSE_MIDI_CONTINUE = 11 };
+    void noteStart(int cause);
+    std::atomic<int> startCause_{ -1 };
+    std::atomic<uint32_t> startSeq_{ 0 };
+    uint32_t lastStartSeq_ = 0;          // housekeeping thread: the last start it logged
+    std::atomic<int> runNoteSeen_{ -1 };  // channel << 8 | note of the last run note that came in
     std::atomic<bool> pauseAsked_{ false };
     std::atomic<uint8_t> returnBoxes_{ 0b101 };  // which boxes hit when the beat comes back
 
