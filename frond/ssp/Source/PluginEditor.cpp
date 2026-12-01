@@ -10,7 +10,7 @@ using bcontrol_type = ssp::ParamButton;
 namespace {
 
 // order must match the addParamPage calls below
-const char* kPageNames[] = { "GROUND", "CANOPY", "WEATHER", "PLAY", "SEED" };
+const char* kPageNames[] = { "GROUND", "CANOPY", "WEATHER", "KIT", "PLAY", "SEED" };
 constexpr int kPages = int(sizeof(kPageNames) / sizeof(kPageNames[0]));
 const char* kClockNames[] = { "auto", "internal", "clock in", "midi" };
 
@@ -49,6 +49,7 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
     addParamPage(one(pr.theme), mac(pr.mDensity), mac(pr.wander), mac(pr.sway));          // GROUND
     addParamPage(mac(pr.bloom), mac(pr.contagion), mac(pr.mMutation), mac(pr.rust));      // CANOPY
     addParamPage(mac(pr.weather), one(pr.season), mac(pr.room), pct(pr.level));           // WEATHER
+    addParamPage(mac(pr.dynamics), c(pr.kitTune, 1.0f, 0.5f), c(pr.kitTone, 0.05f, 0.01f), pct(pr.kitDrift));  // KIT
     addParamPage(one(pr.speed), c(pr.fine, 0.05f, 0.005f), one(pr.gateMode), c(pr.io.bpm, 1.0f, 0.5f));
     addParamPage(one(pr.seed), one(pr.baseSeed), pct(pr.mutAmt), one(pr.lock));
 
@@ -445,7 +446,7 @@ void MainView::drawStatus(Graphics& g, const PluginProcessor::UiState& u) {
 namespace {
 const char* kSetupNames[] = { "CLOCK", "TRANSPORT", "KICK", "SNARE", "BASE FEEL", "GROW", "CLUSTERS", "SWING",
                               "BURST", "SHAPE", "TIME", "VOICES", "CASCADE", "GENES", "FX", "FX %", "FX MORE",
-                              "ROOM", "ROOM MORE", "EVOLVE", "NOTES", "NOTE MAP" };
+                              "ROOM", "ROOM MORE", "EVOLVE", "DYNAMICS", "NOTES", "NOTE MAP" };
 constexpr int kSetupPages = int(sizeof(kSetupNames) / sizeof(kSetupNames[0]));
 }  // namespace
 
@@ -476,6 +477,7 @@ SetupView::SetupView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(
     addParamPage(pct(pr.spread), pct(pr.distance), one(pr.rotBars), c(pr.rotOffset, 0.025f, 0.005f));
     addParamPage(one(pr.rotMode), c(pr.rotHz, 0.05f, 0.01f), pct(pr.baseSpread), one(pr.rootAngle));
     addParamPage(pct(pr.evolve), c(pr.driftRate, 0.25f, 0.05f), one(pr.season), pct(pr.arc));
+    addParamPage(pct(pr.accent), pct(pr.ghosts), pct(pr.contour), pct(pr.velTone));
     addParamPage(one(pr.io.notes), one(pr.io.pitchedVoice), one(pr.io.root), one(pr.io.controlBase));
     addParamPage(one(*pr.io.note[PluginProcessor::V_KICK]), one(*pr.io.note[PluginProcessor::V_SNARE]),
                  one(*pr.io.note[PluginProcessor::V_BURST]), one(pr.fixedCc));
@@ -563,6 +565,11 @@ void SetupView::drawView(Graphics& g) {
         "cascade, effects, room) and phrases: build, peak, breakdown (the kick may go),\n"
         "a fill on the last bar. Drift rate: how fast the walks go. Season: phrase length.\n"
         "Arc: how deep the phrase goes. Lock freezes it; stopped, it runs on in time.",
+        // DYNAMICS
+        "Accent: kick and snare follow an accent motif (new every 2 bars) over the metre,\n"
+        "crescendo into a fill, softer in a breakdown. Ghosts: soft snares on the off-16ths.\n"
+        "Contour: each burst a velocity shape - swell, fade, peak, last hit, waves.\n"
+        "Vel tone: louder hits brighter, longer, a touch higher. Dynamics (KIT) moves all.",
         // NOTES
         "Notes: drum map (each voice its own note, next page) or pitched (every\n"
         "note plays the Pitched voice, Root = its own pitch). Velocity counts.\n"
@@ -591,6 +598,12 @@ SoundView::SoundView(PluginProcessor& p) : ssp::BaseEditor(&p), processor_(p) {
     setSize(1600, 480);
 }
 
+namespace {
+// the columns on encoders 2-4: source pitch decay | ctrl level | cutoff reso filter
+constexpr int kSetFirst[] = { 0, 3, 5 }, kSetCount[] = { 3, 2, 3 };
+int setOf(int col) { return col < 3 ? 0 : col < 5 ? 1 : 2; }
+}  // namespace
+
 RangedAudioParameter* SoundView::column(int slot, int col) const {
     const auto& sp = processor_.params_.slots[size_t(jlimit(0, frond::kSlots - 1, slot))];
     switch (col) {
@@ -599,6 +612,9 @@ RangedAudioParameter* SoundView::column(int slot, int col) const {
         case 2: return sp.decay;
         case 3: return sp.ctrl;
         case 4: return sp.level;
+        case 5: return sp.cutoff;
+        case 6: return sp.reso;
+        case 7: return sp.ftype;
         default: return nullptr;
     }
 }
@@ -610,12 +626,13 @@ void SoundView::onEncoder(unsigned enc, float v) {
         slot_ = jlimit(0, frond::kSlots - 1, slot_ + dir);
         return;
     }
-    const int col = set_ * 3 + int(enc) - 1;
+    if (int(enc) > kSetCount[set_]) return;
+    const int col = kSetFirst[set_] + int(enc) - 1;
     RangedAudioParameter* p = column(slot_, col);
     if (!p) return;
     const bool fine = enc < 4 && held_[enc];
-    static const float coarse[] = { 1.0f, 1.0f, 0.02f, 0.05f, 0.05f };
-    static const float fineStep[] = { 1.0f, 0.5f, 0.005f, 0.01f, 0.01f };
+    static const float coarse[] = { 1.0f, 1.0f, 0.02f, 0.05f, 0.05f, 0.02f, 0.05f, 1.0f };
+    static const float fineStep[] = { 1.0f, 0.5f, 0.005f, 0.01f, 0.01f, 0.005f, 0.01f, 1.0f };
     const float step = fine ? fineStep[col] : coarse[col];
     const float now = p->convertFrom0to1(p->getValue());
     const float next = p->convertTo0to1(p->getNormalisableRange().snapToLegalValue(now + float(dir) * step));
@@ -632,12 +649,12 @@ void SoundView::onEncoderSwitch(unsigned enc, bool v) {
 
 void SoundView::onUpButton(bool v) {
     ssp::BaseEditor::onUpButton(v);
-    if (!v) set_ = 0;
+    if (!v) set_ = std::max(0, set_ - 1);
 }
 
 void SoundView::onDownButton(bool v) {
     ssp::BaseEditor::onDownButton(v);
-    if (!v) set_ = 1;
+    if (!v) set_ = std::min(2, set_ + 1);
 }
 
 void SoundView::onButton(unsigned btn, bool v) {
@@ -651,8 +668,9 @@ void SoundView::onButton(unsigned btn, bool v) {
 void SoundView::drawView(Graphics& g) {
     ssp::BaseEditor::drawView(g);
     static const char* roles[] = { "kick", "snare", "lvl 1", "lvl 2", "lvl 3", "lvl 4", "lvl 5", "lvl 6" };
-    static const char* heads[] = { "source", "pitch", "decay", "ctrl", "level" };
-    static const int colX[] = { 200, 370, 500, 640, 760 };
+    static const char* heads[] = { "source", "pitch", "decay", "ctrl", "level", "cutoff", "reso", "filter" };
+    static const int colX[] = { 170, 320, 430, 560, 660, 760, 870, 970 };
+    constexpr int kCols = 8, kSampleX = 1080;
     const auto kit = processor_.kitInfo();
 
     g.setColour(kColour);
@@ -660,19 +678,19 @@ void SoundView::drawView(Graphics& g) {
     g.drawText("SOUND", kFx, kFy + 4, 200, 40, Justification::left);
     g.setColour(kDim.brighter(0.4f));
     g.setFont(mono(20.0f));
-    g.drawText("kit " + kit.name, 200, kFy + 10, 700, 28, Justification::left, true);
+    g.drawText("kit " + kit.name, 200, kFy + 2, 900, 24, Justification::left, true);
 
     // header: the three columns on the encoders are lit
     const int y0 = 96, rowH = 34;
     g.setFont(mono(20.0f));
-    for (int c = 0; c < 5; ++c) {
-        const bool lit = c / 3 == set_ && c - set_ * 3 < 3;
+    for (int c = 0; c < kCols; ++c) {
+        const bool lit = setOf(c) == set_;
         g.setColour(lit ? kAccent : kDim.brighter(0.3f));
-        g.drawText(heads[c] + (lit ? " e" + String(c - set_ * 3 + 2) : String()), colX[c], y0 - 30, 130, 26,
+        g.drawText(heads[c] + (lit ? " e" + String(c - kSetFirst[set_] + 2) : String()), colX[c], y0 - 26, 130, 24,
                    Justification::left);
     }
     g.setColour(kDim.brighter(0.3f));
-    g.drawText("sample", 880, y0 - 30, 200, 26, Justification::left);
+    g.drawText("sample", kSampleX, y0 - 26, 200, 24, Justification::left);
 
     g.setFont(mono(22.0f));
     for (int s = 0; s < frond::kSlots; ++s) {
@@ -683,20 +701,20 @@ void SoundView::drawView(Graphics& g) {
         }
         g.setColour(s == slot_ ? kText : kDim.brighter(0.6f));
         g.drawText(String(s + 1) + " " + roles[s], 20, y, 170, rowH, Justification::centredLeft);
-        for (int c = 0; c < 5; ++c) {
+        for (int c = 0; c < kCols; ++c) {
             RangedAudioParameter* p = column(s, c);
-            g.setColour(s == slot_ && c / 3 == set_ ? kText : kDim.brighter(0.6f));
-            g.drawText(p ? p->getCurrentValueAsText() : String(), colX[c], y, 125, rowH, Justification::centredLeft,
-                       true);
+            g.setColour(s == slot_ && setOf(c) == set_ ? kText : kDim.brighter(0.6f));
+            g.drawText(p ? p->getCurrentValueAsText() : String(), colX[c], y, colX[std::min(c + 1, kCols - 1)] - colX[c] - 6
+                       + (c == kCols - 1 ? 100 : 0), rowH, Justification::centredLeft, true);
         }
         g.setColour(kit.sampleNames[s] == "-" || kit.sampleNames[s].isEmpty() ? kDim : kColour);
-        g.drawText(kit.sampleNames[s].isEmpty() ? String("-") : kit.sampleNames[s], 880, y, 630, rowH,
+        g.drawText(kit.sampleNames[s].isEmpty() ? String("-") : kit.sampleNames[s], kSampleX, y, kFx + kFw - kSampleX, rowH,
                    Justification::centredLeft, true);
     }
 
     g.setColour(kDim.brighter(0.3f));
     g.setFont(mono(18.0f));
-    g.drawText("enc 1 slot   enc 2-4 edit (push: fine)   up/down: source pitch decay / ctrl level   "
+    g.drawText("enc 1 slot   enc 2-4 edit (push: fine)   up / down: other columns (cutoff 1 = open)   "
                "push enc 1 or buttons 1-8: play",
                kFx, 440, kFw, 30, Justification::left);
 }

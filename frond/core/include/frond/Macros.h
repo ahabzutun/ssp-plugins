@@ -24,6 +24,7 @@ struct Macros {
     float rust = 0.5f;       // every effect amount and chance, the throw
     float weather = 0.5f;    // evolve, drift rate, arc
     float room = 0.5f;       // spread, distance, rotation
+    float dynamics = 0.5f;   // accents, ghosts, burst contours, vel tone, velocity range
 };
 
 // Bends s by the macros (each clamped to 0..1 first). All at 0.5 with THEME_CUSTOM: s unchanged.

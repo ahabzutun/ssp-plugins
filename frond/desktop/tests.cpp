@@ -229,6 +229,16 @@ static int bench() {
     wet.crush = wet.decimate = wet.drive = wet.filter = 1.0f;
     wet.crushChance = wet.decimateChance = wet.driveChance = wet.filterChance = wet.throwChance = 1.0f;
     cases.push_back({ "16 Weier voices, every effect", wet, true });
+    Settings toned = wet;  // and a tone filter on every slot, velocity shaping the sound
+    for (auto& sl : toned.slots) {
+        sl.cutoff = 0.6f;
+        sl.reso = 0.5f;
+        sl.ftype = 1;
+    }
+    toned.velTone = 1.0f;
+    toned.accent = 1.0f;
+    toned.contour = 1.0f;
+    cases.push_back({ "the same, tone filters, dynamics", toned, true });
     for (Source src : { SRC_CHAOS, SRC_CANTOR, SRC_FOLD }) {
         Settings s = dry;
         for (int i = kFirstFractalSlot; i < kSlots; ++i) s.slots[size_t(i)].source = src;
@@ -888,12 +898,13 @@ int main(int argc, char** argv) {
                     n.span == s.span && n.cascade == s.cascade && n.generations == s.generations &&
                     n.mutation == s.mutation && n.crush == s.crush && n.evolve == s.evolve &&
                     n.driftRate == s.driftRate && n.rotateBars == s.rotateBars && n.kick.chance == s.kick.chance &&
-                    n.kick.hits == s.kick.hits && n.clusterRate == s.clusterRate && n.form == s.form;
+                    n.kick.hits == s.kick.hits && n.clusterRate == s.clusterRate && n.form == s.form &&
+                    n.accent == s.accent && n.velTone == s.velTone && n.kick.velRange == s.kick.velRange;
         CHECK(same);
         Macros lo, hi;
-        for (float* f : { &lo.density, &lo.wander, &lo.sway, &lo.bloom, &lo.contagion, &lo.mutation, &lo.rust, &lo.weather, &lo.room })
+        for (float* f : { &lo.density, &lo.wander, &lo.sway, &lo.bloom, &lo.contagion, &lo.mutation, &lo.rust, &lo.weather, &lo.room, &lo.dynamics })
             *f = 0.0f;
-        for (float* f : { &hi.density, &hi.wander, &hi.sway, &hi.bloom, &hi.contagion, &hi.mutation, &hi.rust, &hi.weather, &hi.room })
+        for (float* f : { &hi.density, &hi.wander, &hi.sway, &hi.bloom, &hi.contagion, &hi.mutation, &hi.rust, &hi.weather, &hi.room, &hi.dynamics })
             *f = 1.0f;
         Settings c = s, w = s;
         applyMacros(c, lo);
@@ -904,6 +915,7 @@ int main(int argc, char** argv) {
         CHECK(c.evolve == 0.0f && w.evolve == 1.0f);
         CHECK(c.crush == 0.0f && c.crushChance == 0.0f && w.crush == 1.0f);
         CHECK(c.rotateBars == 16 && w.rotateBars == 1);
+        CHECK(c.accent == 0.0f && c.kick.velRange == 0.0f && w.accent == 1.0f && w.velTone == 1.0f && w.contour == 1.0f);
         Macros t;
         t.wander = 0.75f;  // half way up: half way to the wild end
         Settings h = s;
@@ -955,6 +967,160 @@ int main(int argc, char** argv) {
         }
         CHECK(treeRows);
         CHECK(cascaded > 0 && above == cascaded);
+    });
+
+    test("tone filter: a closed cutoff darkens the slot, Tune and Tone move the whole kit", [] {
+        auto kickEnergy = [](float cutoff, int type, float tone) {
+            Settings s;
+            s.kick.hits = 0;
+            s.snare.hits = 0;
+            s.snare.anchor = false;
+            s.kick.anchor = false;
+            s.slots[0].cutoff = cutoff;
+            s.slots[0].ftype = type;
+            s.kitTone = tone;
+            Engine e;
+            e.prepare(float(kSr));
+            e.set(s);
+            e.setSamplesPerStep(kStep);
+            e.fireKick(1.0f);
+            Rec r;
+            long long c = 0;
+            run(e, r, kSr / 2, c);
+            const auto& k = r.out[OUT_KICK];
+            double all = 0, hf = 0;
+            for (size_t i = 1; i < k.size(); ++i) {
+                all += double(k[i]) * k[i];
+                hf += double(k[i] - k[i - 1]) * (k[i] - k[i - 1]);
+            }
+            return std::make_pair(all, hf);
+        };
+        const auto open = kickEnergy(1.0f, 0, 0.0f), dark = kickEnergy(0.25f, 0, 0.0f), hp = kickEnergy(0.55f, 2, 0.0f);
+        const auto toned = kickEnergy(1.0f, 0, -1.0f);
+        std::printf("    kick high end: open %.3g, cutoff 0.25 %.3g, kit Tone -1 %.3g; body: open %.3g, high-pass %.3g\n",
+                    open.second, dark.second, toned.second, open.first, hp.first);
+        CHECK(dark.second < 0.5 * open.second);
+        CHECK(toned.second < 0.8 * open.second);
+        CHECK(hp.first < 0.5 * open.first);
+        Settings t;
+        t.kitTune = 7.0f;
+        Engine e;
+        e.prepare(float(kSr));
+        e.set(t);
+        CHECK(std::fabs(e.evolved().slots[2].pitch - (t.slots[2].pitch + 7.0f)) < 1e-4f);
+    });
+
+    test("kit drift: slots wander in pitch and brightness, within range", [&] {
+        Settings s;
+        s.kitDrift = 1.0f;
+        const auto v = evolveRun(s, 128);
+        float lo = 99, hi = -99, clo = 99, chi = -99;
+        for (const auto& b : v) {
+            lo = std::min(lo, b.s.slots[3].pitch - s.slots[3].pitch);
+            hi = std::max(hi, b.s.slots[3].pitch - s.slots[3].pitch);
+            clo = std::min(clo, b.s.slots[3].cutoff);
+            chi = std::max(chi, b.s.slots[3].cutoff);
+        }
+        std::printf("    slot 4 over 128 bars: pitch %+.2f .. %+.2f st, cutoff %.2f .. %.2f\n", lo, hi, clo, chi);
+        CHECK(hi - lo > 1.5f && lo >= -3.01f && hi <= 3.01f);
+        CHECK(chi - clo > 0.05f);
+    });
+
+    test("accents, ghosts: the floor gets louder and softer hits; Lock still repeats", [] {
+        auto floorVels = [](float accent, float ghosts, int* ghostCount) {
+            Settings s;
+            s.accent = accent;
+            s.ghosts = ghosts;
+            s.kick.velRange = 0.0f;
+            s.snare.velRange = 0.0f;
+            const Rec r = play(s, 16 * kBar);
+            std::vector<float> v;
+            int g = 0;
+            for (const auto& h : r.hits) {
+                if (h.h.kind != HIT_KICK && h.h.kind != HIT_SNARE) continue;
+                v.push_back(h.h.velocity);
+                if (h.h.kind == HIT_SNARE && h.h.velocity < 0.32f) ++g;
+            }
+            if (ghostCount) *ghostCount = g;
+            return v;
+        };
+        auto spread = [](const std::vector<float>& v) {
+            float lo = 1, hi = 0;
+            for (float x : v) lo = std::min(lo, x), hi = std::max(hi, x);
+            return hi - lo;
+        };
+        int g0 = 0, g1 = 0;
+        const auto flat = floorVels(0.0f, 0.0f, &g0), acc = floorVels(1.0f, 0.0f, nullptr), gh = floorVels(0.0f, 1.0f, &g1);
+        std::printf("    floor velocity spread: flat %.2f, accented %.2f; ghost snares %d -> %d (hits %zu -> %zu)\n",
+                    spread(flat), spread(acc), g0, g1, flat.size(), gh.size());
+        CHECK(spread(flat) < 0.01f);
+        CHECK(spread(acc) > 0.15f);
+        CHECK(g0 == 0 && g1 > 10 && gh.size() > flat.size());
+        Settings l;
+        l.accent = 1.0f;
+        l.ghosts = 1.0f;
+        l.contour = 1.0f;
+        l.velTone = 1.0f;
+        l.lockBars = 1;
+        const Rec r = play(l, 4 * kBar);
+        CHECK(!barHits(r, 2).empty() && barHits(r, 2) == barHits(r, 3));
+    });
+
+    test("burst contours: some bursts now swell or end on an accent", [] {
+        auto rising = [](float contour) {
+            Settings s;
+            s.contour = contour;
+            s.shape = SHAPE_STUTTER;  // even hits: any rise is the contour's
+            s.branch = 1.0f;
+            const Rec r = play(s, 16 * kBar);
+            // a burst = fractal hits between two base hits
+            int bursts = 0, rises = 0;
+            float first = -1, last = -1;
+            for (const auto& h : r.hits) {
+                if (h.h.kind != HIT_FRACTAL) {
+                    if (first >= 0) {
+                        ++bursts;
+                        rises += last > first * 1.15f;
+                    }
+                    first = last = -1;
+                    continue;
+                }
+                if (first < 0) first = h.h.velocity;
+                last = h.h.velocity;
+            }
+            return std::make_pair(rises, bursts);
+        };
+        const auto off = rising(0.0f), on = rising(1.0f);
+        std::printf("    bursts ending louder than they start: contour 0 %d of %d, contour 1 %d of %d\n", off.first,
+                    off.second, on.first, on.second);
+        CHECK(off.first == 0);
+        CHECK(on.first > on.second / 8);
+    });
+
+    test("vel tone: soft hits get quieter and darker against loud ones", [] {
+        auto ratio = [](float vt) {
+            auto energy = [&](float vel) {
+                Settings s;
+                s.kick.hits = s.snare.hits = 0;
+                s.kick.anchor = s.snare.anchor = false;
+                s.velTone = vt;
+                Engine e;
+                e.prepare(float(kSr));
+                e.set(s);
+                e.setSamplesPerStep(kStep);
+                e.fireSnare(vel);
+                Rec r;
+                long long c = 0;
+                run(e, r, kSr / 2, c);
+                double sum = 0;
+                for (float x : r.out[OUT_SNARE]) sum += double(x) * x;
+                return sum;
+            };
+            return energy(0.3f) / energy(1.0f);
+        };
+        const double flat = ratio(0.0f), shaped = ratio(1.0f);
+        std::printf("    soft / loud snare energy: vel tone 0 %.3f, vel tone 1 %.3f\n", flat, shaped);
+        CHECK(shaped < 0.7 * flat);
     });
 
     test("lock repeats the bar exactly; unlocked bars differ", [] {

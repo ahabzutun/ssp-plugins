@@ -192,6 +192,13 @@ int main(int argc, char** argv) {
         Thread::sleep(60);  // the view rebuilds its geometry at most every 45 ms
         shot(*ed, dir, "main-mycelium-gestures");
     }
+    show(PluginEditor::V_SOUND);
+    shot(*ed, dir, "sound-0");
+    ed->sound_->onDownButton(true);
+    ed->sound_->onDownButton(false);
+    ed->sound_->onDownButton(true);
+    ed->sound_->onDownButton(false);
+    shot(*ed, dir, "sound-1-filter");
 #elif SCREENS_MOD_hypha
     show(PluginEditor::V_PACKS);
     shot(*ed, dir, "packs-0");

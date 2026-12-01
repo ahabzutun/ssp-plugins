@@ -56,9 +56,10 @@ private:
     PluginProcessor& processor_;
 };
 
-// SOUND: the eight slots as one table (source, pitch, decay, ctrl, level, sample).
+// SOUND: the eight slots as one table (source, pitch, decay, ctrl, level, cutoff, reso, filter,
+// sample).
 //   encoder 1        : slot          encoders 2-4: the three columns lit (push while turning: fine)
-//   up / down        : source pitch decay <-> ctrl level
+//   up / down        : the three columns before / after
 //   push encoder 1, soft buttons 1-8: play the slot
 class SoundView : public ssp::BaseEditor {
 public:

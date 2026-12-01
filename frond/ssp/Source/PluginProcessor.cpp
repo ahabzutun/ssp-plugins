@@ -394,6 +394,14 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& v)
       weather(*v.getParameter(ID::weather)),
       room(*v.getParameter(ID::room)),
       fill(*v.getParameter(ID::fill)),
+      accent(*v.getParameter(ID::accent)),
+      ghosts(*v.getParameter(ID::ghosts)),
+      contour(*v.getParameter(ID::contour)),
+      velTone(*v.getParameter(ID::veltone)),
+      kitTune(*v.getParameter(ID::kittune)),
+      kitTone(*v.getParameter(ID::kittone)),
+      kitDrift(*v.getParameter(ID::kitdrift)),
+      dynamics(*v.getParameter(ID::dynamics)),
       io(v, ioLayout()) {
     for (int i = 0; i < frond::kSlots; ++i) {
         auto& sp = slots[size_t(i)];
@@ -402,6 +410,9 @@ PluginProcessor::PluginParams::PluginParams(AudioProcessorValueTreeState& v)
         sp.decay = v.getParameter(slotId(i, "decay"));
         sp.ctrl = v.getParameter(slotId(i, "ctrl"));
         sp.level = v.getParameter(slotId(i, "level"));
+        sp.cutoff = v.getParameter(slotId(i, "cut"));
+        sp.reso = v.getParameter(slotId(i, "res"));
+        sp.ftype = v.getParameter(slotId(i, "ftype"));
     }
 }
 
@@ -586,6 +597,22 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     F(ID::weather, "Weather", 0.0f, 1.0f, 0.5f);
     F(ID::room, "Room", 0.0f, 1.0f, 0.5f);
     trigger(ID::fill, "Fill", lastFill_, [this](float) { fillRequest_.store(true); });
+    // dynamics and the kit: every default plays as before
+    F(ID::accent, "Accent", 0.0f, 1.0f, d.accent);
+    F(ID::ghosts, "Ghosts", 0.0f, 1.0f, d.ghosts);
+    F(ID::contour, "Contour", 0.0f, 1.0f, d.contour);
+    F(ID::veltone, "Vel tone", 0.0f, 1.0f, d.velTone);
+    F(ID::kittune, "Tune st", -12.0f, 12.0f, d.kitTune, 0.5f);
+    F(ID::kittone, "Tone", -1.0f, 1.0f, d.kitTone);
+    F(ID::kitdrift, "Kit drift", 0.0f, 1.0f, d.kitDrift);
+    F(ID::dynamics, "Dynamics", 0.0f, 1.0f, 0.5f);
+    for (int i = 0; i < frond::kSlots; ++i) {
+        const auto& sl = d.slots[size_t(i)];
+        const String n = "S" + String(i + 1) + " ";
+        F(slotId(i, "cut"), n + "cutoff", 0.0f, 1.0f, sl.cutoff, 0.01f);
+        F(slotId(i, "res"), n + "reso", 0.0f, 1.0f, sl.reso, 0.01f);
+        C(slotId(i, "ftype"), n + "filter", { "low", "band", "high" }, sl.ftype);
+    }
     return params;
 }
 
@@ -938,7 +965,17 @@ frond::Settings PluginProcessor::buildSettings(const Cv& cv) {
         sl.decay = val(*sp.decay);
         sl.ctrl = val(*sp.ctrl);
         sl.level = val(*sp.level);
+        sl.cutoff = val(*sp.cutoff);
+        sl.reso = val(*sp.reso);
+        sl.ftype = jlimit(0, 2, ival(*sp.ftype));
     }
+    s.accent = val(p.accent);
+    s.ghosts = val(p.ghosts);
+    s.contour = val(p.contour);
+    s.velTone = val(p.velTone);
+    s.kitTune = val(p.kitTune);
+    s.kitTone = val(p.kitTone);
+    s.kitDrift = val(p.kitDrift);
     // Frond 2
     s.growth = val(p.growth);
     s.gravity = val(p.gravity);
@@ -971,6 +1008,7 @@ frond::Settings PluginProcessor::buildSettings(const Cv& cv) {
     m.rust = val(p.rust);
     m.weather = val(p.weather) + cv.weather;
     m.room = val(p.room);
+    m.dynamics = val(p.dynamics);
     frond::applyMacros(s, m);
     if (lockHeld_ && s.lockBars == 0) s.lockBars = 2;  // the Lock input / note
     return s;

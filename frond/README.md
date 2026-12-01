@@ -90,6 +90,20 @@ depth, span, cascade, the effects, spread, density, off-grid, clusters), each wi
 a build to a peak, often a **breakdown** (kick and snare thin out, sometimes the kick drops out
 entirely, bursts get long and sparse) and a **fill** on the last bar. *Arc* sets how deep it goes.
 
+**Dynamics** (SETUP DYNAMICS, the Dynamics macro on KIT): *Accent* gives kick and snare an
+accent motif, new every two bars, over the metre (the bar's first beat strongest, off-beats and
+off-grid hits softer), a crescendo through a fill and softer breakdowns. *Ghosts* adds soft snares
+on the off-16ths (grid and grown forms). *Contour* gives each burst a velocity shape: it swells,
+fades, peaks in the middle, ends on an accent or comes in waves. *Vel tone* makes velocity more
+than loudness: a hard hit is brighter, a bit longer and a touch higher, a soft one darker and
+quieter, also for hits from notes and trigger inputs.
+
+**The kit** (KIT page, SOUND): every slot has a tone filter (*cutoff*, *reso*, low / band / high,
+on every hit it plays, before the effects); *Tune* and *Tone* move the whole kit's pitch and
+brightness; *Kit drift* lets each slot wander slowly in pitch (±3 semitones) and brightness (±1.5
+octaves) on the evolve clock, and gives each lineage a tone of its own that its children inherit
+and mutate.
+
 **Lock** loops the last 1, 2, 4 or 8 bars exactly, evolution included: the evolve clock stands
 still and the loop's bars replay as they were. Unlocking carries on from there. Everything is
 seeded: the same seeds grow the same bars.
@@ -186,6 +200,7 @@ lives in **SETUP** (left shift), the eight sounds in **SOUND** (right arrow).
 | GROUND  | Theme     | Density      | Wander        | Sway      |
 | CANOPY  | Bloom     | Contagion    | Mutate genes  | Rust      |
 | WEATHER | Weather   | Season       | Room          | Level     |
+| KIT     | Dynamics  | Tune st      | Tone          | Kit drift |
 | PLAY    | Speed     | Fine         | Gate mode     | BPM       |
 | SEED    | Seed      | Base seed    | Mutate amount | Lock      |
 
@@ -204,6 +219,8 @@ The macros (0.5 = the SETUP settings as they are; 0 = the calm end, 1 = the wild
 | Weather | Evolve, Drift rate, Arc | still .. changing by itself, in phrases |
 | Season | the phrase: 4, 8, 16 or 32 bars | (a setting, not a macro) |
 | Room | Spread, Distance, rotation | narrow and still .. wide and turning |
+| Dynamics | Accent, Ghosts, Contour, Vel tone, kick and snare vel range | every hit alike .. very dynamic |
+| Tune, Tone, Kit drift | the whole kit's pitch (±12 st) and brightness (±3 octaves); slots wandering | (settings, not macros) |
 
 **SETUP** (left shift; left shift again for BACK), with a short explanation of each page on screen:
 
@@ -229,12 +246,14 @@ The macros (0.5 = the SETUP settings as they are; 0 = the calm end, 1 = the wild
 | ROOM      | Spread         | Distance        | Rotate bars    | Room angle    |
 | ROOM MORE | Rotate         | Rotate Hz       | Base spread    | Root angle    |
 | EVOLVE    | Evolve         | Drift rate      | Season         | Arc           |
+| DYNAMICS  | Accent         | Ghosts          | Contour        | Vel tone      |
 | NOTES     | Notes          | Pitched         | Root           | Ctl notes     |
 | NOTE MAP  | Kick note      | Snare note      | Burst note     | Fixed CC      |
 
-**SOUND** (right arrow): the eight slots as one table: source, pitch, decay, ctrl, level and the
-kit's sample. Encoder 1 picks the slot; encoders 2–4 edit the three lit columns (*source, pitch,
-decay*; down switches to *ctrl, level*, up back). Push encoder 1, or soft buttons 1–8, to play a
+**SOUND** (right arrow): the eight slots as one table: source, pitch, decay, ctrl, level, cutoff,
+reso, filter type and the kit's sample. Encoder 1 picks the slot; encoders 2–4 edit the lit
+columns: *source, pitch, decay*; down: *ctrl, level*; down again: *cutoff, reso, filter*; up goes
+back. Push encoder 1, or soft buttons 1–8, to play a
 slot on its own.
 
 **Soft buttons** (main view): RUN (toggle), GATE (held), SPAWN (a burst now), KICK, SNARE (fire
@@ -350,7 +369,9 @@ Slot 1 is the kick, slot 2 the snare, slots 3–8 the burst sources. *Source*:
 | Cantor | noise gated by a Cantor set (middle thirds cut, recursively) | depth 1–5 |
 | Fold | sine burst through a wavefolder | fold amount |
 
-*Pitch* in semitones (±24), *decay* in seconds (deeper levels get shorter), *level*.
+*Pitch* in semitones (±24), *decay* in seconds (deeper levels get shorter), *level*. *Cutoff*
+(0 = 30 Hz .. 1 = 18 kHz; 1 with *low* = open, no filter), *reso* and the *filter* type (low-,
+band-, high-pass): the slot's tone filter, on every hit.
 
 ---
 

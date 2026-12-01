@@ -3,7 +3,7 @@
 //   frond-render <seconds> <out.wav> [preset] [bpm] [seed]
 // Writes <out.wav> (stereo fold) and <out>-quad.wav (4 channels: FL FR RL RR).
 // Presets: default, sparse, dense, rush, drag, grid, leaves, wide, fast; grown, wander, wild, homing; clusters, clumps, strewn, storm, sparse2;
-// contagion, lineage, swarm; seasons, weather, squall
+// contagion, lineage, swarm; seasons, weather, squall; dynamic, tuned
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -45,6 +45,9 @@ static bool applyPreset(const std::string& p, frond::Settings& s) {
     if (p == "seasons") { s.growth = 2.0f; s.gravity = 0.4f; s.offGrid = 0.4f; s.shape = SHAPE_MIXED; s.span = 6.0f; s.cascade = 0.3f; s.mutation = 0.3f; s.evolve = 0.4f; s.arc = 0.9f; s.phraseBars = 16; return true; }
     if (p == "weather") { s.form = FORM_CLUSTERS; s.clusterRate = 7.0f; s.clump = 0.5f; s.shape = SHAPE_MIXED; s.span = 6.0f; s.cascade = 0.4f; s.refill = 0.3f; s.mutation = 0.4f; s.evolve = 0.6f; s.arc = 0.7f; s.phraseBars = 8; return true; }
     if (p == "squall") { s.form = FORM_CLUSTERS; s.clusterRate = 10.0f; s.clump = 0.7f; s.shape = SHAPE_MIXED; s.span = 4.0f; s.cascade = 0.5f; s.mutation = 0.5f; s.evolve = 1.0f; s.driftRate = 2.0f; s.arc = 1.0f; s.phraseBars = 4; return true; }
+    // dynamics and the kit
+    if (p == "dynamic") { s.growth = 2.0f; s.offGrid = 0.4f; s.shape = SHAPE_MIXED; s.span = 6.0f; s.cascade = 0.3f; s.accent = 1.0f; s.ghosts = 0.5f; s.contour = 1.0f; s.velTone = 0.8f; s.kick.velRange = 0.3f; s.snare.velRange = 0.3f; return true; }
+    if (p == "tuned") { s.form = FORM_CLUSTERS; s.clusterRate = 7.0f; s.shape = SHAPE_MIXED; s.span = 6.0f; s.cascade = 0.4f; s.mutation = 0.4f; s.accent = 0.8f; s.contour = 0.8f; s.velTone = 0.7f; s.kitTune = -3.0f; s.kitDrift = 0.8f; s.evolve = 0.4f; s.slots[0].cutoff = 0.55f; s.slots[1].cutoff = 0.75f; s.slots[1].reso = 0.35f; s.slots[3].ftype = 1; s.slots[3].cutoff = 0.6f; s.slots[3].reso = 0.6f; s.slots[4].ftype = 2; s.slots[4].cutoff = 0.65f; return true; }
     if (p == "sparse2") { s.form = FORM_CLUSTERS; s.clusterRate = 4.0f; s.clump = 0.6f; s.shape = SHAPE_MIXED; s.span = 8.0f; s.offGrid = 0.7f; return true; }
     if (p == "homing") { s.growth = 4.0f; s.gravity = 0.85f; s.offGrid = 0.4f; return true; }
     if (p == "fast") { s.speedStep = 7; s.speedFractalOnly = true; s.depth = 5; s.branch = 0.7f; return true; }

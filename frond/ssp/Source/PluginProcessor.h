@@ -141,6 +141,15 @@ PARAMETER_ID(rust)
 PARAMETER_ID(weather)
 PARAMETER_ID(room)
 PARAMETER_ID(fill)
+// dynamics and the kit (after Frond 2's first round)
+PARAMETER_ID(accent)
+PARAMETER_ID(ghosts)
+PARAMETER_ID(contour)
+PARAMETER_ID(veltone)
+PARAMETER_ID(kittune)
+PARAMETER_ID(kittone)
+PARAMETER_ID(kitdrift)
+PARAMETER_ID(dynamics)
 #undef PARAMETER_ID
 }  // namespace ID
 
@@ -196,7 +205,7 @@ public:
 
     struct SlotParams {
         RangedAudioParameter *src = nullptr, *pitch = nullptr, *decay = nullptr, *ctrl = nullptr,
-                             *level = nullptr;
+                             *level = nullptr, *cutoff = nullptr, *reso = nullptr, *ftype = nullptr;
     };
 
     struct PluginParams {
@@ -217,6 +226,7 @@ public:
         Parameter &cascade, &energy, &refill, &gens, &mutation, &evolve, &driftRate, &season, &arc;
         Parameter &theme, &mDensity, &wander, &sway, &bloom, &contagion, &mMutation, &rust, &weather, &room;
         Parameter &fill;
+        Parameter &accent, &ghosts, &contour, &velTone, &kitTune, &kitTone, &kitDrift, &dynamics;
         std::array<SlotParams, frond::kSlots> slots;
         drumio::Params io;  // mode, clock, BPM, clock units, notes (drumio/Params.h)
     } params_;

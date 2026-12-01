@@ -10,6 +10,10 @@
 
 namespace frond {
 
+// the tone filter's cutoff: 0..1 is kCutoffOctaves octaves up from 30 Hz (to about 18 kHz)
+constexpr float kCutoffOctaves = 9.2f;
+
+
 namespace {
 constexpr float kTwoPi = 6.2831853f;
 constexpr float kHalfPi = 1.5707963f;
@@ -142,6 +146,9 @@ void Engine::set(const Settings& in) {
     s_.driftRate = clampf(s_.driftRate, 0.25f, 4.0f);
     s_.phraseBars = s_.phraseBars <= 4 ? 4 : s_.phraseBars <= 8 ? 8 : s_.phraseBars <= 16 ? 16 : 32;
     s_.arc = clampf(s_.arc, 0.0f, 1.0f);
+    for (float* f : { &s_.accent, &s_.ghosts, &s_.contour, &s_.velTone, &s_.kitDrift }) *f = clampf(*f, 0.0f, 1.0f);
+    s_.kitTune = clampf(s_.kitTune, -12.0f, 12.0f);
+    s_.kitTone = clampf(s_.kitTone, -1.0f, 1.0f);
     if (s_.lockBars != lastLock_) {  // the loop is the bars just heard, the one playing included
         lastLock_ = s_.lockBars;
         lockStart_ = std::max<int64_t>(0, bar() - s_.lockBars + 1);
@@ -152,6 +159,9 @@ void Engine::set(const Settings& in) {
         sl.decay = clampf(sl.decay, 0.005f, 4.0f);
         sl.ctrl = clampf(sl.ctrl, 0.0f, 1.0f);
         sl.pitch = clampf(sl.pitch, -48.0f, 48.0f);
+        sl.cutoff = clampf(sl.cutoff, 0.0f, 1.0f);
+        sl.reso = clampf(sl.reso, 0.0f, 1.0f);
+        sl.ftype = std::clamp(sl.ftype, 0, 2);
     }
     base_ = s_;
     applyEvolve(evoPos_);  // knob moves are heard at once, evolved around
@@ -408,13 +418,31 @@ void Engine::plan(int64_t step) {
         Event e;
         e.kind = d == 0 ? HIT_KICK : HIT_SNARE;
         e.slot = uint8_t(d);
-        e.velocity = 1.0f - D.velRange * r.uniform();
+        e.velocity = clampf((1.0f - D.velRange * r.uniform()) * accentFor(eb, double(sib), d == 0), 0.0f, 1.0f);
         const double drift = std::clamp(double(bi(r)) * D.driftMs * sr_ / 1000.0, -0.45 * sps, 0.45 * sps);
         e.t = t0 + drift;
         e.key = mixKey(s_.seed, eb, uint32_t(sib), uint32_t(d + 11));
         push(e);
     }
     }  // growth 0
+
+    // ghost notes: soft snares on the off-16ths, more often next to a beat (not in clusters)
+    if (s_.ghosts > 0.0f && s_.form != FORM_CLUSTERS && (sib & 1)) {
+        kette::Rng r;
+        r.seed(mixKey(s_.baseSeed, eb, uint32_t(sib), 0x6405u));
+        const float near = (sib % 4 == 1 || sib % 4 == 3) ? 1.0f : 0.6f;
+        if (r.uniform() < 0.45f * s_.ghosts * near) {
+            Event e;
+            e.kind = HIT_SNARE;
+            e.slot = 1;
+            e.velocity = (0.14f + 0.16f * r.uniform()) * (phase_.breakdown ? 0.7f : 1.0f);
+            const double drift = std::clamp(double(bi(r)) * s_.snare.driftMs * sr_ / 1000.0, -0.3 * sps, 0.3 * sps);
+            e.t = std::max(time_, t0 + drift);
+            e.key = mixKey(s_.seed, eb, uint32_t(sib), 0x6406u);
+            e.noBurst = true;  // a ghost is the floor's, it grows nothing
+            push(e);
+        }
+    }
 
     if (s_.spawn == SPAWN_GRID) {
         auto gridRoot = [&](double t, uint32_t sub) {
@@ -487,7 +515,8 @@ void Engine::planGrown(int64_t step, uint32_t eb, double sps) {
             Event e;
             e.kind = kick ? HIT_KICK : HIT_SNARE;
             e.slot = uint8_t(kick ? 0 : 1);
-            e.velocity = (1.0f - D.velRange * r.uniform()) * (ghost ? 0.35f : 1.0f) * (l.depth >= 2 ? 0.85f : 1.0f);
+            e.velocity = clampf((1.0f - D.velRange * r.uniform()) * (ghost ? 0.35f : 1.0f) * (l.depth >= 2 ? 0.85f : 1.0f)
+                                    * accentFor(eb, l.pos + shift, kick), 0.0f, 1.0f);
             const double drift = std::clamp(double(bi(r)) * D.driftMs * sr_ / 1000.0, -0.45 * sps, 0.45 * sps);
             e.t = std::max(time_, time_ + (barStart + l.pos + shift + swing - pos_) * sps + drift);
             e.key = mixKey(s_.seed, eb, posKey, uint32_t(k + 31));
@@ -533,7 +562,8 @@ void Engine::planClusters(int64_t step, uint32_t eb, double sps) {
                 e.kind = kick ? HIT_KICK : HIT_SNARE;
                 e.slot = uint8_t(kick ? 0 : 1);
                 // the clump's first hit leads, the rest fall away: a clump reads as one figure
-                e.velocity = (1.0f - D.velRange * velRoll) * std::pow(0.82f, float(i)) * (i > 0 && !kick ? 0.8f : 1.0f);
+                e.velocity = clampf((1.0f - D.velRange * velRoll) * std::pow(0.82f, float(i)) * (i > 0 && !kick ? 0.8f : 1.0f)
+                                        * accentFor(eb, pos, kick), 0.0f, 1.0f);
                 const double drift = std::clamp(double(driftRoll * 2.0f - 1.0f) * D.driftMs * sr_ / 1000.0, -0.45 * sps, 0.45 * sps);
                 e.t = std::max(time_, time_ + (barStart + pos - pos_) * sps + drift);
                 e.key = mixKey(s_.seed, eb, uint32_t(clumpNo * 16 + i), 0xC1u);
@@ -592,6 +622,44 @@ void Engine::fillNow(float velocity) {
 }
 
 
+// Floor dynamics: the bar's metre (beats loud, 8ths less, 16ths and off-grid hits soft), an accent
+// motif rolled per two bars (one to three accented 16ths), a crescendo through a fill and softer
+// breakdowns, mixed in by Accent. Kick and snare get the same motif, the kick less of it.
+float Engine::accentFor(uint32_t eb, double posInBar, bool kick) const {
+    if (s_.accent <= 0.0f) return 1.0f;
+    const double p = std::clamp(posInBar, 0.0, double(kStepsPerBar) - 1e-6);
+    const int st = int(std::lround(p)) % kStepsPerBar;
+    const bool onGrid = std::fabs(p - std::round(p)) < 0.08;
+    float m = !onGrid ? 0.45f : st == 0 ? 1.0f : st % 4 == 0 ? 0.8f : st % 2 == 0 ? 0.64f : 0.5f;
+    kette::Rng r;
+    r.seed(mixKey(s_.baseSeed, eb / 2u, 0xACCEu));
+    const int accents = 1 + int(r.uniform() * 3.0f);
+    for (int k = 0; k < accents; ++k)
+        if (int(r.uniform() * float(kStepsPerBar)) == st && onGrid) m = 1.1f;
+    if (phase_.fill) m *= 0.55f + 0.5f * float(p / double(kStepsPerBar));  // into the fill
+    if (phase_.breakdown) m *= 0.75f;
+    const float a = s_.accent * (kick ? 0.6f : 1.0f);
+    return std::max(0.05f, 1.0f + (m - 1.0f) * a);
+}
+
+// Burst dynamics: each burst rolls a shape for its velocities, f = 0 at its start, 1 at its end;
+// Contour mixes it in.
+float Engine::contourGain(uint32_t key, float f) const {
+    if (s_.contour <= 0.0f) return 1.0f;
+    kette::Rng r;
+    r.seed(key ^ 0xD7A11u);
+    f = clampf(f, 0.0f, 1.0f);
+    float g = 1.0f;
+    switch (std::min(4, int(r.uniform() * 5.0f))) {
+        case 0: g = 0.3f + 0.75f * f; break;                         // swell
+        case 1: g = 1.05f - 0.7f * f; break;                         // fade away
+        case 2: g = 0.4f + 0.7f * std::sin(3.14159265f * f); break;  // peak in the middle
+        case 3: g = f > 0.8f ? 1.25f : 0.55f; break;                 // the last hit accented
+        default: g = 0.7f + 0.35f * std::cos(12.566371f * f); break; // waves
+    }
+    return std::max(0.0f, 1.0f + (g - 1.0f) * s_.contour);
+}
+
 // A slow random walk, -1..1, for one target: smooth steps between random knots, one knot every
 // 8..64 bars (its own period, divided by Drift rate). Worked out from the evolve bar alone, so
 // Lock and the seed decide it; nothing is stored.
@@ -617,6 +685,17 @@ float Engine::walk(uint32_t target, int64_t evoBar) const {
 // The bar's settings: the knobs (base_), walked around by Drift and bent by the phrase's arc.
 void Engine::applyEvolve(int64_t evoBar) {
     s_ = base_;
+    // the kit: Tune and Tone on every slot; Kit drift walks each slot's pitch and brightness
+    for (int i = 0; i < kSlots; ++i) {
+        Slot& sl = s_.slots[size_t(i)];
+        float semis = base_.kitTune, oct = 3.0f * base_.kitTone;
+        if (base_.kitDrift > 0.0f) {
+            semis += 3.0f * base_.kitDrift * walk(uint32_t(40 + 2 * i), evoBar);
+            oct += 1.5f * base_.kitDrift * walk(uint32_t(41 + 2 * i), evoBar);
+        }
+        sl.pitch = clampf(sl.pitch + semis, -48.0f, 48.0f);
+        sl.cutoff = clampf(sl.cutoff + oct / kCutoffOctaves, 0.0f, 1.0f);
+    }
     const float ev = base_.evolve;
     if (ev <= 0.0f) {
         phase_ = Phase{};
@@ -722,6 +801,7 @@ void Engine::grow(double t, float angleTurns, float velocity, uint32_t key, floa
     b.gene.slot = uint8_t(s_.voiceMap == MAP_ONE ? s_.oneSlot
                                                   : kFirstFractalSlot + std::min(kFractalSlots - 1, int(g.uniform() * kFractalSlots)));
     b.gene.fxKey = g.next() | 1u;
+    b.gene.tone = s_.kitDrift > 0.0f ? (2.0f * g.uniform() - 1.0f) * s_.kitDrift : 0.0f;
     // the burst, then the bursts its hits seed (a queue, not recursion: the audio thread's stack)
     lineageHits_ = 0;
     cascadeCount_ = 0;
@@ -769,8 +849,16 @@ void Engine::cascadeFrom(const Burst& b, const Event& hit) {
 // One trait changes: the voice, the pitch (a Ratio step up or down), the effect colour, or (for a
 // gesture, when shapes are mixed) the shape.
 Engine::Gene Engine::mutate(Gene g, kette::Rng& r) const {
-    const int traits = (s_.shape == SHAPE_MIXED && g.shape != SHAPE_TREE) ? 4 : 3;
-    switch (std::min(traits - 1, int(r.uniform() * float(traits)))) {
+    // the traits: voice, pitch, effect colour, tone (with Kit drift), shape (mixed gestures)
+    const bool tone = s_.kitDrift > 0.0f, shape = s_.shape == SHAPE_MIXED && g.shape != SHAPE_TREE;
+    const int traits = 3 + (tone ? 1 : 0) + (shape ? 1 : 0);
+    int pick = std::min(traits - 1, int(r.uniform() * float(traits)));
+    if (pick == 3 && tone) {
+        g.tone = clampf(g.tone + (r.uniform() < 0.5f ? -1.0f : 1.0f) * (0.4f + 0.8f * s_.kitDrift), -3.0f, 3.0f);
+        return g;
+    }
+    if (pick >= 3) pick = 3;  // the shape
+    switch (pick) {
         case 0:
             if (s_.voiceMap != MAP_ONE)
                 g.slot = uint8_t(kFirstFractalSlot + (g.slot - kFirstFractalSlot + 1 + int(r.uniform() * (kFractalSlots - 1))) % kFractalSlots);
@@ -852,7 +940,7 @@ void Engine::tree(const Burst& b) {
             Event e;
             e.kind = HIT_FRACTAL;
             e.level = uint8_t(ch.level);
-            e.velocity = ch.vel;
+            e.velocity = clampf(ch.vel * contourGain(key, float((ch.start - t) / std::max(1.0, double(b.span) * stepS))), 0.0f, 1.0f);
             e.t = ch.start + ((c & 1) ? double(s_.swing) * 0.5 * ch.len : 0.0)
                   + double(bi(r)) * jitter * double(lv)
                   + double(s_.flamMs + s_.levelDragMs * float(ch.level)) * sr_ / 1000.0;
@@ -878,6 +966,9 @@ void Engine::tree(const Burst& b) {
                 e.slot = ch.gene.slot;
                 e.fxKey = ch.gene.fxKey;
                 e.pitch += ch.gene.pitch;
+                e.toneOct = ch.gene.tone;
+            } else {
+                e.toneOct = b.gene.tone;
             }
             e.gen = uint8_t(b.gen);
             push(e);
@@ -999,6 +1090,7 @@ void Engine::gesture(const Burst& b) {
                 break;
             default: break;
         }
+        vel = clampf(vel * contourGain(b.key, f), 0.0f, 1.0f);
         if (vel < kMinVelocity) continue;
         e.velocity = vel;
         e.pitch = pitch + pj * s_.pitchSpread * 0.25f;
@@ -1009,6 +1101,7 @@ void Engine::gesture(const Burst& b) {
         e.t = snapTime(t + when + double(s_.flamMs + s_.levelDragMs * float(e.level)) * sr_ / 1000.0);
         e.key = r.next();
         e.fxKey = fxKey;
+        e.toneOct = b.gene.tone;
         e.nodeT = t + when;
         e.parentT = i == 0 ? (b.rootNodeT >= 0.0 ? b.rootNodeT : t) : lastNodeT;
         e.row = uint8_t(std::min(255, b.row0 + int(e.level)));
@@ -1123,7 +1216,7 @@ void Engine::fire(const Event& e, int offset) {
         if (!cand.on) { v = &cand; break; }
         if (cand.age < v->age) v = &cand;
     }
-    startVoice(*v, e.slot, e.velocity, e.pitch, e.decayScale, e.key);
+    startVoice(*v, e.slot, e.velocity, e.pitch, e.decayScale, e.key, e.toneOct);
     float angle = e.angle + rotation_;
     angle -= std::floor(angle);
     setGains(v->g, angle, e.dist);
@@ -1231,22 +1324,40 @@ int Engine::activeFractalVoices() const {
 //   Chaos   logistic map r 3.56..4 (pitched tick .. noise)
 //   Cantor  Cantor-set depth 1..5      Fold    fold amount
 
-void Engine::startVoice(Voice& v, int slot, float velocity, float pitch, float decayScale, uint32_t dice) {
+void Engine::startVoice(Voice& v, int slot, float velocity, float pitch, float decayScale, uint32_t dice,
+                        float toneOct) {
     const Slot& sl = s_.slots[size_t(slot)];
     const kette::Sample* smp = samples_[size_t(slot)];
     Source src = sl.source;
     if (src == SRC_SAMPLE && (!smp || smp->empty()))
         src = slot == 0 ? SRC_KICK : slot == 1 ? SRC_SNARE : SRC_WEIER;
-    const float st = clampf(sl.pitch + pitch, -48.0f, 48.0f);
-    const float dec = std::max(0.005f, sl.decay * decayScale);
+    // Vel tone: a harder hit is brighter, a bit longer and a touch higher, a soft one darker and
+    // quieter (0: velocity is loudness only)
+    const float vt = s_.velTone, dv = velocity - 0.75f;
+    const float st = clampf(sl.pitch + pitch + vt * 1.5f * dv, -48.0f, 48.0f);
+    const float dec = std::max(0.005f, sl.decay * decayScale * (1.0f + vt * 0.8f * dv));
     const float ctrl = sl.ctrl;
+
+    // the slot's tone filter: its cutoff, the lineage's tone, and the velocity's brightness
+    const float cutOct = sl.cutoff * kCutoffOctaves + toneOct + vt * 2.4f * dv;
+    v.ttype = -1;
+    if (sl.ftype != 0 || cutOct < kCutoffOctaves - 0.05f) {  // an open low-pass costs nothing
+        v.ttype = sl.ftype;
+        const float fc = std::min(30.0f * std::exp2(std::max(0.0f, cutOct)), 0.45f * sr_);
+        const float g = std::tan(3.14159265f * fc / sr_);
+        v.tk = 1.0f / (0.6f + 9.0f * sl.reso);
+        v.ta1 = 1.0f / (1.0f + g * (g + v.tk));
+        v.ta2 = g * v.ta1;
+        v.ta3 = g * v.ta2;
+        v.tc1 = v.tc2 = 0.0f;
+    }
 
     v.on = true;
     v.src = src;
     v.age = ++age_;
     v.env = 1.0f;
     v.envMul = decayMul(dec, sr_);
-    v.amp = velocity * sl.level;
+    v.amp = (vt > 0.0f ? std::pow(std::max(velocity, 0.0f), 1.0f + 0.5f * vt) : velocity) * sl.level;
     v.noise.seed(mixKey(dice, 0xB0B0u));  // from the hit's dice: a locked bar repeats exactly
     v.np = 0;
     v.phase = 0.0f;
@@ -1508,8 +1619,25 @@ void voiceBlock(V& v, float* __restrict b, int n, float sr) {
     if (v.env < 1e-4f) v.on = false;
 }
 
-// The effects a hit rolled, each as its own loop: filter -> drive -> crush -> decimate.
 template <typename V>
+void toneBlock(V& v, float* __restrict b, int n) {  // the slot's tone filter (TPT state variable)
+    float ic1 = v.tc1, ic2 = v.tc2;
+    const float a1 = v.ta1, a2 = v.ta2, a3 = v.ta3, k = v.tk;
+    const int type = v.ttype;
+    for (int i = 0; i < n; ++i) {
+        const float x = b[i];
+        const float v3 = x - ic2;
+        const float v1 = a1 * ic1 + a2 * v3;
+        const float v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0f * v1 - ic1;
+        ic2 = 2.0f * v2 - ic2;
+        b[i] = type == 0 ? v2 : type == 1 ? v1 * k * 1.4f : x - k * v1 - v2;
+    }
+    v.tc1 = ic1, v.tc2 = ic2;
+}
+
+// The effects a hit rolled, each as its own loop: filter -> drive -> crush -> decimate.
+template <class V>
 void effectsBlock(V& v, float* __restrict b, int n) {
     if (v.ftype >= 0) {
         float ic1 = v.ic1, ic2 = v.ic2;
@@ -1572,6 +1700,7 @@ void Engine::renderVoices(float* const* out, int offset, int n) {
         for (auto& v : frac_) {
             if (!v.on) continue;
             voiceBlock(v, buf, len, sr_);
+            if (v.ttype >= 0) toneBlock(v, buf, len);
             if (v.fx) effectsBlock(v, buf, len);
             const float a = v.amp * s_.burstLevel;
             const float g0 = v.g[0] * a, g1 = v.g[1] * a, g2 = v.g[2] * a, g3 = v.g[3] * a;
@@ -1595,12 +1724,14 @@ void Engine::renderVoices(float* const* out, int offset, int n) {
         for (auto& v : kick_) {
             if (!v.on) continue;
             voiceBlock(v, buf, len, sr_);
+            if (v.ttype >= 0) toneBlock(v, buf, len);
             for (int i = 0; i < len; ++i) k[i] += v.amp * buf[i];
         }
         float* sn = out[OUT_SNARE] + offset + at;
         for (auto& v : snare_) {
             if (!v.on) continue;
             voiceBlock(v, buf, len, sr_);
+            if (v.ttype >= 0) toneBlock(v, buf, len);
             for (int i = 0; i < len; ++i) sn[i] += v.amp * buf[i];
         }
     }

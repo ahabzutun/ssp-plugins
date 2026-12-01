@@ -50,7 +50,8 @@ void theme(Settings& s, Theme t) {
 
 void applyMacros(Settings& s, const Macros& in) {
     Macros m = in;
-    for (float* f : { &m.density, &m.wander, &m.sway, &m.bloom, &m.contagion, &m.mutation, &m.rust, &m.weather, &m.room })
+    for (float* f : { &m.density, &m.wander, &m.sway, &m.bloom, &m.contagion, &m.mutation, &m.rust, &m.weather, &m.room,
+                      &m.dynamics })
         *f = clamp01(*f);
     theme(s, m.theme);
 
@@ -91,6 +92,13 @@ void applyMacros(Settings& s, const Macros& in) {
     s.distance = std::clamp(bend(s.distance, m.room, 0.0f, 1.0f), -1.0f, 1.0f);
     s.rotateBars = std::clamp(int(std::lround(bendLog(float(s.rotateBars), m.room, 16.0f, 1.0f))), 1, 16);
     s.rotateHz = std::clamp(bend(s.rotateHz, m.room, 0.0f, 1.0f), 0.0f, 2.0f);
+
+    // KIT: every hit alike .. very dynamic
+    s.accent = clamp01(bend(s.accent, m.dynamics, 0.0f, 1.0f));
+    s.ghosts = clamp01(bend(s.ghosts, m.dynamics, 0.0f, 0.6f));
+    s.contour = clamp01(bend(s.contour, m.dynamics, 0.0f, 1.0f));
+    s.velTone = clamp01(bend(s.velTone, m.dynamics, 0.0f, 1.0f));
+    for (Drum* d : { &s.kick, &s.snare }) d->velRange = clamp01(bend(d->velRange, m.dynamics, 0.0f, 0.5f));
 }
 
 }  // namespace frond

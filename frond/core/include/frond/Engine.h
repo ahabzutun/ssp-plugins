@@ -95,6 +95,10 @@ struct Slot {
     float decay = 0.1f;   // seconds to -60 dB
     float ctrl = 0.5f;    // 0..1, the synth's main control (see Engine.cpp, startVoice)
     float level = 0.7f;
+    // the slot's tone filter (on every hit it plays): cutoff 0..1 = 30 Hz .. 18 kHz (1 = open for
+    // a low-pass), resonance 0..1, type 0 low-pass, 1 band-pass, 2 high-pass
+    float cutoff = 1.0f, reso = 0.1f;
+    int ftype = 0;
 };
 
 struct Settings {
@@ -132,6 +136,17 @@ struct Settings {
     float driftRate = 1.0f;     // 0.25..4: walk periods are 8..64 bars divided by this
     int phraseBars = 8;         // 4, 8, 16 or 32
     float arc = 0.5f;           // 0..1: how deep build, breakdown and fill go
+    // dynamics (0 = as before)
+    float accent = 0.0f;        // 0..1: kick and snare follow an accent motif (2 bars), quieter off-beats,
+                                // a crescendo into a fill, softer breakdowns
+    float ghosts = 0.0f;        // 0..1: soft snare notes on the off-16ths (grid and grown forms)
+    float contour = 0.0f;       // 0..1: each burst a velocity shape (swell, fade, peak, last, wave)
+    float velTone = 0.0f;       // 0..1: louder = brighter, longer, a touch higher; softer = darker, quieter
+    // the kit as a whole
+    float kitTune = 0.0f;       // -12..12 semitones on every slot
+    float kitTone = 0.0f;       // -1..1: every slot's cutoff, +-3 octaves
+    float kitDrift = 0.0f;      // 0..1: slots wander in pitch (+-3 st) and brightness (+-1.5 oct);
+                                // lineages carry a tone that mutates
     int depth = 4;              // 1..kMaxDepth
     float branch = 0.6f;        // 0..1, chance a part is kept
     bool leavesOnly = false;    // only the deepest level sounds
@@ -289,6 +304,7 @@ private:
         bool noBurst = false;  // base hits: grows no burst (the later hits of a cluster)
         uint8_t gen = 0;       // fractal hits: cascade generation
         uint8_t row = 0, parentRow = 0;  // fractal hits: for drawing (see Hit)
+        float toneOct = 0.0f;  // fractal hits: the lineage's tone (octaves on the slot's cutoff)
         double nodeT = 0.0, parentT = 0.0;  // fractal hits: tree part starts, for drawing
         bool audition = false;
     };
@@ -320,6 +336,9 @@ private:
         int ftype = -1;  // 0 LP, 1 BP, 2 HP
         float fa1 = 0.0f, fa2 = 0.0f, fa3 = 0.0f, fk = 1.0f, ic1 = 0.0f, ic2 = 0.0f;
         float thrL = 0.0f, thrR = 0.0f;
+        // the slot's tone filter (-1 = open), before the effects
+        int ttype = -1;
+        float ta1 = 0.0f, ta2 = 0.0f, ta3 = 0.0f, tk = 1.0f, tc1 = 0.0f, tc2 = 0.0f;
     };
 
     void plan(int64_t step);
@@ -329,7 +348,9 @@ private:
     void push(const Event& e);
     void popTop();
     void clearEvents(bool fractalOnly);
-    void startVoice(Voice& v, int slot, float velocity, float pitch, float decayScale, uint32_t dice);
+    void startVoice(Voice& v, int slot, float velocity, float pitch, float decayScale, uint32_t dice, float toneOct = 0.0f);
+    float accentFor(uint32_t eb, double posInBar, bool kick) const;  // floor dynamics, a multiplier
+    float contourGain(uint32_t key, float f) const;                   // burst dynamics, f 0..1 along it
     uint8_t rollFx(Voice& v, uint32_t key, int level);
     double posAt(double t) const { return pos_ + (t - time_) / samplesPerBaseStep(); }
     void planGrown(int64_t step, uint32_t eb, double sps);
@@ -340,6 +361,7 @@ private:
         float pitch = 0.0f;  // semitones on top
         uint32_t fxKey = 0;
         Shape shape = SHAPE_TREE;
+        float tone = 0.0f;  // octaves on the slot's cutoff
     };
     struct Burst {
         double t = 0.0;
