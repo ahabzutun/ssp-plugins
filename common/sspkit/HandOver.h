@@ -34,6 +34,16 @@ public:
     void collect() {
         for (auto& r : retired_) delete r.exchange(nullptr, std::memory_order_acq_rel);
     }
+    // Worker thread: as collect(), but each one the audio thread handed back is shown to before(t)
+    // first (it is no longer in use: read what you need from it).
+    template <class Before>
+    void collect(Before&& before) {
+        for (auto& r : retired_)
+            if (T* t = r.exchange(nullptr, std::memory_order_acq_rel)) {
+                before(t);
+                delete t;
+            }
+    }
 
     // Audio thread. install(T*) must leave nothing reading the old one. True when it switched.
     template <class Install>

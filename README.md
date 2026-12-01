@@ -10,6 +10,7 @@ Modules for the [Percussa SSP](https://www.percussa.com/), built on
 | [**Spore**](spore/) | A spectral-spatial voice: a sound analysed into up to 64 partials (sine plus noise band each, with its own gate) that move through a room around four speakers or two. Fields (rotate, orbit, drift, wave, gyre), Doppler and air, probabilistic pulses on a clock, FM/AM per partial, maps made on the module from WAVs, Vutu `.utu` maps, CV outputs that follow the sound. |
 | [**Frond**](frond/) | A fractal percussion machine: a kick and a snare whose hits grow bursts, recursive splits of time into ever smaller hits, each with its own microtiming, effects (crush, decimate, drive, filter) and place in a quad room. Run, speed, gate, mutate and undo for live play; lockable seeds; kits made on the module (drum kits or micro grains), Surge kits imported. |
 | [**Trip**](trip/) | A 4-channel field-recording morpher: 16 recordings run at once as seamless endless loops (built once, streamed from the card) on a 4×4 grid; an X/Y cursor with spread and glide morphs through them, a quad room places each one (angle, distance, width, a rear copy, rotation free or synced to a clock), a multimode filter shapes the master. Then a digital degrade: a codec losing bitrate, a call falling apart (water, stutters, freezes), sample-rate reduction. Packs made on the module or with `trip-pack`, a pack browser, MIDI notes for the 16 cells. |
+| [**Sora**](sora/) | A quad live spectral freeze and morph: four channels through a high-resolution STFT (up to 16384 points, overlap 16), frozen at any moment into partials that keep playing; four layers per channel, morphed by a front sweeping across frequency while each partial glides to its partner. Blur, Thin, Tilt, Shift; a Room that spreads the frozen partials around the outputs by pitch and turns them; frosts (frozen layers as WAVs, any WAV loads as a layer), layers kept with the patch. |
 | [**Thrum**](thrum/) | A quad multiband compressor: 2–4 bands over FL FR RL RR, Linkwitz-Riley crossover that adds back up flat, per-band threshold / ratio / attack / release / makeup / range, lift (upward compression), auto release, channel linking (independent, front-rear, left-right, all), parallel mix, an external sidechain that ducks band by band, and each band's gain reduction as CV. All four channels run as one NEON register: three bands take under 1 % of a core at 48 kHz. |
 
 All of them talk to a controller host over a small text protocol (`ssp/Source/StateLink.*`: what pack, kit or map is
@@ -32,6 +33,7 @@ cd spore && scripts/build-ssp.sh     # -> spore/build-ssp/spore.so (uses ../surg
 cd frond && scripts/build-ssp.sh     # -> frond/build-ssp/frond.so (uses ../surge's core)
 cd trip && scripts/build-ssp.sh      # -> trip/build-ssp/trip.so (uses ../surge's core)
 cd thrum && scripts/build-ssp.sh     # -> thrum/build-ssp/thrum.so (uses ../surge's core)
+cd sora && scripts/build-ssp.sh      # -> sora/build-ssp/sora.so (uses ../surge's core)
 ```
 
 Copy the `.so` files to `/media/BOOT/plugins` on the SSP's card and restart it.
