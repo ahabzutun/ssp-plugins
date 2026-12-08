@@ -64,6 +64,7 @@ Every module shares:
 | `common/scripts` | `build-ssp.sh`, `deploy.sh` (each module's `scripts/` call them with its name) |
 | `common/toolchain` | the cross-compile toolchain (each module's `toolchain/` links to it) |
 | [`tools/screens`](tools/screens/) | renders a module's screens on the Mac, to check UI changes |
+| [`tools/perf`](tools/perf/) | `tour.sh`: a whole-SSP CPU recording per module and screen while you play (every module reports through `common/sspkit/PerfDump.h`), with the slowest blocks and spikes |
 
 Fix a shared thing there once, not in each module.
 

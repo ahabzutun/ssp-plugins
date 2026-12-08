@@ -5,7 +5,8 @@
 //   sora-scene [size = 16384] [overlap = 16] [morph = 3]
 // Environment: SECS (30), MAX=1 (Max's patch of Dec 8 2026: Drift 0.85, Room, Thin, Tilt, ...),
 // DRIFT, ROOM=1, SET_DRIFT / SET_TILT / SET_SHIFT / SET_FLOW, NOROOM=1, ONECH=1 (one channel),
-// DENSE=1 / FLAT=1 (many partials), ONSET=1 (profile the second a freeze starts, and what its slow
+// DENSE=1 / FLAT=1 (many partials), THINJUMP=1 (Thin 0.75 -> 0 -> 0.75 at 10 / 12 s),
+// MORPHJUMP=1 (frozen on layer A, at 10 s the morph glides to `morph`), ONSET=1 (profile the second a freeze starts, and what its slow
 // blocks held), OUT=file (channels 0, 1 as raw floats, to compare builds), PROFILE=1 (a sampling
 // profile to /tmp/scene-pcs.txt, with the library map; look it up with addr2line). On Linux the
 // frozen part also reads the hardware counters (cycles, instructions, cache and TLB misses).
@@ -138,7 +139,10 @@ int main(int argc, char** argv) {
         if (sec >= 1 && sec <= 4)
             for (int c = 0; c < 2; ++c) s.requestCapture(c, sec - 1);
         const bool frozen = sec >= 6;
-        s.setMorph(frozen ? morph : 0.0f);
+        // THINJUMP=1: Thin 0.75 -> 0 at 10 s and back at 12 s (as when Max turned it in the tour)
+        if (std::getenv("THINJUMP") && (sec == 10 || sec == 12)) s.setThin(sec == 10 ? 0.0f : 0.75f);
+        // MORPHJUMP=1: frozen at layer A until 10 s, then the target jumps to `morph` (gliding, Max's 1.2 s)
+        s.setMorph(frozen ? (std::getenv("MORPHJUMP") && sec < 10 ? 0.0f : morph) : 0.0f);
         for (int b = 0; b < sr / block; ++b) {
             if (flat) {  // 400 phasors per channel, turned per sample (sin() per partial is too slow here)
                 for (int c = 0; c < 4; ++c) {
