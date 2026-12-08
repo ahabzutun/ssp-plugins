@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -52,12 +53,30 @@ private:
 };
 
 // Counters of the host's frame calls, for a module's /tmp/<name>-state.txt (one set per .so).
+// The first set is reset by whoever reads it (the debug files); the totals below never are
+// (PerfDump.h reads differences): frames, software repaints, GL passes, and the UI thread's time
+// in the gate in µs: repainting, copying the last image, overlays, GL.
 struct FrameStats {
     std::atomic<int> calls{ 0 }, painted{ 0 }, forced{ 0 }, draws{ 0 }, passed{ 0 }, visCalls{ 0 }, overlays{ 0 };
+    std::atomic<uint32_t> totalFrames{ 0 }, totalPainted{ 0 }, totalGL{ 0 };
+    std::atomic<uint64_t> paintUs{ 0 }, copyUs{ 0 }, overlayUs{ 0 }, glUs{ 0 };
+    // FramePatch.h, inside the overlay time: copying the area in, drawing, copying it back out
+    std::atomic<uint64_t> patchInUs{ 0 }, patchDrawUs{ 0 }, patchOutUs{ 0 };
 };
 inline FrameStats& frameStats() {
     static FrameStats s;
     return s;
+}
+
+// The gate's own copy of the last paint (ordinary memory), set while overlay() runs: what the host's
+// buffer holds under the overlay. FramePatch reads from here instead of the host's buffer.
+struct FrameBase {
+    const unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+};
+inline FrameBase& frameBase() {
+    static FrameBase b;
+    return b;
 }
 
 }  // namespace sspkit

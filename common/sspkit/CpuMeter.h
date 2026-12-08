@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 
 #include <juce_graphics/juce_graphics.h>
 
@@ -39,6 +40,10 @@ public:
         if (s != uiSeq_) uiSeq_ = s, uiSeen_ = now;
         return now - uiSeen_ > 500.0;
     }
+    // running totals since start (any thread): time spent in processBlock, and audio made, in ns
+    // (PerfDump.h: the difference between two readings is the exact load in between)
+    uint64_t busyNanos() const { return busyNs_.load(std::memory_order_relaxed); }
+    uint64_t audioNanos() const { return audioNs_.load(std::memory_order_relaxed); }
 
 private:
     static constexpr int kAvgSlots = 4, kPeakSlots = 8;  // quarter seconds: 1 s average, 2 s peak
@@ -47,6 +52,8 @@ private:
     void add(double busy, int samples) {
         if (samples <= 0) return;
         const double span = double(samples) / sampleRate_;
+        busyNs_.fetch_add(uint64_t(busy * 1e9), std::memory_order_relaxed);
+        audioNs_.fetch_add(uint64_t(span * 1e9), std::memory_order_relaxed);
         busy_ += busy;
         span_ += span;
         blockPeak_ = std::max(blockPeak_, float(busy / span));
@@ -72,6 +79,7 @@ private:
     int slot_ = 0;
     std::atomic<float> avg_{ 0.0f }, peak_{ 0.0f };
     std::atomic<unsigned> seq_{ 0 };
+    std::atomic<uint64_t> busyNs_{ 0 }, audioNs_{ 0 };  // written by the audio thread only
     mutable unsigned uiSeq_ = 0;  // UI thread only
     mutable double uiSeen_ = 0.0;
 };

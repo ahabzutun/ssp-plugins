@@ -42,6 +42,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     for (auto* p : getParameters()) p->addListener(this);
 
     house_.start(100, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        perfDump_.write(cpuMeter_);  // touch /tmp/ssp-perf (PerfDump.h)
         if (tick % 20 == 0) housekeeping();
     });
 

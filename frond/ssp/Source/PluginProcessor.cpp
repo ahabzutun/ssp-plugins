@@ -36,6 +36,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     midiTransportInput(true);  // MIDI start / stop (off by default in the base class)
 
     house_.start(20, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        perfDump_.write(cpuMeter_);  // touch /tmp/ssp-perf (PerfDump.h)
         if (mutateRequest_.exchange(false)) doMutate();
         if (undoRequest_.exchange(false)) doUndo();
         if (tick % 5 == 0) releaseTriggers();

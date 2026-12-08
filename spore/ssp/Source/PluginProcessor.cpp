@@ -63,6 +63,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     info_.fundamental = mapSlot_.active()->fundamental;
 
     house_.start(100, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        perfDump_.write(cpuMeter_);  // touch /tmp/ssp-perf (PerfDump.h)
         releaseTriggers();
         if (tick % 20 == 0) housekeeping();
     });

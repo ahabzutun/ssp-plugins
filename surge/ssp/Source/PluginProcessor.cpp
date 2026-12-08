@@ -66,6 +66,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     info_.name = "test sounds";
     init();
     house_.start(100, [this, lastPlay = 0](unsigned tick) mutable {  // common/sspkit/Housekeeper.h
+        perfDump_.write(cpuMeter_);  // touch /tmp/ssp-perf (PerfDump.h)
         // Play mirrors the transport, which notes, the Run input and MIDI start / stop also
         // change: only when the transport changed, so a fresh hand on Play isn't undone
         const int play = uiPlay_.load(std::memory_order_relaxed);

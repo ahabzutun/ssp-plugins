@@ -16,6 +16,7 @@
 #include "MidiByName.h"
 #include "StateLink.h"
 #include "CpuMeter.h"
+#include "PerfDump.h"
 #include "ssp/BaseProcessor.h"
 #include "spore/Analyse.h"
 #include "spore/Engine.h"
@@ -106,6 +107,7 @@ public:
 
 private:
     CpuMeter cpuMeter_;
+    sspkit::PerfDump perfDump_{ "spore", this };  // touch /tmp/ssp-perf (PerfDump.h)
 
 public:
     explicit PluginProcessor();

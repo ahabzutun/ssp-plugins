@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "CpuMeter.h"
+#include "PerfDump.h"
 #include "Housekeeper.h"
 #include "MidiByName.h"
 #include "StateLink.h"
@@ -178,6 +179,7 @@ private:
     trip::Engine engine_;
     float sampleRate_ = 48000.0f;
     CpuMeter cpuMeter_;
+    sspkit::PerfDump perfDump_{ "trip", this };  // touch /tmp/ssp-perf (PerfDump.h)
 
     static constexpr int kMaxBlock = 8192;
     std::vector<float> out_[trip::kOuts];

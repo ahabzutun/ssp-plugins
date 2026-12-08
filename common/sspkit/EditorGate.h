@@ -61,8 +61,10 @@ public:
         const size_t bytes = size_t(width) * size_t(height) * 4;
         const bool same = width == lastW_ && height == lastH_ && last_.size() == bytes;
         const bool changed = client && client->changedSinceLastPaint();  // asked every frame
+        st.totalFrames.fetch_add(1, std::memory_order_relaxed);
         if (client && buffer && !force_ && same && !changed && now - lastRender_ < client->minFrameMs()) {
             std::memcpy(buffer, last_.data(), bytes);  // the last image, ~1 ms
+            st.copyUs.fetch_add(micros(now), std::memory_order_relaxed);
         } else {
             if (force_) st.forced.fetch_add(1, std::memory_order_relaxed);
             st.painted.fetch_add(1, std::memory_order_relaxed);
@@ -76,10 +78,18 @@ public:
             lastW_ = width, lastH_ = height;
             force_ = false;
             if (client) client->reportRender(float(end - now));
+            st.totalPainted.fetch_add(1, std::memory_order_relaxed);
+            st.paintUs.fetch_add(micros(now), std::memory_order_relaxed);  // repaint + keeping the copy
         }
         shown_ = juce::Time::getMillisecondCounterHiRes();  // after the paint: a slow one can't switch GL off
         rendered_ = true;
-        if (client && buffer) client->overlay(buffer, width, height);
+        if (client && buffer) {
+            const double t0 = shown_;
+            if (last_.size() == bytes) frameBase() = { last_.data(), width, height };  // = what is in buffer now
+            client->overlay(buffer, width, height);
+            frameBase() = {};
+            st.overlayUs.fetch_add(micros(t0), std::memory_order_relaxed);
+        }
         snapshot(buffer, width, height);
     }
 
@@ -98,7 +108,10 @@ public:
         }
         if (auto* client = dynamic_cast<GateClient*>(inner_->editorComponent())) {
             st.passed.fetch_add(1, std::memory_order_relaxed);
+            st.totalGL.fetch_add(1, std::memory_order_relaxed);
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
             client->drawGL(width, height);
+            st.glUs.fetch_add(micros(t0), std::memory_order_relaxed);
         }
     }
 
@@ -106,6 +119,11 @@ public:
     void poke() { force_ = true; }  // a button or encoder: paint the next frame
 
 private:
+    static uint64_t micros(double sinceMs) {  // µs from a getMillisecondCounterHiRes() reading to now
+        const double d = juce::Time::getMillisecondCounterHiRes() - sinceMs;
+        return d > 0.0 ? uint64_t(d * 1000.0) : 0;
+    }
+
     void snapshot(const unsigned char* buffer, int width, int height) {
         if (!buffer || ++snapCount_ % 16 != 0) return;  // ~1 check a second
         if (std::FILE* t = std::fopen(snapReq_.c_str(), "r")) {

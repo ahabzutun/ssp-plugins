@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "CpuMeter.h"
+#include "PerfDump.h"
 #include "HandOver.h"
 #include "Housekeeper.h"
 #include "MidiByName.h"
@@ -140,6 +141,7 @@ private:
     tmpl::Engine engine_;
     float sampleRate_ = 48000.0f;
     CpuMeter cpuMeter_;
+    sspkit::PerfDump perfDump_{ "tmpl", this };  // touch /tmp/ssp-perf (PerfDump.h)
 
     // sounds: worker -> audio thread, never freed or waited for there (common/sspkit/HandOver.h)
     sspkit::HandOver<tmpl::Sound> soundSlot_;

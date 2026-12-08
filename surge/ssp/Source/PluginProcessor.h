@@ -14,6 +14,7 @@
 #include "MidiByName.h"
 #include "StateLink.h"
 #include "CpuMeter.h"
+#include "PerfDump.h"
 #include "drumio/DrumIO.h"
 #include "drumio/Params.h"
 #include "ssp/BaseProcessor.h"
@@ -71,6 +72,7 @@ public:
 
 private:
     CpuMeter cpuMeter_;
+    sspkit::PerfDump perfDump_{ "surge", this };  // touch /tmp/ssp-perf (PerfDump.h)
 
 public:
     explicit PluginProcessor();

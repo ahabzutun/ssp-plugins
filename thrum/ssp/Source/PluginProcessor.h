@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "CpuMeter.h"
+#include "PerfDump.h"
 #include "Housekeeper.h"
 #include "MidiByName.h"
 #include "StateLink.h"
@@ -187,6 +188,7 @@ private:
     float lastThrCv_ = 0.0f, lastMixCv_ = 0.0f;
     bool settingsValid_ = false;
     CpuMeter cpuMeter_;
+    sspkit::PerfDump perfDump_{ "thrum", this };  // touch /tmp/ssp-perf (PerfDump.h)
 
     // made last, stopped first
     std::unique_ptr<StateLink> stateLink_;

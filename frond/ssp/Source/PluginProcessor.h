@@ -21,6 +21,7 @@
 
 #include <mutex>
 #include "CpuMeter.h"
+#include "PerfDump.h"
 #include "drumio/DrumIO.h"
 #include "drumio/Params.h"
 #include "ssp/BaseProcessor.h"
@@ -159,6 +160,7 @@ public:
 
 private:
     CpuMeter cpuMeter_;
+    sspkit::PerfDump perfDump_{ "frond", this };  // touch /tmp/ssp-perf (PerfDump.h)
 
 public:
     explicit PluginProcessor();
