@@ -48,6 +48,7 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
     init();
     midiTransportInput(true);  // MIDI start (e.g. I2M.START) resets; off by default in the base class
     house_.start(100, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        perfDump_.write(cpuMeter_);  // touch /tmp/ssp-perf (PerfDump.h)
         releaseTriggers();
         if (tick % 20 == 0) housekeeping();
     });
@@ -730,6 +731,15 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     const float energy = engine_.energy();
     int h = 0;
     const int nh = engine_.hitCount();
+    // channel pointers once per block (setSample per sample and channel cost more than the copy)
+    float* const outMixL = buffer.getWritePointer(O_MIX_L);
+    float* const outMixR = buffer.getWritePointer(O_MIX_R);
+    float* const outHit = buffer.getWritePointer(O_HIT);
+    float* const outHitX = buffer.getWritePointer(O_HIT_X);
+    float* const outHitY = buffer.getWritePointer(O_HIT_Y);
+    float* const outEnergy = buffer.getWritePointer(O_ENERGY);
+    float* const outLeft = buffer.getWritePointer(O_LEFT);
+    float* const outRight = buffer.getWritePointer(O_RIGHT);
     for (int s = 0; s < sz; ++s) {
         while (h < nh && int(engine_.hit(h).time - blockStart) <= s) {
             const auto& hit = engine_.hit(h++);
@@ -741,14 +751,14 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
             if (hit.x < 1.0f / 3.0f) leftTrig_ = trigLength_;
             if (hit.x > 2.0f / 3.0f) rightTrig_ = trigLength_;
         }
-        buffer.setSample(O_MIX_L, s, outL_[s]);
-        buffer.setSample(O_MIX_R, s, outR_[s]);
-        buffer.setSample(O_HIT, s, hitTrig_ > 0 ? 1.0f : 0.0f);
-        buffer.setSample(O_HIT_X, s, hitX_);
-        buffer.setSample(O_HIT_Y, s, hitY_);
-        buffer.setSample(O_ENERGY, s, energy);
-        buffer.setSample(O_LEFT, s, leftTrig_ > 0 ? 1.0f : 0.0f);
-        buffer.setSample(O_RIGHT, s, rightTrig_ > 0 ? 1.0f : 0.0f);
+        outMixL[s] = outL_[size_t(s)];
+        outMixR[s] = outR_[size_t(s)];
+        outHit[s] = hitTrig_ > 0 ? 1.0f : 0.0f;
+        outHitX[s] = hitX_;
+        outHitY[s] = hitY_;
+        outEnergy[s] = energy;
+        outLeft[s] = leftTrig_ > 0 ? 1.0f : 0.0f;
+        outRight[s] = rightTrig_ > 0 ? 1.0f : 0.0f;
         if (hitTrig_ > 0) --hitTrig_;
         if (leftTrig_ > 0) --leftTrig_;
         if (rightTrig_ > 0) --rightTrig_;

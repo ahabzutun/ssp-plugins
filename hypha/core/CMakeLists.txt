@@ -10,5 +10,7 @@ target_compile_features(schwarm_core PUBLIC cxx_std_17)
 target_link_libraries(schwarm_core PUBLIC kette_core)
 set_target_properties(schwarm_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if (NOT MSVC)
-    target_compile_options(schwarm_core PRIVATE -Wall -Wextra)
+    # -fno-math-errno: std::sqrt becomes the bare instruction, without a compare and branch after it
+    # for errno (same results; on the SSP the compare stalls the pipeline)
+    target_compile_options(schwarm_core PRIVATE -Wall -Wextra -fno-math-errno)
 endif ()

@@ -13,6 +13,7 @@
 #include "MidiByName.h"
 #include "StateLink.h"
 #include "CpuMeter.h"
+#include "PerfDump.h"
 #include "ssp/BaseProcessor.h"
 
 using namespace juce;
@@ -80,6 +81,7 @@ public:
 
 private:
     CpuMeter cpuMeter_;
+    sspkit::PerfDump perfDump_{ "hypha", this };  // touch /tmp/ssp-perf (PerfDump.h)
 
 public:
     explicit PluginProcessor();

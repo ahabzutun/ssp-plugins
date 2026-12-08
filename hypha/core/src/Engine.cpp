@@ -1,11 +1,117 @@
 #include "schwarm/Engine.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
+#include <cstring>
+
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define SCHWARM_NEON 1
+#endif
 
 namespace schwarm {
 
 namespace {
+
+// ---- performance overhaul (Dec 2026), measured on the SSP with desktop/prof.cpp and hardware
+// counters (perf_event_open works there; there is no perf binary):
+// - On the Cortex-A17 a float compare that branches (vmrs), a float -> int move into an integer
+//   register, or an S-register write read back as a Q register stalls the pipeline and costs more
+//   than the arithmetic around it. The sample loops work from read positions prepared in arrays
+//   (whole sample and fraction, four at a time with NEON) and read four samples at once.
+// - Memory: each voice reads its own spot of a large pack, and the SSP's other software shares the
+//   1 MB L2, so waiting for DRAM was a large part of the time. Voices prefetch what their next
+//   chunk reads; the link search reads packed positions (px_ / py_ / pz_).
+// - The control tick's motion and links are spread over the chunks between ticks (controlSlice).
+// The plain part, the exchange, the fades and the output are bit for bit as before; grain
+// positions now come from start + k * step (rounding differs, far below a sample), the link
+// search's square root is NEON's estimate + Newton steps, and the slices move particles a little
+// earlier or later than before (the swarm takes another, equally likely path).
+struct Pos {
+    alignas(16) float p[kChunk];    // position
+    alignas(16) int32_t i[kChunk];  // int(p)
+    alignas(16) float f[kChunk];    // p - float(i)
+};
+
+// p = p0 + s * inc for s = 0 .. m-1 (fused, as the scalar expression compiles); whole part at most maxI
+inline void linePositions(float p0, float inc, int m, Pos& o, int32_t maxI = INT32_MAX) {
+    int s = 0;
+#ifdef SCHWARM_NEON
+    static const float kRamp[4] = { 0.0f, 1.0f, 2.0f, 3.0f };
+    const float32x4_t vp0 = vdupq_n_f32(p0), vinc = vdupq_n_f32(inc), four = vdupq_n_f32(4.0f);
+    const int32x4_t vmax = vdupq_n_s32(maxI);
+    float32x4_t vs = vld1q_f32(kRamp);
+    for (; s + 4 <= m; s += 4) {
+        const float32x4_t p = vfmaq_f32(vp0, vs, vinc);
+        const int32x4_t i = vminq_s32(vcvtq_s32_f32(p), vmax);
+        vst1q_f32(o.p + s, p);
+        vst1q_s32(o.i + s, i);
+        vst1q_f32(o.f + s, vsubq_f32(p, vcvtq_f32_s32(i)));
+        vs = vaddq_f32(vs, four);
+    }
+#endif
+    for (; s < m; ++s) {
+        const float p = p0 + float(s) * inc;
+        o.p[s] = p;
+        o.i[s] = std::min(int(p), int(maxI));
+        o.f[s] = p - float(o.i[s]);
+    }
+}
+
+// g[s] = scale * min(1, (end - p[s]) * k): the 5 ms fades at a fragment's end (scale 1 is exact)
+inline void endGains(const float* p, int m, float end, float k, float scale, float* g) {
+    int s = 0;
+#ifdef SCHWARM_NEON
+    const float32x4_t ve = vdupq_n_f32(end), vk = vdupq_n_f32(k), one = vdupq_n_f32(1.0f), vsc = vdupq_n_f32(scale);
+    for (; s + 4 <= m; s += 4)
+        vst1q_f32(g + s, vmulq_f32(vsc, vminq_f32(one, vmulq_f32(vsubq_f32(ve, vld1q_f32(p + s)), vk))));
+#endif
+    for (; s < m; ++s) g[s] = scale * std::min(1.0f, (end - p[s]) * k);
+}
+
+// Ask for the audio a voice reads in its next chunk now, so it is in the cache by then. Each voice
+// reads its own spot of a large pack, and waiting for memory line by line cost more than all the
+// arithmetic (measured on the SSP). `from` is where reading starts, `samples` how far it goes
+// (backwards when reversed). A prefetch never faults, and changes nothing but timing.
+inline void prefetchRead(const float* from, float samples, bool reverse) {
+    const int lines = std::min(8, int(samples) / 16 + 2);  // 16 floats per 64-byte line
+    const uintptr_t a = reinterpret_cast<uintptr_t>(from);
+    for (int l = 0; l < lines; ++l)
+        __builtin_prefetch(reinterpret_cast<const void*>(reverse ? a - uintptr_t(64 * l) : a + uintptr_t(64 * l)));
+}
+
+#ifdef SCHWARM_NEON
+// Four interpolated reads a + (b - a) * f at once (the same fused multiply-add as the scalar
+// line): lane l reads base[i_l], base[i_l + 1], or base[-i_l], base[-i_l - 1] backwards. The two
+// samples of a lane sit side by side, so each lane is one 64-bit load, and an unzip sorts them
+// into a and b. (Single-float lane loads compile to S-register writes, and reading the Q
+// register right after stalls the A17: those made the first NEON version no faster.)
+template <bool kRev>
+inline float32x4_t lerp4(const float* base, const int32_t* i, float32x4_t f) {
+    const float32x2_t d0 = vld1_f32(kRev ? base - i[0] - 1 : base + i[0]);
+    const float32x2_t d1 = vld1_f32(kRev ? base - i[1] - 1 : base + i[1]);
+    const float32x2_t d2 = vld1_f32(kRev ? base - i[2] - 1 : base + i[2]);
+    const float32x2_t d3 = vld1_f32(kRev ? base - i[3] - 1 : base + i[3]);
+    const float32x4x2_t u = vuzpq_f32(vcombine_f32(d0, d1), vcombine_f32(d2, d3));  // evens, odds
+    const float32x4_t a = kRev ? u.val[1] : u.val[0], b = kRev ? u.val[0] : u.val[1];
+    return vfmaq_f32(a, vsubq_f32(b, a), f);
+}
+#endif
+
+// how many of the (rising, non-negative) positions are below `end` (> 0): compared as integers
+inline int countBelow(const float* p, int m, float end) {
+    int32_t e;
+    std::memcpy(&e, &end, 4);
+    int c = 0;
+    while (c < m) {
+        int32_t b;
+        std::memcpy(&b, p + c, 4);
+        if (b >= e) break;
+        ++c;
+    }
+    return c;
+}
 
 constexpr float kTwoPi = 6.28318530718f;
 constexpr float kHeadroom = 0.5f;
@@ -28,13 +134,7 @@ struct HannTable {
         for (int i = 0; i <= kWindow; ++i) w[i] = 0.5f - 0.5f * std::cos(kTwoPi * float(i) / float(kWindow));
     }
 };
-const HannTable kHann;
-
-inline float hann(float phase) {  // phase 0..kWindow
-    const int i = std::min(int(phase), kWindow - 1);
-    const float f = phase - float(i);
-    return kHann.w[i] + (kHann.w[i + 1] - kHann.w[i]) * f;
-}
+const HannTable kHann;  // read as kHann.w[i] + (kHann.w[i + 1] - kHann.w[i]) * f, i = min(int(phase), kWindow - 1)
 
 
 float smoothstep(float t) {
@@ -290,12 +390,17 @@ bool Follower::process(float l, float r) {
 Engine::Engine() {
     rng_.seed(0x5C4A12u);
     restoreAuto(1, 1);
+    chunkCoef_ = 1.0f - std::exp(-float(kChunk) / (0.05f * sr_));  // as prepare() sets them, for sr_'s default
+    mixStep_ = float(kChunk) / (0.02f * sr_);
 }
 
 void Engine::prepare(float sampleRate) {
     sr_ = sampleRate > 1000.0f ? sampleRate : 48000.0f;
     attackLen_ = int(0.02f * sr_);
     plainFadeLen_ = std::max(1, int(0.01f * sr_));
+    chunkCoef_ = 1.0f - std::exp(-float(kChunk) / (0.05f * sr_));  // stretch smoothing per chunk
+    mixStep_ = float(kChunk) / (0.02f * sr_);                       // exchange: linear, 20 ms full scale
+    ctlSlices_ = std::max(1, int(sr_ / 120.0f / float(kChunk)));    // whole chunks between two ticks
 }
 
 void Engine::setPack(const Pack* pack) {
@@ -311,6 +416,7 @@ void Engine::setPack(const Pack* pack) {
         P.y = f.homeY;
         homeZ_[i] = 0.1f + 0.8f * (1.0f - clampf(f.feat[0], 0.0f, 1.0f));  // quiet = further back
         P.z = homeZ_[i];
+        px_[size_t(i)] = P.x, py_[size_t(i)] = P.y, pz_[size_t(i)] = P.z;
     }
     for (int i = 0; i < n_; ++i)
         for (int j = 0; j < n_; ++j) {
@@ -372,17 +478,27 @@ void Engine::chunkStart() {
         ctlAcc_ -= ctlPeriod;
         controlTick();
     }
+    controlSlice();
 
-    for (auto& e : queue_) {
-        if (!e.used || e.time > now_) continue;
-        e.used = false;
-        stimulate(e.frag, e.strength, e.hops, e.pitch);
+    // due events, in queue order; the queue is only scanned when one is due (schedule() keeps
+    // queueNext_ at the earliest time; events scheduled during the scan are always later)
+    if (now_ >= queueNext_) {
+        queueNext_ = UINT64_MAX;
+        for (auto& e : queue_) {
+            if (!e.used) continue;
+            if (e.time > now_) {
+                queueNext_ = std::min(queueNext_, e.time);
+                continue;
+            }
+            e.used = false;
+            stimulate(e.frag, e.strength, e.hops, e.pitch);
+        }
     }
 
     // per voice: smoothed stretch and the share of grains borrowed from the nearest neighbour
     const float stretch = clampf(params.stretch, 0.0f, 1.0f) * tScale_ * (params.autoOn ? phrase_.stretchScale : 1.0f);
     const float borrow = clampf(params.borrow, 0.0f, 1.0f) * bScale_;
-    const float coef = 1.0f - std::exp(-float(kChunk) / (0.05f * sr_));
+    const float coef = chunkCoef_, step = mixStep_;
     for (auto& v : voices_) {
         if (!v.on || v.frag >= n_) continue;
         const Particle& P = p_[v.frag];
@@ -407,7 +523,6 @@ void Engine::chunkStart() {
             }
         }
         v.mixTarget = xt;
-        const float step = float(kChunk) / (0.02f * sr_);  // linear, 20 ms full scale
         v.mix += clampf(v.mixTarget - v.mix, -step, step);
         v.share = v.mix;
         if (v.mix > 0.02f && v.borrowFrag >= 0) {
@@ -483,9 +598,35 @@ template <bool kRev, bool kNb>
 void grainRun(const float* base, const float* nbBase, float mix, float& p, float inc, float& w, float wInc,
               float* acc, int m) {
     constexpr float kNorm = 2.0f / 3.0f;  // 3 Hann windows overlap to 1.5
-    for (int k = 0; k < m; ++k) {
-        const int i = int(p);
-        const float fr = p - float(i);
+    // read and window positions for the whole run (m <= kChunk), each as start + k * step: they
+    // used to be summed one step at a time, and the stores of that loop, read back four at a time,
+    // stalled the A17 (a wide load can't take its data from narrow stores still on their way).
+    // Computed in one go they differ from the old sums only in float rounding (well below a
+    // thousandth of a sample), and nothing but the sound depends on them.
+    Pos P, W;
+    linePositions(p, inc, m, P);
+    linePositions(w, wInc, m, W, kWindow - 1);
+    p = p + float(m) * inc;
+    w = w + float(m) * wInc;
+    int k = 0;
+#ifdef SCHWARM_NEON
+    {
+        const float32x4_t vmix = vdupq_n_f32(mix), vnorm = vdupq_n_f32(kNorm);
+        for (; k + 4 <= m; k += 4) {
+            const float32x4_t fr = vld1q_f32(P.f + k);
+            float32x4_t x = lerp4<kRev>(base, P.i + k, fr);
+            if (kNb) {
+                const float32x4_t y = lerp4<kRev>(nbBase, P.i + k, fr);
+                x = vfmaq_f32(x, vmix, vsubq_f32(y, x));
+            }
+            const float32x4_t h = lerp4<false>(kHann.w, W.i + k, vld1q_f32(W.f + k));
+            vst1q_f32(acc + k, vfmaq_f32(vld1q_f32(acc + k), vmulq_f32(x, h), vnorm));
+        }
+    }
+#endif
+    for (; k < m; ++k) {
+        const int i = P.i[k];
+        const float fr = P.f[k];
         float x;
         if (kRev) x = base[-i] + (base[-i - 1] - base[-i]) * fr;
         else x = base[i] + (base[i + 1] - base[i]) * fr;
@@ -493,11 +634,48 @@ void grainRun(const float* base, const float* nbBase, float mix, float& p, float
             const float y = kRev ? nbBase[-i] + (nbBase[-i - 1] - nbBase[-i]) * fr : nbBase[i] + (nbBase[i + 1] - nbBase[i]) * fr;
             x += mix * (y - x);
         }
-        acc[k] += x * hann(w) * kNorm;
-        p += inc;
-        w += wInc;
+        const int wi = W.i[k];
+        const float h = kHann.w[wi] + (kHann.w[wi + 1] - kHann.w[wi]) * W.f[k];  // hann(w)
+        acc[k] += x * h * kNorm;
     }
 }
+
+// the plain part's samples 0 .. run-1, raw (fades at the fragment's end included)
+template <bool kRev, bool kChop, bool kNb>
+void plainRun(const float* base, const float* nbBase, const Pos& P, const float* chopG, const float* nbG, int nbCount,
+              int run, float* acc) {
+    int s = 0;
+#ifdef SCHWARM_NEON
+    const int nbVec = kNb ? nbCount & ~3 : 0;  // whole groups of 4 with the neighbour
+    for (; s + 4 <= run; s += 4) {
+        if (kNb && s >= nbVec && s < nbCount) break;  // a group the neighbour ends in: scalar
+        const float32x4_t fr = vld1q_f32(P.f + s);
+        float32x4_t x = lerp4<kRev>(base, P.i + s, fr);
+        if (kChop) x = vmulq_f32(x, vld1q_f32(chopG + s));
+        if (kNb && s < nbVec) {
+            const float32x4_t y = lerp4<kRev>(nbBase, P.i + s, fr);
+            x = vfmaq_f32(x, vld1q_f32(nbG + s), vsubq_f32(y, x));
+        }
+        vst1q_f32(acc + s, x);
+    }
+#endif
+    for (; s < run; ++s) {
+        const int i = P.i[s];
+        const float fr = P.f[s];
+        float x = kRev ? base[-i] + (base[-i - 1] - base[-i]) * fr : base[i] + (base[i + 1] - base[i]) * fr;
+        if (kChop) x *= chopG[s];
+        if (kNb && s < nbCount) {
+            const float y = kRev ? nbBase[-i] + (nbBase[-i - 1] - nbBase[-i]) * fr : nbBase[i] + (nbBase[i + 1] - nbBase[i]) * fr;
+            x += nbG[s] * (y - x);
+        }
+        acc[s] = x;
+    }
+}
+
+using PlainFn = void (*)(const float*, const float*, const Pos&, const float*, const float*, int, int, float*);
+const PlainFn kPlain[8] = { plainRun<false, false, false>, plainRun<false, false, true>, plainRun<false, true, false>,
+                            plainRun<false, true, true>,   plainRun<true, false, false>,  plainRun<true, false, true>,
+                            plainRun<true, true, false>,   plainRun<true, true, true> };
 
 }  // namespace
 
@@ -550,33 +728,39 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
         }
         const float mix = v.mix;
         float fade = v.plainFade;
-        for (int s = 0; s < run; ++s) {
-            if (s == sw) {
+        if (run > 0) {
+            // raw samples first: positions, end fades, then one tight loop for this voice's case
+            Pos P;
+            linePositions(p0, inc, run, P);
+            alignas(16) float chopG[kChunk], nbG[kChunk];
+            if (chopped) endGains(P.p, run, float(len - 1.0 - double(is)), chopFade, 1.0f, chopG);
+            int nbCount = 0;
+            if (nbBase) {
+                nbCount = countBelow(P.p, run, nbEnd);
+                endGains(P.p, nbCount, nbEnd, invFade, mix, nbG);
+            }
+            kPlain[(v.reverse ? 4 : 0) + (chopped ? 2 : 0) + (nbCount > 0 ? 1 : 0)](base, nbBase, P, chopG, nbG, nbCount,
+                                                                                      run, acc);
+            // then the fade into the grains: from where they take over (or from the start)
+            int from = run;
+            if (v.granular) from = 0;
+            else if (sw < run) {
                 v.granular = true;
-                v.cursor = v.plainPos + double(s) * double(inc);
+                v.cursor = v.plainPos + double(sw) * double(inc);
                 fade = 1.0f;
                 v.grainTimer = 0;
-                gStart = s;
+                gStart = sw;
+                from = sw;
             }
-            const float p = p0 + float(s) * inc;
-            const int i = int(p);
-            const float fr = p - float(i);
-            float x = v.reverse ? base[-i] + (base[-i - 1] - base[-i]) * fr : base[i] + (base[i + 1] - base[i]) * fr;
-            if (chopped) x *= std::min(1.0f, (float(len - 1.0 - double(is)) - p) * chopFade);
-            if (nbBase && p < nbEnd) {
-                const float y = v.reverse ? nbBase[-i] + (nbBase[-i - 1] - nbBase[-i]) * fr : nbBase[i] + (nbBase[i + 1] - nbBase[i]) * fr;
-                x += mix * std::min(1.0f, (nbEnd - p) * invFade) * (y - x);
-            }
-            if (v.granular) {
-                x *= fade;
+            for (int s = from; s < run; ++s) {
+                acc[s] *= fade;
                 fade -= plainFadeStep;
                 if (fade <= 0.0f) {
-                    acc[s] = x;
                     v.plainOn = false;
+                    std::fill(acc + s + 1, acc + run, 0.0f);  // the plain part has ended here
                     break;
                 }
             }
-            acc[s] = x;
         }
         v.plainFade = fade;
         v.plainPos += double(run) * double(inc);
@@ -616,23 +800,53 @@ void Engine::renderVoice(Voice& v, float* L, float* R, int n) {
     }
 
     // 3. velocity, depth low-pass, fade, pan
-    const float gl = v.vel * v.gL, gr = v.vel * v.gR;
-    for (int s = 0; s < n; ++s) {
-        v.lp += v.lpA * (acc[s] - v.lp);
-        float x = v.lp;
-        if (v.fading) {
-            v.fade -= v.fadeStep;
-            if (v.fade <= 0.0f) {
+    const float gl = v.vel * v.gL, gr = v.vel * v.gR, lpA = v.lpA;
+    float lp = v.lp;  // in a register: L and R might alias the voice as far as the compiler knows
+    if (!v.fading) {
+        for (int s = 0; s < n; ++s) {
+            lp += lpA * (acc[s] - lp);
+            L[s] += lp * gl;
+            R[s] += lp * gr;
+        }
+    } else {
+        float fade = v.fade;
+        const float fadeStep = v.fadeStep;
+        for (int s = 0; s < n; ++s) {
+            lp += lpA * (acc[s] - lp);
+            float x = lp;
+            fade -= fadeStep;
+            if (fade <= 0.0f) {
+                v.lp = lp;
+                v.fade = fade;
                 v.on = false;
                 return;
             }
-            x *= v.fade;
+            x *= fade;
+            L[s] += x * gl;
+            R[s] += x * gr;
         }
-        L[s] += x * gl;
-        R[s] += x * gr;
+        v.fade = fade;
     }
+    v.lp = lp;
     v.age += n;
     if (!v.plainOn && !(v.granular && (v.cursor < len - 1.0 || grainsOn))) v.on = false;
+    if (!v.on) return;
+
+    // 4. what the next chunk reads, into the cache meanwhile
+    if (v.plainOn) {
+        const int is = int(v.plainPos);
+        const int off = v.reverse ? int(ilen) - 1 - is : is;
+        const float span = float(kChunk) * v.rate;
+        prefetchRead(own + off, span, v.reverse);
+        if (nb && is < int(nbIlen)) prefetchRead(nb + (v.reverse ? int(nbIlen) - 1 - is : is), span, v.reverse);
+    }
+    for (const auto& g : v.grains) {
+        if (!g.on) continue;
+        const int i = int(g.p);
+        const float span = float(kChunk) * g.pInc;
+        prefetchRead(v.reverse ? g.base - i : g.base + i, span, v.reverse);
+        if (g.nbBase) prefetchRead(v.reverse ? g.nbBase - i : g.nbBase + i, span, v.reverse);
+    }
 }
 
 // ---------------------------------------------------------------- voices
@@ -709,6 +923,10 @@ void Engine::startVoice(int frag, float vel, float pitchOffset, bool reverse) {
     const float fc = std::min(16000.0f * std::pow(1.0f / 14.0f, far), 0.45f * sr_);
     v.lpA = far < 0.02f ? 1.0f : 1.0f - std::exp(-kTwoPi * fc / sr_);
     v.lp = 0.0f;
+    // its first chunk into the cache while the other voices render
+    const Fragment& fr = pack_->fragments[frag];
+    const float* d = pack_->audio.data() + fr.start;
+    prefetchRead(reverse ? d + (int(fr.length) - 1) : d, float(kChunk) * v.rate, reverse);
 }
 
 // ---------------------------------------------------------------- network
@@ -881,6 +1099,7 @@ void Engine::schedule(int i, float s, int hops, uint64_t at, float pitch) {
     for (auto& e : queue_)
         if (!e.used) {
             e = Event{ at, s, uint8_t(i), uint8_t(hops), true, pitch };
+            queueNext_ = std::min(queueNext_, at);
             return;
         }
     // queue full: the stimulus is dropped
@@ -948,38 +1167,77 @@ void Engine::updateLinks(int from, int to) {
     const float depth = clampf(params.depth, 0.0f, 1.0f);
     const float memory = clampf(params.memory, 0.0f, 1.0f);
     if (to < 0 || to > n_) to = n_;
+    // Two passes per particle: the distances to all others (arithmetic only, from the packed
+    // positions), then the k best chosen by comparing the floats' bit patterns as integers (same
+    // order as comparing the floats, without float compares, which stall the SSP's pipeline).
+    alignas(16) float fdA[kMaxFragments], dA[kMaxFragments];
     for (int i = from; i < to; ++i) {
         Particle& P = p_[i];
         P.nLinks = 0;
         if (k <= 0) continue;
-        float bestD[kMaxLinks], bestF[kMaxLinks];
+        const float px = P.x, py = P.y, pz = P.z;
+        const float* fRow = featDist_[size_t(i)].data();
+        const float* mRow = mem_[size_t(i)].data();
+        const float memK = 0.12f * memory;
+        int j = 0;
+#ifdef SCHWARM_NEON
+        {
+            // four at a time from the packed positions; the square root as reciprocal square root
+            // estimate + two Newton steps (relative error ~1e-6; ARMv7 NEON has no square root)
+            const float32x4_t vx = vdupq_n_f32(px), vy = vdupq_n_f32(py), vz = vdupq_n_f32(pz);
+            const float32x4_t vdepth = vdupq_n_f32(depth), vlike = vdupq_n_f32(like), vmem = vdupq_n_f32(memK);
+            const float32x4_t tiny = vdupq_n_f32(1e-30f);
+            for (; j < n_; j += 4) {  // up to n_ rounded up to 4: the arrays hold kMaxFragments
+                const float32x4_t dx = vsubq_f32(vld1q_f32(px_.data() + j), vx);
+                const float32x4_t dy = vsubq_f32(vld1q_f32(py_.data() + j), vy);
+                const float32x4_t dz = vmulq_f32(vsubq_f32(vld1q_f32(pz_.data() + j), vz), vdepth);
+                const float32x4_t s = vmaxq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(dx, dx), dy, dy), dz, dz), tiny);
+                float32x4_t r = vrsqrteq_f32(s);
+                r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(s, r), r));
+                r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(s, r), r));
+                const float32x4_t fd = vmulq_f32(s, r);  // s * 1/sqrt(s); 0 stays (almost) 0
+                vst1q_f32(fdA + j, fd);
+                vst1q_f32(dA + j, vmlsq_f32(vfmaq_f32(fd, vlike, vld1q_f32(fRow + j)), vmem, vld1q_f32(mRow + j)));
+            }
+        }
+#endif
+        for (; j < n_; ++j) {
+            const float dx = px_[size_t(j)] - px, dy = py_[size_t(j)] - py, dz = (pz_[size_t(j)] - pz) * depth;
+            const float fd = std::sqrt(dx * dx + dy * dy + dz * dz);
+            fdA[j] = fd;
+            dA[j] = fd + like * fRow[j] - memK * mRow[j];
+        }
+        int32_t bestK[kMaxLinks];
         int bestI[kMaxLinks], cnt = 0;
-        float nd = 1e9f;
+        int32_t nk = INT32_MAX;  // the nearest: fd >= 0, so its bits order like the float
+        int nearest = -1;
         for (int j = 0; j < n_; ++j) {
             if (j == i) continue;
-            const float dx = p_[j].x - P.x, dy = p_[j].y - P.y, dz = (p_[j].z - P.z) * depth;
-            const float fd = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (fd < nd) {
-                nd = fd;
-                P.nearest = uint8_t(j);
-                P.nearestDist = fd;
+            int32_t fk, dk;
+            std::memcpy(&fk, fdA + j, 4);
+            std::memcpy(&dk, dA + j, 4);
+            if (fk < nk) {
+                nk = fk;
+                nearest = j;
             }
-            const float d = fd + like * featDist_[i][j] - 0.12f * memory * mem_[size_t(i)][size_t(j)];
-            if (cnt == k && d >= bestD[k - 1]) continue;
+            dk ^= (dk >> 31) & 0x7fffffff;  // negative floats: reversed, below the positive ones
+            if (cnt == k && dk >= bestK[k - 1]) continue;
             int pos = cnt < k ? cnt++ : k - 1;
-            while (pos > 0 && bestD[pos - 1] > d) {
-                bestD[pos] = bestD[pos - 1];
-                bestF[pos] = bestF[pos - 1];
+            while (pos > 0 && bestK[pos - 1] > dk) {
+                bestK[pos] = bestK[pos - 1];
                 bestI[pos] = bestI[pos - 1];
                 --pos;
             }
-            bestD[pos] = d;
-            bestF[pos] = fd;
+            bestK[pos] = dk;
             bestI[pos] = j;
+        }
+        if (nearest >= 0) {
+            P.nearest = uint8_t(nearest);
+            P.nearestDist = fdA[nearest];
         }
         for (int c = 0; c < cnt; ++c) {
             P.link[c] = uint8_t(bestI[c]);
-            P.linkDist[c] = bestF[c];
+            P.linkDist[c] = fdA[bestI[c]];
         }
         P.nLinks = cnt;
     }
@@ -999,13 +1257,18 @@ void Engine::controlTick() {
         panSpread_ += (sd - panSpread_) * 0.05f;
     }
     tokens_ = std::min(float(kMaxHitsPerSecond), tokens_ + float(kMaxHitsPerSecond) * dt);
-    stepMotion(dt);
+    // what the last tick left (only when chunks are longer than 1/ctlSlices_ of a tick)
+    if (motionCursor_ < n_) moveParticles(motionCursor_, n_);
+    if (linkCursor_ < linkEnd_) updateLinks(linkCursor_, linkEnd_);
+    stepMotion(dt);  // sets mf_; the particles move in controlSlice(), this chunk and the next ones
+    motionCursor_ = 0;
     // links: each particle every 4th tick (30 a second) and memory: each row every 30th tick
-    // (every 0.25 s), as before, but a share on every tick: no tick (audio block) does it all at once
+    // (every 0.25 s); the links in slices too
     {
         ctlCount_ = (ctlCount_ + 1) % 60;  // 60: a multiple of 4 and 30
         const int q = ctlCount_ % 4, r = ctlCount_ % 30;
-        updateLinks(q * n_ / 4, (q + 1) * n_ / 4);
+        linkCursor_ = q * n_ / 4;
+        linkEnd_ = (q + 1) * n_ / 4;
         decayMemory(r * n_ / 30, (r + 1) * n_ / 30);
     }
 
@@ -1046,29 +1309,61 @@ void Engine::stepMotion(float dt) {
         blend_ = 0.0f;
     }
     blend_ = std::min(1.0f, blend_ + dt / 2.0f);
-    const float b = smoothstep(blend_);
-    const float t = float(motionTime_);
-    const float motion = clampf(params.motion * mScale_, 0.0f, 1.0f);
-    const float ax = clampf(params.attrX, 0.0f, 1.0f), ay = clampf(params.attrY, 0.0f, 1.0f);
-    const float radius = clampf(params.radius, 0.02f, 0.6f);
-    const float az = clampf(params.attrZ, 0.0f, 1.0f);
-    const float pull = clampf(params.pull, 0.0f, 1.0f), dScale = clampf(params.depth, 0.0f, 1.0f);
-    const float damp = std::pow(0.88f, dt * 120.0f), maxSpeed = 0.8f;
+    if (blend_ >= 1.0f) patFrom_ = patTo_;  // blend done: one pattern to work out, not two
+    // everything the particles' step needs, fixed for this tick
+    MotionFrame& m = mf_;
+    m.dt = dt;
+    m.from = patFrom_;
+    m.to = patTo_;
+    m.one = patFrom_ == patTo_;
+    m.b = smoothstep(blend_);
+    m.t = float(motionTime_);
+    m.motion = clampf(params.motion * mScale_, 0.0f, 1.0f);
+    m.ax = clampf(params.attrX, 0.0f, 1.0f);
+    m.ay = clampf(params.attrY, 0.0f, 1.0f);
+    m.radius = clampf(params.radius, 0.02f, 0.6f);
+    m.az = clampf(params.attrZ, 0.0f, 1.0f);
+    m.pull = clampf(params.pull, 0.0f, 1.0f);
+    m.dScale = clampf(params.depth, 0.0f, 1.0f);
+    m.damp = std::pow(0.88f, dt * 120.0f);
+    m.merge = pull_;
+}
 
-    for (int i = 0; i < n_; ++i) {
+void Engine::controlSlice() {
+    if (motionCursor_ < n_) {
+        const int to = std::min(n_, motionCursor_ + (n_ + ctlSlices_ - 1) / ctlSlices_);
+        moveParticles(motionCursor_, to);
+        motionCursor_ = to;
+    }
+    if (linkCursor_ < linkEnd_) {
+        const int to = std::min(linkEnd_, linkCursor_ + (n_ / 4 + ctlSlices_ - 1) / ctlSlices_);
+        updateLinks(linkCursor_, to);
+        linkCursor_ = to;
+    }
+}
+
+void Engine::moveParticles(int from, int to) {
+    const MotionFrame& m = mf_;
+    const float dt = m.dt, b = m.b, t = m.t, motion = m.motion, ax = m.ax, ay = m.ay, az = m.az;
+    const float radius = m.radius, pull = m.pull, dScale = m.dScale, damp = m.damp, maxSpeed = 0.8f;
+    const bool onePattern = m.one;
+    to = std::min(to, n_);
+    for (int i = from; i < to; ++i) {
         Particle& P = p_[i];
         const auto& f = pack_->fragments[i];
         float fx, fy, tx, ty;
-        patternPos(patFrom_, i, n_, f.homeX, f.homeY, t, ax, ay, fx, fy);
-        patternPos(patTo_, i, n_, f.homeX, f.homeY, t, ax, ay, tx, ty);
+        patternPos(m.to, i, n_, f.homeX, f.homeY, t, ax, ay, tx, ty);
+        if (onePattern) fx = tx, fy = ty;
+        else patternPos(m.from, i, n_, f.homeX, f.homeY, t, ax, ay, fx, fy);
         float gx = f.homeX + ((fx + (tx - fx) * b) - f.homeX) * motion;
         float gy = f.homeY + ((fy + (ty - fy) * b) - f.homeY) * motion;
         const float hz = homeZ_[i];
-        const float fz = patternZ(patFrom_, i, n_, hz, t, fx, fy, ax, ay), tz = patternZ(patTo_, i, n_, hz, t, tx, ty, ax, ay);
+        const float tz = patternZ(m.to, i, n_, hz, t, tx, ty, ax, ay);
+        const float fz = onePattern ? tz : patternZ(m.from, i, n_, hz, t, fx, fy, ax, ay);
         float gz = hz + ((fz + (tz - fz) * b) - hz) * motion;
-        gx += (ax - gx) * pull_;  // merging: the swarm gathers at the attractor
-        gy += (ay - gy) * pull_;
-        gz += (az - gz) * pull_;
+        gx += (ax - gx) * m.merge;  // merging: the swarm gathers at the attractor
+        gy += (ay - gy) * m.merge;
+        gz += (az - gz) * m.merge;
         // gravity of the play point: full pull inside its radius, fading out to twice it (3D)
         if (pull > 0.0f) {
             const float dx = P.x - ax, dy = P.y - ay, dz = (P.z - az) * dScale;
@@ -1091,6 +1386,7 @@ void Engine::stepMotion(float dt) {
         }
         P.x = clampf(P.x + P.vx * dt, 0.02f, 0.98f);
         P.y = clampf(P.y + P.vy * dt, 0.02f, 0.98f);
+        px_[size_t(i)] = P.x, py_[size_t(i)] = P.y, pz_[size_t(i)] = P.z;
     }
 }
 

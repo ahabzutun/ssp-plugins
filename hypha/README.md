@@ -368,7 +368,7 @@ touch /tmp/hypha-rec     # the next 10 s of Mix L/R in /tmp/hypha-rec.wav
 
 ```
 core/      engine (plain C++17, no JUCE): Pack, PackMaker, Engine
-desktop/   schwarm-tests, schwarm-render, schwarm-make, schwarm-bench
+desktop/   schwarm-tests, schwarm-render, schwarm-make, schwarm-bench, schwarm-prof, schwarm-equiv
 ssp/       the SSP plugin (TheTechnobear's framework)
 tools/     hypha-pack.py
 scripts/   build-ssp.sh, deploy.sh, deploy-packs.sh, test.sh
@@ -385,3 +385,12 @@ scripts/test.sh packs/mine       # + 30 s renders of auto and touch mode
 scripts/build-ssp.sh             # -> build-ssp/hypha.so
 scripts/deploy.sh <ssp-host>       # -> /media/BOOT/plugins/hypha.so, then restart the SSP
 ```
+
+**Performance work** happens on the SSP itself: cross-build the desktop tools
+(`cmake -S desktop -B build-arm -DCMAKE_TOOLCHAIN_FILE=$PWD/toolchain/xcSSP-appleclang.cmake`), copy
+them over and run them there. `schwarm-bench <pack>` gives the load and slowest block of four
+settings; `schwarm-prof <pack> [default|stretched|worst]` splits the time into the engine's parts and
+blocks with / without a control tick; `schwarm-equiv <pack> <prefix>` renders seven fixed scenes to
+raw files, so two builds can be compared bit for bit (`md5sum`). What the December 2026 overhaul
+changed and why (the Cortex-A17's pipeline stalls, memory, prefetching) is in the comments at the
+top of `core/src/Engine.cpp` and next to each change.

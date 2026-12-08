@@ -264,7 +264,9 @@ private:
     void controlTick();
     void updateLinks(int from = 0, int to = -1);  // particles from .. to-1 (-1: all)
     void updateAuto(float dt);
-    void stepMotion(float dt);
+    void stepMotion(float dt);               // the tick's motion settings (mf_); particles move in slices
+    void moveParticles(int from, int to);    // particles from .. to-1, one 1/120 s step with mf_
+    void controlSlice();                     // every chunk: the next share of motion and links
     // network
     void stimulate(int i, float s, int hops, float pitch);
     void fire(int i, float s, int hops, bool forced, float pitchOffset, bool reverse, bool pass = true);
@@ -290,6 +292,11 @@ private:
     const Pack* pack_ = nullptr;
     int n_ = 0;
     std::array<Particle, kMaxFragments> p_{};
+    // positions again, packed (kept equal to p_[i].x/y/z wherever those are written): the link
+    // search reads all of them for every particle, and 1.5 kB stays in the cache where 13 kB of
+    // particles kept being pushed out of it on the SSP
+    alignas(16) std::array<float, kMaxFragments> px_{}, py_{}, pz_{};
+    uint64_t queueNext_ = 0;  // no event in queue_ is due before this (0: scan)
     std::array<std::array<float, kMaxFragments>, kMaxFragments> featDist_{};
     std::array<float, kMaxFragments> homeZ_{};  // quieter fragments sit further back
     std::array<Event, kQueue> queue_{};
@@ -299,8 +306,23 @@ private:
     uint64_t now_ = 0;
     int chunkLeft_ = 0;
     int attackLen_ = 960, plainFadeLen_ = 480;  // 20 ms, 10 ms at the current rate
+    float chunkCoef_ = 0.0130429f, mixStep_ = 0.0333333f;  // set by prepare()
     double ctlAcc_ = 0;
     int ctlCount_ = 0;
+    // Control work is spread over the chunks between two ticks (Dec 2026): a tick used to move
+    // every particle and relink a quarter of them in one chunk, and that chunk's block was the
+    // slowest by far. Now each chunk moves 1/ctlSlices_ of the particles and relinks its share;
+    // a tick first finishes whatever the last one left.
+    struct MotionFrame {
+        float dt = 1.0f / 120.0f, b = 1, t = 0, motion = 0, ax = 0.5f, ay = 0.5f, az = 0.5f, radius = 0.2f;
+        float pull = 0, dScale = 0, damp = 1, merge = 0;
+        int from = 0, to = 0;
+        bool one = true;
+    };
+    MotionFrame mf_{};
+    int ctlSlices_ = 12;                 // chunks between ticks (12 at 48 kHz)
+    int motionCursor_ = kMaxFragments;   // next particle to move this tick (none before the first)
+    int linkCursor_ = 0, linkEnd_ = 0;   // particles still to relink this tick
     float tokens_ = float(kMaxHitsPerSecond);
 
     // motion
