@@ -1,0 +1,10 @@
+! septimal-pentatonic.scl
+!
+7-limit pentatonic: 1 7/6 4/3 3/2 7/4
+ 5
+!
+ 7/6
+ 4/3
+ 3/2
+ 7/4
+ 2/1

@@ -12,6 +12,7 @@ Modules for the [Percussa SSP](https://www.percussa.com/), built on
 | [**Trip**](trip/) | A 4-channel field-recording morpher: 16 recordings run at once as seamless endless loops (built once, streamed from the card) on a 4×4 grid; an X/Y cursor with spread and glide morphs through them, a quad room places each one (angle, distance, width, a rear copy, rotation free or synced to a clock), a multimode filter shapes the master. Then a digital degrade: a codec losing bitrate, a call falling apart (water, stutters, freezes), sample-rate reduction. Packs made on the module or with `trip-pack`, a pack browser, MIDI notes for the 16 cells. |
 | [**Sora**](sora/) | A quad live spectral freeze and morph: four channels through a high-resolution STFT (up to 16384 points, overlap 16), frozen at any moment into partials that keep playing; four layers per channel, morphed by a front sweeping across frequency while each partial glides to its partner. Blur, Thin, Tilt, Shift; a Room that spreads the frozen partials around the outputs by pitch and turns them; frosts (frozen layers as WAVs, any WAV loads as a layer), layers kept with the patch. |
 | [**Thrum**](thrum/) | A quad multiband compressor: 2–4 bands over FL FR RL RR, Linkwitz-Riley crossover that adds back up flat, per-band threshold / ratio / attack / release / makeup / range, lift (upward compression), auto release, channel linking (independent, front-rear, left-right, all), parallel mix, an external sidechain that ducks band by band, and each band's gain reduction as CV. All four channels run as one NEON register: three bands take under 1 % of a core at 48 kHz. |
+| [**Veya**](veya/) | A low-latency spectral retune and warp for drums: four lanes (5–11 ms delay), each sound's peaks pulled toward a tuning (built-in scales, Scala `.scl` files) and moved along one frequency curve (up to 8 points, Warp, Bend around a pivot, Shift), with per-point boosts and cuts, glide and shaping of purity, time and energy. |
 
 All of them talk to a controller host over a small text protocol (`ssp/Source/StateLink.*`: what pack, kit or map is
 loaded and every parameter, over UDP or MIDI SysEx), so a snapshot system outside the SSP can save and
@@ -34,6 +35,7 @@ cd frond && scripts/build-ssp.sh     # -> frond/build-ssp/frond.so (uses ../surg
 cd trip && scripts/build-ssp.sh      # -> trip/build-ssp/trip.so (uses ../surge's core)
 cd thrum && scripts/build-ssp.sh     # -> thrum/build-ssp/thrum.so (uses ../surge's core)
 cd sora && scripts/build-ssp.sh      # -> sora/build-ssp/sora.so (uses ../surge's core)
+cd veya && scripts/build-ssp.sh      # -> veya/build-ssp/veya.so (uses ../surge's core and ../sora's pffft)
 ```
 
 Copy the `.so` files to `/media/BOOT/plugins` on the SSP's card and restart it.
@@ -77,6 +79,7 @@ Fix a shared thing there once, not in each module.
   is used. Its filters follow Andy Simper's (Cytomic) trapezoidal state-variable filter.
 - Surge started from the idea of the CRD Machine chain-reaction drum machine; no CRD code or presets are
   included.
+- Veya is inspired by Aquirosa's spectral warp and retune; no Aquirosa code is used.
 - Built on TheTechnobear's SSP framework and his fork of JUCE.
 
 ## License

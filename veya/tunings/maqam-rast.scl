@@ -1,0 +1,12 @@
+! maqam-rast.scl
+!
+maqam rast (quarter-tone 3rd and 7th)
+ 7
+!
+ 200.0
+ 350.0
+ 500.0
+ 700.0
+ 900.0
+ 1050.0
+ 2/1
