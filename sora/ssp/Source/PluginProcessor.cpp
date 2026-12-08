@@ -38,7 +38,10 @@ PluginProcessor::PluginProcessor(const AudioProcessor::BusesProperties& ioLayout
 
     instanceId_ = String::toHexString(Random::getSystemRandom().nextInt()).paddedLeft('0', 8);
     frostThread_ = std::thread([this] { frostLoop(); });
-    house_.start(100, [this](unsigned tick) { housekeeping(tick); });  // common/sspkit/Housekeeper.h
+    house_.start(100, [this](unsigned tick) {  // common/sspkit/Housekeeper.h
+        perfDump_.write(cpuMeter_);  // touch /tmp/ssp-perf (PerfDump.h)
+        housekeeping(tick);
+    });
 
     // State link: lets the grid macros on the Pi snapshot and recall the parameters (StateLink.h).
     // Sora's content is per layer (frosts, the patch's layer files): nothing single is reported as loaded.
@@ -313,6 +316,14 @@ void PluginProcessor::writeDebugState() {
       << " %\n";
     t << "audio blocks " << int(audioBlocks()) << "  captures since last dump " << int(capturesSeen_.exchange(0))
       << "\n";
+    t << "params morph " << String(val(params_.morph), 2) << " glide " << String(val(params_.glide), 2) << " front "
+      << String(val(params_.front), 2) << " flow " << String(val(params_.flow), 2) << " fade "
+      << String(val(params_.fade), 2) << " drift " << String(val(params_.drift), 2) << " capture "
+      << String(val(params_.capture), 1) << " blur " << String(val(params_.blur), 2) << " thin "
+      << String(val(params_.thin), 2) << " tilt " << String(val(params_.tilt), 2) << " shift "
+      << String(val(params_.shift), 1) << " shape " << (val(params_.shapeOn) < 0.5f ? "live+frozen" : "frozen")
+      << " room " << (val(params_.room) > 0.5f ? "on" : "off") << " spread " << String(val(params_.spread), 2)
+      << " rotate " << String(val(params_.rotate), 2) << "\n";
     for (int c = 0; c < 4; ++c) {
         const auto v = channelView(c);
         t << "ch " << c << (v.active ? " active" : " off") << "  freeze " << String(v.freeze, 2) << "  morph "

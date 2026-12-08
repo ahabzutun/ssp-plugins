@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "CpuMeter.h"
+#include "PerfDump.h"
 #include "HandOver.h"
 #include "Housekeeper.h"
 #include "MidiByName.h"
@@ -176,6 +177,7 @@ private:
     std::atomic<int> curSize_{ 0 }, curOverlap_{ 0 };
     std::atomic<float> curRate_{ 0.0f };
     CpuMeter cpuMeter_;
+    sspkit::PerfDump perfDump_{ "sora", this };  // touch /tmp/ssp-perf (PerfDump.h)
 
     // from the UI / buttons to the audio thread
     std::atomic<bool> grabRequest_{ false }, clearRequest_{ false }, bypass_{ false };

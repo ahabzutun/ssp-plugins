@@ -38,7 +38,9 @@ struct Prof {
     }
     ~Prof() {
         if (p) {
-            p->seconds[k] += now() - t0;
+            const double dt = now() - t0;
+            p->seconds[k] += dt;
+            if (dt > p->worst[k]) p->worst[k] = dt;
             ++p->count[k];
         }
     }
@@ -175,6 +177,18 @@ struct Spectral::Chan {
     int settled = 0;          // hops since the frozen sound last changed (fade, morph, capture)
     bool skipping = false;    // fully frozen this hop: no FFT, no analysis
     bool identity = false;    // live and unshaped this hop: the synth step skips the inverse FFT
+    // the pieces still to run this hop (see rebuildSchedule)
+    bool fwdOn = false;       // the FFT (spec is being built)
+    int8_t synMode = 0;       // live synthesis: 0 none, 1 identity (overlap-add only), 2 inverse FFT
+    bool zOn = false;         // the frozen frame's inverse FFT
+    int8_t capLayer = -1;     // a capture under way into this layer (capturePart)
+    bool capPlanned = false;  // this hop's schedule has room for a capture (rebuildSchedule)
+    bool startPlanned = false;  // ... and for a freeze to start (its first render)
+    // what the render does (rebuildSchedule prices the next frame from the last): partials visited,
+    // bins written - counted during a frame, kept when it completes
+    uint32_t cntP = 0, cntB = 0, lastP = 0, lastB = 0;
+    int64_t lastWorkHop = -1000;
+    int capNp = 0;            // ... its partials so far
     int bandsCount = 0;
     int rx = -1, ry = -1;     // this hop's render: layers, morph amount, shift
     float rt = 0.0f, rRatio = 1.0f, rShiftOct = 0.0f;
@@ -395,6 +409,11 @@ void Spectral::reset() {
         h.rFrame = -1;
         h.rParts = h.rIdx = h.rExtra = 0;
         h.liveOn = false;
+        h.fwdOn = h.zOn = false;
+        h.synMode = 0;
+        h.capLayer = -1;
+        h.cntP = h.cntB = h.lastP = h.lastB = 0;
+        h.lastWorkHop = -1000;
         std::memset(h.bandsL, 0, sizeof(h.bandsL));
         std::memset(h.bandsF, 0, sizeof(h.bandsF));
     }
@@ -591,15 +610,51 @@ float Spectral::morphPosition(int ch) const { return ch_ && ch >= 0 && ch < kCha
 
 // ---- audio ----
 
-// The work of one frame is four steps, a quarter hop apart: FFT (the frame ends here), analysis
-// (or, fully frozen, the frozen render), compose (frozen render if not done, loudness, shaping,
-// display bands) and inverse FFT + overlap-add. The active channels' steps are interleaved evenly
-// over the hop (channel a of A starts a / A of a quarter hop later), so every host block carries
-// about the same work whether 1 or 4 channels are patched. Rebuilt at every hop boundary, so it
-// follows patching. All channels share one frame grid: every frame ends at the hop base T, so
-// every channel's render (steps 0-1, first half of the hop) is done before any compose (steps 2-3,
-// second half) - which Room needs to mix frozen partials across channels. Latency N + hop.
+// What this hop's frozen render will cost, in us on the SSP at N 16384 (the same decision as
+// startRender, made at the hop start). Measured there: ~60 us + 0.27 us per partial visited
+// + 0.02 us per bin written, + 0.1 us per partial when frames are hops apart (the phases catch up).
+// Priced from the channel's last frame when there is a recent one (what it did is counted: cntP /
+// cntB), else from its layers (a layer's audible partials, its bins: half the spectrum).
+int Spectral::renderCost(const Chan& h) const {
+    const int64_t f = hopCount_ + 1;
+    // a freeze starting in this hop's analysis renders its first frame in this hop too
+    const bool starting = h.active && !h.frozen && h.want;
+    if (!starting && (!h.active || !h.frozen || h.rFrame == f)) return 0;
+    const int c = int(&h - ch_);
+    const bool every = roomNow_ || moving(h);
+    const bool due = starting || (roomNow_ ? roomDue_ : moving(h) || (f + c) % R_ == 0 || f - h.lastOut >= R_);
+    if (!due) return 0;
+    float parts, bins;
+    if (!starting && hopCount_ - h.lastWorkHop <= 2 * R_ && h.lastP > 0) {
+        parts = float(h.lastP);
+        bins = float(h.lastB);
+    } else {
+        const float pos = h.morphTarget;
+        const int x = std::clamp(int(std::floor(pos)), 0, kLayers - 1), y = std::clamp(int(std::ceil(pos)), 0, kLayers - 1);
+        const bool two = x != y || std::fabs(h.morph - pos) > 1e-4f;
+        const Layer& X = h.layers[x];
+        const Layer& Y = h.layers[y];
+        parts = float(X.np + (two ? Y.np : 0));
+        bins = float(n_ / 2) * (two ? 2.0f : 1.0f) * (roomNow_ ? 2.0f : 1.0f);
+    }
+    const float scale = 16384.0f / float(n_);  // the other costs are fixed at N 16384
+    const float us = (60.0f + (every ? 0.27f : 0.37f) * parts + 0.02f * bins) * scale;
+    return int(std::min(us, 30000.0f));
+}
+
+// A capture's pieces, expected cost (us at N 16384, see capturePart)
+constexpr int16_t kCaptureCost[7] = { 250, 100, 250, 250, 200, 200, 100 };
+
+// The work of one frame: FFT (the frame ends at the hop base T), analysis, compose (live part:
+// shaping, loudness, display bands) and inverse FFT + overlap-add, three steps for the frozen render
+// (which renders the NEXT frame, see frozenSlot) and, on hops with one, the frozen frame's inverse
+// FFT. The transforms run as Fft's split transforms, in pieces of 20-70 us at N 16384 (one piece
+// was ~430 us, and the same work took up to twice as long in some blocks: so a block holding one
+// had peaks of 35-45 %, while the average was 12-22 %). All pieces of the hop are placed by their
+// expected cost, so the hop's work is spread evenly over its blocks whatever is patched or frozen.
+// Rebuilt at every hop boundary, so it follows patching. Latency N + hop.
 void Spectral::rebuildSchedule() {
+    static_assert(sizeof(kCaptureCost) / sizeof(kCaptureCost[0]) == kCaptureParts, "one cost per capture part");
     int act[kChannels], na = 0;
     for (int c = 0; c < kChannels; ++c) {
         if (ch_[c].active)
@@ -610,19 +665,109 @@ void Spectral::rebuildSchedule() {
             std::memset(ch_[c].bandsF, 0, sizeof(ch_[c].bandsF));
         }
     }
-    nSched_ = 0;
-    const int q = hop_ / 4;
+    // Each channel's work as a chain of pieces with an expected cost (us on the SSP at N 16384; only
+    // the ratios matter). Phase A: FFT, analysis and the first frozen render parts; phase B: compose,
+    // the last render part and the live synthesis - every channel's A before any B (Room: renders
+    // after all analyses and captures). The frozen frame (an inverse FFT of what was rendered last
+    // hop) may run anywhere: it joins the lighter phase. Costs are guessed from the state at the hop
+    // start; a piece with nothing to do returns at once, so a wrong guess only spreads less evenly.
+    struct Item {
+        uint8_t ch;
+        int8_t step, part;
+        int16_t w;
+    };
+    Item it[kSlotsPerChan * kChannels + 1];
+    int ni = 0;
+    const int par = int(hopCount_ & 1);
+    const bool shapeOn = shapeLive_ && (tilt_ != 0.0f || thin_ > 0.0f || blur_ > 0.0f);
+    int wA = 0, wB = 0, nCap = 0;
+    for (int c = 0; c < kChannels; ++c) ch_[c].capPlanned = ch_[c].startPlanned = false;
+    // the hop start's own work (hopBegin: used buses cleared, Room's ring), already done: a slot
+    // with nothing to do that keeps its cost out of the first pieces' share
+    {
+        int w = 20;
+        for (int a = 0; a < na; ++a) w += ch_[act[a]].frozen ? 40 : 5;
+        it[ni++] = { 0, 12, 0, int16_t(w) };
+        wA += w;
+    }
+    for (int a = 0; a < na; ++a) {  // phase A
+        const uint8_t c = uint8_t(act[a]);
+        const Chan& h = ch_[c];
+        const bool fwd = !eligible(h);
+        const int rw = renderCost(h) / kRenderParts;
+        // a freeze starts only in a hop planned for its first render (analyse)
+        ch_[c].startPlanned = h.want && !h.frozen;
+        auto add = [&](int step, int part, int w) { it[ni++] = { c, int8_t(step), int8_t(part), int16_t(w) }; wA += w; };
+        add(0, 0, fwd ? 25 : 1);  // the decision and the copy of the frame
+        for (int p = 0; p < 4; ++p) add(7, p, fwd ? 70 : 0);  // gather (with the window) + sub-FFT
+        for (int p = 4; p < 8; ++p) add(7, p, fwd ? 25 : 0);  // combine, post
+        add(1, 0, fwd ? 110 : 0);
+        // a capture this hop (asked for, or a freeze starting): its pieces. One that comes up later
+        // waits for the next hop's analysis (analyse), so it never lands in one block; two at
+        // most per hop (four channels frozen at once: the last two a hop later)
+        const bool cap = fwd && (h.captureReq >= 0 || (h.want && !h.frozen)) && nCap < 2;
+        ch_[c].capPlanned = cap;
+        nCap += cap ? 1 : 0;
+        for (int p = 0; p < kCaptureParts; ++p) add(10, p, cap ? kCaptureCost[p] : 0);
+        add(5, 0, 0);  // the render starts (unless it did at step 0)
+        for (int p = 0; p < kRenderParts / 2; ++p) add(11, p, rw);
+    }
+    for (int a = 0; a < na; ++a) {  // phase B
+        const uint8_t c = uint8_t(act[a]);
+        const Chan& h = ch_[c];
+        const bool fwd = !eligible(h), inv = fwd && shapeOn;
+        const int rw = renderCost(h) / kRenderParts;
+        auto add = [&](int step, int part, int w) { it[ni++] = { c, int8_t(step), int8_t(part), int16_t(w) }; wB += w; };
+        add(2, 0, inv ? 190 : h.frozen ? 70 : 40);
+        for (int p = kRenderParts / 2; p < kRenderParts; ++p) add(11, p, rw);
+        add(3, 0, 0);
+        for (int p = 0; p < 4; ++p) add(8, p, inv ? 20 : 0);             // pre, dif
+        for (int p = 4; p < 8; ++p) add(8, p, inv ? 65 : 0);             // sub-IFFTs
+        for (int p = 8; p < 10; ++p) add(8, p, inv ? 40 : fwd ? 35 : 0); // overlap-add
+    }
+    // the frozen frames, each into the lighter phase (inserted after that phase's chains)
     for (int a = 0; a < na; ++a) {
         const uint8_t c = uint8_t(act[a]);
-        sched_[nSched_++] = { a * q / na, c, 0 };
-        sched_[nSched_++] = { q + a * q / na, c, 1 };
-        // the frozen render's steps, halfway after FFT, analysis and compose (see frozenSlot)
-        for (int k = 0; k < 3; ++k) sched_[nSched_++] = { k * q + a * q / na + q / (2 * na), c, int8_t(4 + k) };
-        sched_[nSched_++] = { 2 * q + a * q / na, c, 2 };
-        sched_[nSched_++] = { 3 * q + a * q / na, c, 3 };
+        const Chan& h = ch_[c];
+        if (!h.fdue[par]) continue;
+        const bool any = h.busUsed[par];
+        constexpr int kZ = 11;
+        Item z[kZ];
+        int wz = 0;
+        // the measurements (frozenPrep, ~150 us with the display bands): in the frame's first piece
+        // when it runs before the compose, else in the compose (whose loudness loop needs them)
+        constexpr int kPrep = 150;
+        const bool toA = wA <= wB;
+        for (int p = 0; p < kZ; ++p) {  // measurements, pre / dif, sub-IFFTs, overlap-add
+            const int w = p == 0 ? (toA ? kPrep : 5) : !any ? 0 : p < 5 ? 20 : p < 9 ? 65 : 45;
+            z[p] = { c, 9, int8_t(p), int16_t(w) };
+            wz += w;
+        }
+        if (!toA)
+            for (int k = 0; k < ni; ++k)
+                if (it[k].ch == c && it[k].step == 2) {
+                    it[k].w = int16_t(it[k].w + kPrep);
+                    wB += kPrep;
+                }
+        int at = ni;
+        if (toA) {  // the end of phase A: the first compose
+            at = 0;
+            while (at < ni && it[at].step != 2) ++at;
+        }
+        for (int k = ni - 1; k >= at; --k) it[k + kZ] = it[k];
+        for (int p = 0; p < kZ; ++p) it[at + p] = z[p];
+        ni += kZ;
+        (toA ? wA : wB) += wz;
     }
-    std::sort(sched_, sched_ + nSched_, [](const Slot& x, const Slot& y) { return x.offset < y.offset; });
-    sched_[nSched_++] = { hop_, 0, -1 };  // the next hop
+    // offsets: each piece starts where the cost before it ends, scaled to the hop
+    const int total = std::max(1, wA + wB);
+    nSched_ = 0;
+    int64_t cum = 0;
+    for (int k = 0; k < ni; ++k) {
+        sched_[nSched_++] = { int(cum * hop_ / total), it[k].ch, it[k].step, it[k].part };
+        cum += it[k].w;
+    }
+    sched_[nSched_++] = { hop_, 0, -1, 0 };  // the next hop
 }
 
 // Once per hop, before any of its steps: freeze amounts move (so the live part composed this hop and
@@ -732,30 +877,33 @@ void Spectral::startRender(Chan& h, int parts) {
     }
 }
 
-// The frozen render's steps. A fully frozen channel (no FFT, no analysis) renders in six parts:
-// steps 0, 4, 1, 5, 2, 6 - more in the first four (free) than beside the composes. One that still
-// analyses (fading, capturing, just frozen) renders after its analysis, in steps 5, 2, 6, so a
-// capture never changes a layer halfway through a render. Nothing runs in the inverse-FFT quarter.
-void Spectral::frozenSlot(Chan& h, int step) {
+// The frozen render: started at the channel's step 0 (fully frozen: no FFT, no analysis) or step 5
+// (after its analysis and capture, so a capture never changes a layer halfway through a render),
+// then rendered in kRenderParts parts (step 11), each a share of the partials, in their own slots
+// (rebuildSchedule): half in each half of the hop.
+void Spectral::frozenSlot(Chan& h, int step, int part) {
     if (!h.active) return;
-    if (step == 0 && h.skipping)
-        startRender(h, 6);
-    else if (step == 5)
-        startRender(h, 3);
-    if (h.rFrame != hopCount_ + 1 || h.rIdx >= h.rParts) return;
-    static const int8_t pos6[7] = { 0, 2, 4, -1, 1, 3, 5 };     // by step: its part
-    static const int8_t pos3[7] = { -1, -1, 1, -1, -1, 0, 2 };
-    if ((h.rParts == 6 ? pos6 : pos3)[step] != h.rIdx) return;
-    static const int six[7] = { 0, 7, 14, 21, 28, 34, 40 };
+    if (step == 0) {  // a fully frozen channel decides at its first step
+        if (h.skipping) startRender(h, kRenderParts);
+        return;
+    }
+    if (step == 5) {  // one that analyses, after its analysis and capture
+        startRender(h, kRenderParts);
+        return;
+    }
+    if (h.rFrame != hopCount_ + 1 || h.rIdx >= h.rParts || part != h.rIdx) return;
     Prof pr(prof_, Profile::Render);
     renderPar_ = int(h.rFrame & 1);
-    if (h.rParts == 6)
-        renderFrozen(h, six[h.rIdx], six[h.rIdx + 1], 40);
-    else
-        renderFrozen(h, h.rIdx, h.rIdx + 1, h.rParts);
+    renderFrozen(h, h.rIdx, h.rIdx + 1, h.rParts);
     if (++h.rIdx == h.rParts) {  // the frame is complete: show it
         std::memcpy(h.dots, h.dotsW, sizeof(h.dots));
         h.dotsOn = true;
+        h.lastP = h.cntP;
+        h.lastB = h.cntB;
+        h.lastWorkHop = hopCount_;
+        stats_.renderPartials += h.cntP;
+        stats_.renderBins += h.cntB;
+        ++stats_.renderFrames;
     }
 }
 
@@ -765,6 +913,7 @@ void Spectral::emit(Chan& h, const Layer& L, int i, float shift, float gain, flo
     const int rp = renderPar_;
     const float w = gain * h.gR * h.loud;
     if (w <= 0.0f) return;
+    h.cntB += uint32_t(L.end[i] - L.start[i] + 2) * (roomNow_ ? 2u : 1u);  // (Room: up to two outputs)
     static const float baseOf[kChannels] = { 0.875f, 0.125f, 0.625f, 0.375f };
     const int c = int(&h - ch_);
     const float u = std::clamp((log2f - uLo_) * uScale_, 0.0f, 1.0f);
@@ -808,12 +957,7 @@ void Spectral::emit(Chan& h, const Layer& L, int i, float shift, float gain, flo
     float* oa = a.bus[rp];
     float* ob = b.bus[rp];
     const float r = gb / ga;  // ga folded into the partial's phase, b gets the ratio
-    renderShiftedT(L, i, shift, ga, [oa, ob, r](int m, float vr, float vi) {
-        oa[2 * m] += vr;
-        oa[2 * m + 1] += vi;
-        ob[2 * m] += r * vr;
-        ob[2 * m + 1] += r * vi;
-    });
+    renderTo(L, i, shift, ga, oa, ob, r);
 }
 
 void Spectral::process(float* const* io, int n) {
@@ -833,21 +977,17 @@ void Spectral::process(float* const* io, int n) {
             }
             Chan& h = ch_[sl.ch];
             switch (sl.step) {
-                case 0: forwardJob(h); frozenSlot(h, 0); break;
-                case 1:
-                    analysisStep(h);
-                    // this output's frozen frame (its spectrum was finished during the last hop):
-                    // on a hop with no render of its own (frames R_ hops apart), even channels do
-                    // it here in the light analysis quarter, so the frame hop's inverse FFTs are
-                    // split over two quarters; otherwise in the synth step (renders fill 0..2)
-                    if (h.active && h.fdue[hopCount_ & 1] && (sl.ch & 1) == 0 && h.skipping == h.frozen &&
-                        h.rFrame != hopCount_ + 1)
-                        frozenFrame(h);
-                    frozenSlot(h, 1);
-                    break;
-                case 2: inverseJob(h); frozenSlot(h, 2); break;
-                case 3: synthStep(h); break;
-                default: frozenSlot(h, sl.step); break;
+                case 0: forwardBegin(h); frozenSlot(h, 0, 0); break;
+                case 1: analysisStep(h); break;
+                case 2: inverseJob(h); break;
+                case 3: synthBegin(h); break;
+                case 7: forwardPiece(h, sl.part); break;
+                case 8: synthPiece(h, sl.part); break;
+                case 9: frozenPiece(h, sl.part); break;
+                case 10: capturePart(h, sl.part); break;
+                case 11: frozenSlot(h, 11, sl.part); break;
+                case 12: break;  // the hop start's share (rebuildSchedule)
+                default: frozenSlot(h, sl.step, 0); break;
             }
             ++job_;
             continue;
@@ -896,8 +1036,9 @@ void Spectral::runSamples(float* const* io, int offset, int count) {
     }
 }
 
-void Spectral::forwardJob(Chan& h) {
+void Spectral::forwardBegin(Chan& h) {
     Prof prof(prof_, Profile::ForwardTotal);
+    h.fwdOn = false;
     if (!h.active) return;
     // A fully frozen channel needs no analysis until it is released or asked to capture.
     if (eligible(h)) {
@@ -918,9 +1059,30 @@ void Spectral::forwardJob(Chan& h) {
     const int first = std::min(n, ring - start);
     std::memcpy(h.frame, h.in + start, sizeof(float) * size_t(first));
     if (first < n) std::memcpy(h.frame + first, h.in, sizeof(float) * size_t(n - first));
-    for (int i = 0; i < n; ++i) h.frame[i] *= window_[i];
+    // the FFT of h.frame times the window into h.spec follows in pieces (the gathers apply the
+    // window); h.frame keeps the input for the identity path
+    h.fwdOn = true;
+}
+
+void Spectral::forwardPiece(Chan& h, int part) {
+    if (!h.fwdOn) return;
+    Prof prof(prof_, Profile::ForwardTotal);
     Prof pf(prof_, Profile::FftForward);
-    fft_.forward(h.frame, h.spec);
+    const int q = fft_.subSize(), m4 = n_ / 4;
+    float* d = h.spec;
+    switch (part) {
+        case 0: case 1: case 2: case 3:
+            fft_.fwdGather(h.frame, window_, d, part);
+            fft_.subForward(d, part);
+            break;
+        case 4: fft_.fwdCombine(d, 0, q / 2); break;
+        case 5: fft_.fwdCombine(d, q / 2, q); break;
+        case 6: fft_.fwdPost(d, 0, m4 / 2); break;
+        default:
+            fft_.fwdPost(d, m4 / 2, m4 + 1);
+            h.fwdOn = false;
+            break;
+    }
 }
 
 void Spectral::analysisStep(Chan& h) {
@@ -967,15 +1129,21 @@ void Spectral::analyse(Chan& h) {
     // captures wait until the averages cover `capture` frames (immediately when the channel was live)
     const bool ready = h.framesValid >= std::max(2, int(std::ceil(captureFrames_)));
     if (!ready) return;
-    if (h.captureReq >= 0) {
-        capture(h, h.captureReq);
+    // a capture runs in pieces this hop only if the schedule planned for it; otherwise it waits
+    // for the next hop (a freeze that needs one, too)
+    const bool mayCapture = offline_ || h.capPlanned;
+    if (h.captureReq >= 0 && mayCapture) {
+        captureBegin(h, h.captureReq);
         h.captureReq = -1;
     }
-    if (h.want && !h.frozen) {
-        bool any = false;
+    // a freeze starting mid-hop waits for the next hop, whose schedule has room for its first render
+    if (h.want && !h.frozen && (offline_ || h.startPlanned)) {
+        bool any = h.capLayer >= 0;  // a capture just begun counts as filled
         for (const Layer& L : h.layers) any = any || L.filled;
         const int here = std::clamp(int(std::lround(h.morphTarget)), 0, kLayers - 1);
-        if (freezeCaptures_ || !any) capture(h, here);
+        const bool needCapture = (freezeCaptures_ || !any) && h.capLayer != here;
+        if (needCapture && !mayCapture) return;
+        if (needCapture) captureBegin(h, here);
         h.morph = h.morphTarget;  // start where the position is, no glide from an old one
         h.frozen = true;
         h.wetPow = 0.0;
@@ -985,155 +1153,200 @@ void Spectral::analyse(Chan& h) {
     }
 }
 
-void Spectral::capture(Chan& h, int layer) {
+// A capture, in pieces: captureBegin (in the analysis step) copies the input it covered (for frosts)
+// and marks the capture; capturePart 0..6 then build the layer from this hop's spectrum, averages
+// and loudness, in the slots right after the analysis - before this channel's render reads its
+// layers, and while spec / power / adv still hold this hop's values. In one piece a capture at
+// N 16384 took 1.3-1.7 ms (half a block or more, on top of the analysis). Offline (captureAudio,
+// or a second capture in one analysis) it runs whole.
+void Spectral::captureBegin(Chan& h, int layer) {
+    if (h.capLayer >= 0) captureFinish(h);  // one still pending (two captures in one analysis)
     ++stats_.captures;
     Layer& L = h.layers[layer];
     // the input this capture's averages covered (the frames up to this one), for frosts
     if (offline_) {
         L.srcLen = 0;
     } else {
+        Prof pc(prof_, Profile::Capture);
         const int k = std::max(2, int(std::ceil(captureFrames_)));
         const int len = std::min(2 * n_, n_ + (k - 1) * hop_);
-        const int64_t mask = 2 * int64_t(n_) - 1;
-        for (int j = 0; j < len; ++j) L.src[j] = h.in[(jobBase_ - len + j) & mask];
+        const int ring = 2 * n_;
+        const int start = int((jobBase_ - len) & int64_t(ring - 1));
+        const int first = std::min(len, ring - start);
+        std::memcpy(L.src, h.in + start, sizeof(float) * size_t(first));
+        if (first < len) std::memcpy(L.src + first, h.in, sizeof(float) * size_t(len - first));
         L.srcLen = len;
     }
+    h.capLayer = int8_t(layer);
+    h.capNp = 0;
+    if (offline_) captureFinish(h);
+}
+
+void Spectral::captureFinish(Chan& h) {
+    for (int p = 0; p < kCaptureParts; ++p) capturePart(h, p);
+}
+
+void Spectral::capturePart(Chan& h, int part) {
+    if (h.capLayer < 0) return;
+    Prof pc(prof_, Profile::Capture);
+    Layer& L = h.layers[h.capLayer];
     const int half = n_ / 2;
     const float* s = h.spec;
     float* m = L.mag;
-    m[0] = m[half] = 0.0f;  // no DC or Nyquist in a frozen sound
-    for (int k = 1; k < half; ++k) m[k] = std::sqrt(h.power[k]);
-
-    // partials: local maxima of the loudness
-    int np = 0;
-    for (int k = 1; k < half; ++k) {
-        const float left = k > 1 ? m[k - 1] : 0.0f, right = k + 1 < half ? m[k + 1] : 0.0f;
-        if (m[k] > 0.0f && m[k] >= left && m[k] > right) L.start[np++] = k;  // peak bin, for now
+    int np = h.capNp;
+    switch (part) {
+    case 0: {
+        m[0] = m[half] = 0.0f;  // no DC or Nyquist in a frozen sound
+        for (int k = 1; k < half; ++k) m[k] = std::sqrt(h.power[k]);
+        // partials: local maxima of the loudness
+        np = 0;
+        for (int k = 1; k < half; ++k) {
+            const float left = k > 1 ? m[k - 1] : 0.0f, right = k + 1 < half ? m[k + 1] : 0.0f;
+            if (m[k] > 0.0f && m[k] >= left && m[k] > right) L.start[np++] = k;  // peak bin, for now
+        }
+        break;
     }
-    // A peak is a partial only if its measured frequency lies within 0.6 bin of its own bin. The
-    // window's sidelobes make small peaks next to every partial; they measure the partial's
-    // frequency, bins away, fail this test, and their bins join the partial's region (as their own
-    // partials, clamped to the wrong frequency, they drifted apart from it: a faint noise floor).
-    const float binsPerTurn = float(overlap_) / float(2.0 * kPi);
-    int kept = 0, loudestCand = np > 0 ? L.start[0] : 1;
-    for (int i = 0; i < np; ++i) {
-        const int p = L.start[i];
-        if (m[p] > m[loudestCand]) loudestCand = p;
-        const float ar = h.adv[2 * p], ai = h.adv[2 * p + 1];
-        const float al = ar * ar + ai * ai;
-        if (al <= kTiny) continue;
-        const float r = 1.0f / std::sqrt(al);
-        const float rr = ar * r, ri = ai * r;
-        const float cr = centerRot_[2 * p], ci = centerRot_[2 * p + 1];
-        const float zr = rr * cr + ri * ci;  // cos of the deviation per hop
-        if (zr >= validCos_) L.start[kept++] = p;
-    }
-    np = kept;
-    if (np == 0) L.start[np++] = loudestCand;  // silence or pure noise: one partial (the loudest)
-    for (int i = 0; i < np; ++i) {
-        const int p = L.start[i];
-        // frequency: the peak bin plus the measured deviation, clamped to half a bin
-        float dev = 0.0f;
-        const float ar = h.adv[2 * p], ai = h.adv[2 * p + 1];
-        const float al = ar * ar + ai * ai;
-        if (al > kTiny) {
+    case 1: {
+        // A peak is a partial only if its measured frequency lies within 0.6 bin of its own bin. The
+        // window's sidelobes make small peaks next to every partial; they measure the partial's
+        // frequency, bins away, fail this test, and their bins join the partial's region (as their own
+        // partials, clamped to the wrong frequency, they drifted apart from it: a faint noise floor).
+        int kept = 0, loudestCand = np > 0 ? L.start[0] : 1;
+        for (int i = 0; i < np; ++i) {
+            const int p = L.start[i];
+            if (m[p] > m[loudestCand]) loudestCand = p;
+            const float ar = h.adv[2 * p], ai = h.adv[2 * p + 1];
+            const float al = ar * ar + ai * ai;
+            if (al <= kTiny) continue;
             const float r = 1.0f / std::sqrt(al);
             const float rr = ar * r, ri = ai * r;
             const float cr = centerRot_[2 * p], ci = centerRot_[2 * p + 1];
-            float zr = rr * cr + ri * ci, zi = ri * cr - rr * ci;  // rot * conj(centre)
-            if (zr < clampCos_) {
-                zr = clampCos_;
-                zi = zi < 0.0f ? -clampSin_ : clampSin_;
+            const float zr = rr * cr + ri * ci;  // cos of the deviation per hop
+            if (zr >= validCos_) L.start[kept++] = p;
+        }
+        np = kept;
+        if (np == 0) L.start[np++] = loudestCand;  // silence or pure noise: one partial (the loudest)
+        break;
+    }
+    case 2: {
+        const float binsPerTurn = float(overlap_) / float(2.0 * kPi);
+        for (int i = 0; i < np; ++i) {
+            const int p = L.start[i];
+            // frequency: the peak bin plus the measured deviation, clamped to half a bin
+            float dev = 0.0f;
+            const float ar = h.adv[2 * p], ai = h.adv[2 * p + 1];
+            const float al = ar * ar + ai * ai;
+            if (al > kTiny) {
+                const float r = 1.0f / std::sqrt(al);
+                const float rr = ar * r, ri = ai * r;
+                const float cr = centerRot_[2 * p], ci = centerRot_[2 * p + 1];
+                float zr = rr * cr + ri * ci, zi = ri * cr - rr * ci;  // rot * conj(centre)
+                if (zr < clampCos_) {
+                    zr = clampCos_;
+                    zi = zi < 0.0f ? -clampSin_ : clampSin_;
+                }
+                dev = atanSmall(zi / zr) * binsPerTurn;  // |angle| <= pi/4, so atan(zi/zr) is it
             }
-            dev = atanSmall(zi / zr) * binsPerTurn;  // |angle| <= pi/4, so atan(zi/zr) is it
-        }
-        const float f = float(p) + dev;
-        L.wt[i] = L.w1[i] = L.w2[i] = 0.0f;  // wander starts at the captured pitch
-        L.f[i] = f;
-        L.lastF[i] = f;
-        L.l2[i] = std::log2(f);
-        L.u[i] = std::clamp((L.l2[i] - uLo_) * uScale_, 0.0f, 1.0f);
-        // the partial's phase: the peak bin's phase with the window's (-1)^p removed
-        const float re = s[2 * p], im = s[2 * p + 1];
-        const float l = re * re + im * im;
-        float pr = 1.0f, pi = 0.0f;
-        if (l > kTiny) {
-            const float r = 1.0f / std::sqrt(l);
-            pr = re * r;
-            pi = im * r;
-        }
-        const float sg = (p & 1) ? -1.0f : 1.0f;
-        L.P[2 * i] = pr * sg;
-        L.P[2 * i + 1] = pi * sg;
-    }
-    // significant partials: the only ones that can be partners in a morph (a sine alone leaves
-    // hundreds of tiny sidelobe ripples that must not catch it)
-    float loudest = 0.0f;
-    for (int i = 0; i < np; ++i) loudest = std::max(loudest, m[L.start[i]]);
-    const float sigFloor = loudest * 0.005623f;  // -45 dB
-    int ns = 0;
-    for (int i = 0; i < np; ++i)
-        if (m[L.start[i]] >= sigFloor) L.sig[ns++] = i;
-    const float audFloor = loudest * 1e-4f;  // -80 dB: window ripples, nothing anyone hears
-    for (int i = 0; i < np; ++i) {
-        L.aud[i] = m[L.start[i]] >= audFloor ? 1 : 0;
-        L.rel[i] = loudest > 0.0f ? 20.0f * std::log10(std::max(m[L.start[i]], 1e-30f) / loudest) : 0.0f;
-    }
-    L.nsig = ns;
-    // regions: split at the quietest bin between two peaks
-    for (int i = 0; i < np; ++i) {
-        const int p = L.start[i];
-        int e = half - 1;
-        if (i + 1 < np) {
-            e = p;
-            for (int j = p + 1; j < L.start[i + 1]; ++j)
-                if (m[j] < m[e]) e = j;
-        }
-        L.end[i] = e;
-    }
-    // bin phases relative to their partial, window sign removed: X_k = mag_k * P * q_k * (-1)^k
-    int first = 1;
-    for (int i = 0; i < np; ++i) {
-        const float Pr = L.P[2 * i], Pi = L.P[2 * i + 1];
-        for (int k = first; k <= L.end[i]; ++k) {
-            const float re = s[2 * k], im = s[2 * k + 1];
+            const float f = float(p) + dev;
+            L.wt[i] = L.w1[i] = L.w2[i] = 0.0f;  // wander starts at the captured pitch
+            L.f[i] = f;
+            L.lastF[i] = f;
+            L.l2[i] = std::log2(f);
+            L.u[i] = std::clamp((L.l2[i] - uLo_) * uScale_, 0.0f, 1.0f);
+            // the partial's phase: the peak bin's phase with the window's (-1)^p removed
+            const float re = s[2 * p], im = s[2 * p + 1];
             const float l = re * re + im * im;
-            float qr = 1.0f, qi = 0.0f;
+            float pr = 1.0f, pi = 0.0f;
             if (l > kTiny) {
                 const float r = 1.0f / std::sqrt(l);
-                const float ur = re * r, ui = im * r;
-                qr = ur * Pr + ui * Pi;  // unit(X_k) * conj(P)
-                qi = ui * Pr - ur * Pi;
-                if (k & 1) {
-                    qr = -qr;
-                    qi = -qi;
-                }
+                pr = re * r;
+                pi = im * r;
             }
-            L.q[2 * k] = qr;
-            L.q[2 * k + 1] = qi;
+            const float sg = (p & 1) ? -1.0f : 1.0f;
+            L.P[2 * i] = pr * sg;
+            L.P[2 * i + 1] = pi * sg;
         }
-        L.start[i] = first;  // the region starts after the previous one
-        first = L.end[i] + 1;
+        break;
     }
-    // z = loudness x relative phase per bin (one complex value to interpolate when shifting), and
-    // the two sums that give a shifted partial's energy in closed form
-    for (int k = 1; k < half; ++k) {
-        L.q[2 * k] *= m[k];
-        L.q[2 * k + 1] *= m[k];
-    }
-    for (int i = 0; i < np; ++i) {
-        float e = 0.0f, c = 0.0f;
-        for (int k = L.start[i]; k <= L.end[i]; ++k) {
-            e += L.q[2 * k] * L.q[2 * k] + L.q[2 * k + 1] * L.q[2 * k + 1];
-            if (k < L.end[i]) c += L.q[2 * k] * L.q[2 * k + 2] + L.q[2 * k + 1] * L.q[2 * k + 3];
+    case 3: {
+        // significant partials: the only ones that can be partners in a morph (a sine alone leaves
+        // hundreds of tiny sidelobe ripples that must not catch it)
+        float loudest = 0.0f;
+        for (int i = 0; i < np; ++i) loudest = std::max(loudest, m[L.start[i]]);
+        const float sigFloor = loudest * 0.005623f;  // -45 dB
+        int ns = 0;
+        for (int i = 0; i < np; ++i)
+            if (m[L.start[i]] >= sigFloor) L.sig[ns++] = i;
+        const float audFloor = loudest * 1e-4f;  // -80 dB: window ripples, nothing anyone hears
+        for (int i = 0; i < np; ++i) {
+            L.aud[i] = m[L.start[i]] >= audFloor ? 1 : 0;
+            L.rel[i] = loudest > 0.0f ? 20.0f * std::log10(std::max(m[L.start[i]], 1e-30f) / loudest) : 0.0f;
         }
-        L.E[i] = e;
-        L.C[i] = c;
+        L.nsig = ns;
+        // regions: split at the quietest bin between two peaks
+        for (int i = 0; i < np; ++i) {
+            const int p = L.start[i];
+            int e = half - 1;
+            if (i + 1 < np) {
+                e = p;
+                for (int j = p + 1; j < L.start[i + 1]; ++j)
+                    if (m[j] < m[e]) e = j;
+            }
+            L.end[i] = e;
+        }
+        break;
     }
-    L.np = np;
-    L.filled = true;
-    ++L.version;
-    h.settled = 0;
+    case 4:
+    case 5: {
+        // bin phases relative to their partial, window sign removed: X_k = mag_k * P * q_k * (-1)^k
+        // (each half of the partials; a region starts after the previous one ends)
+        const int i0 = part == 4 ? 0 : np / 2, i1 = part == 4 ? np / 2 : np;
+        int first = i0 == 0 ? 1 : L.end[i0 - 1] + 1;
+        for (int i = i0; i < i1; ++i) {
+            const float Pr = L.P[2 * i], Pi = L.P[2 * i + 1];
+            for (int k = first; k <= L.end[i]; ++k) {
+                const float re = s[2 * k], im = s[2 * k + 1];
+                const float l = re * re + im * im;
+                float qr = 1.0f, qi = 0.0f;
+                if (l > kTiny) {
+                    const float r = 1.0f / std::sqrt(l);
+                    const float ur = re * r, ui = im * r;
+                    qr = ur * Pr + ui * Pi;  // unit(X_k) * conj(P)
+                    qi = ui * Pr - ur * Pi;
+                    if (k & 1) {
+                        qr = -qr;
+                        qi = -qi;
+                    }
+                }
+                // z = loudness x relative phase per bin (one complex value to interpolate when shifting)
+                L.q[2 * k] = qr * m[k];
+                L.q[2 * k + 1] = qi * m[k];
+            }
+            L.start[i] = first;  // the region starts after the previous one
+            first = L.end[i] + 1;
+        }
+        break;
+    }
+    default: {
+        // the two sums that give a shifted partial's energy in closed form
+        for (int i = 0; i < np; ++i) {
+            float e = 0.0f, c = 0.0f;
+            for (int k = L.start[i]; k <= L.end[i]; ++k) {
+                e += L.q[2 * k] * L.q[2 * k] + L.q[2 * k + 1] * L.q[2 * k + 1];
+                if (k < L.end[i]) c += L.q[2 * k] * L.q[2 * k + 2] + L.q[2 * k + 1] * L.q[2 * k + 3];
+            }
+            L.E[i] = e;
+            L.C[i] = c;
+        }
+        L.np = np;
+        L.filled = true;
+        ++L.version;
+        h.settled = 0;
+        h.capLayer = -1;
+        break;
+    }
+    }
+    h.capNp = np;
 }
 
 // Turn a partial's phase by `turns` (one hop at frequency f is f / overlap turns). P is the
@@ -1155,11 +1368,39 @@ void Spectral::turn(float* p, float turns) const {
     p[1] = ni * k;
 }
 
-// Add partial i of L, moved by `shift` bins, scaled by weight, into out. Per bin the layer holds
-// z = loudness x phase relative to the partial (the window's (-1)^k removed), so the output is
-// P z (-1)^m, and a fractional shift interpolates z between neighbouring bins.
-template <class Sink>
-void Spectral::renderShiftedT(const Layer& L, int i, float shift, float weight, Sink&& sink) const {
+namespace {
+// Output bins m in [lo, hi]: v = (-1)^m P (wa z[m - d] + wb z[m - d + 1]) (z complex, wb = 0: the
+// second is not read), added to oa, and r v to ob (if any). (A NEON version, four bins at a time,
+// was no faster on the SSP: the render waits for memory - see renderFrozen.)
+inline void addBins(const float* z, int d, int lo, int hi, float wa, float wb, float Pr, float Pi, float* oa,
+                    float* ob, float r) {
+    int m = lo;
+    float sPr = (m & 1) ? -Pr : Pr, sPi = (m & 1) ? -Pi : Pi;  // (-1)^m folded into P
+    for (; m <= hi; ++m) {
+        const int j = m - d;
+        float zr = wa * z[2 * j], zi = wa * z[2 * j + 1];
+        if (wb != 0.0f) {
+            zr += wb * z[2 * j + 2];
+            zi += wb * z[2 * j + 3];
+        }
+        const float vr = sPr * zr - sPi * zi, vi = sPr * zi + sPi * zr;
+        oa[2 * m] += vr;
+        oa[2 * m + 1] += vi;
+        if (ob) {
+            ob[2 * m] += r * vr;
+            ob[2 * m + 1] += r * vi;
+        }
+        sPr = -sPr;
+        sPi = -sPi;
+    }
+}
+}  // namespace
+
+// Add partial i of L, moved by `shift` bins, scaled by weight, into oa (and r times that into ob,
+// if any: Room's second output). Per bin the layer holds z = loudness x phase relative to the
+// partial (the window's (-1)^k removed), so the output is P z (-1)^m, and a fractional shift
+// interpolates z between neighbouring bins.
+void Spectral::renderTo(const Layer& L, int i, float shift, float weight, float* oa, float* ob, float r) const {
     const int half = n_ / 2;
     const int a = L.start[i], b = L.end[i];
     float Pr = L.P[2 * i] * weight, Pi = L.P[2 * i + 1] * weight;
@@ -1167,15 +1408,7 @@ void Spectral::renderShiftedT(const Layer& L, int i, float shift, float weight, 
     const int nsh = floorInt(shift);
     const float fr0 = shift - float(nsh);
     if (fr0 <= 1e-6f) {  // whole bins: the region as it is
-        const int lo = std::max(1, a + nsh), hi = std::min(half - 1, b + nsh);
-        float sPr = (lo & 1) ? -Pr : Pr, sPi = (lo & 1) ? -Pi : Pi;  // (-1)^m folded into P
-        for (int m = lo; m <= hi; ++m) {
-            const int k = m - nsh;
-            const float zr = z[2 * k], zi = z[2 * k + 1];
-            sink(m, sPr * zr - sPi * zi, sPr * zi + sPi * zr);
-            sPr = -sPr;
-            sPi = -sPi;
-        }
+        addBins(z, nsh, std::max(1, a + nsh), std::min(half - 1, b + nsh), 1.0f, 0.0f, Pr, Pi, oa, ob, r);
         return;
     }
     // Output bin m reads source position m - shift = j + fr (j = m - nsh - 1): z interpolated
@@ -1193,27 +1426,21 @@ void Spectral::renderShiftedT(const Layer& L, int i, float shift, float weight, 
     auto put = [&](int m, float zr, float zi) {
         if (m < 1 || m >= half) return;
         const float sr = (m & 1) ? -Pr : Pr, si = (m & 1) ? -Pi : Pi;
-        sink(m, sr * zr - si * zi, sr * zi + si * zr);
+        const float vr = sr * zr - si * zi, vi = sr * zi + si * zr;
+        oa[2 * m] += vr;
+        oa[2 * m + 1] += vi;
+        if (ob) {
+            ob[2 * m] += r * vr;
+            ob[2 * m + 1] += r * vi;
+        }
     };
     put(a + nsh, fr * z[2 * a], fr * z[2 * a + 1]);  // j = a - 1: outside
-    const int lo = std::max(1, a + nsh + 1), hi = std::min(half - 1, b + nsh);
-    float sPr = (lo & 1) ? -Pr : Pr, sPi = (lo & 1) ? -Pi : Pi;
-    for (int m = lo; m <= hi; ++m) {
-        const int j = m - nsh - 1;
-        const float zr = hh * z[2 * j] + fr * z[2 * j + 2];
-        const float zi = hh * z[2 * j + 1] + fr * z[2 * j + 3];
-        sink(m, sPr * zr - sPi * zi, sPr * zi + sPi * zr);
-        sPr = -sPr;
-        sPi = -sPi;
-    }
+    addBins(z, nsh + 1, std::max(1, a + nsh + 1), std::min(half - 1, b + nsh), hh, fr, Pr, Pi, oa, ob, r);
     put(b + nsh + 1, hh * z[2 * b], hh * z[2 * b + 1]);  // j = b, j + 1 outside
 }
 
 void Spectral::renderShifted(const Layer& L, int i, float shift, float weight, float* out) const {
-    renderShiftedT(L, i, shift, weight, [out](int m, float vr, float vi) {
-        out[2 * m] += vr;
-        out[2 * m + 1] += vi;
-    });
+    renderTo(L, i, shift, weight, out, nullptr, 0.0f);
 }
 
 // The partials worth rendering: audible (within 80 dB of the loudest) and above Thin's threshold.
@@ -1239,6 +1466,7 @@ float Spectral::tLocal(float u, float t) const {
 // Partner tables for the pair (x, y): nearest partial in log frequency, both ways. Paired partials
 // that choose each other share a phase; the one that is silent at the moment takes the other's.
 void Spectral::match(Chan& h, int x, int y, float t) {
+    Prof pm(prof_, Profile::Match);
     ++stats_.matches;
     Layer& X = h.layers[x];
     Layer& Y = h.layers[y];
@@ -1279,6 +1507,8 @@ void Spectral::match(Chan& h, int x, int y, float t) {
 // compose step, so no host block carries the whole render (on the SSP a dense morph at N 16384 is
 // ~70 % of a block in one piece).
 void Spectral::renderBegin(Chan& h) {
+    Prof pr(prof_, Profile::RenderSetup);
+    h.cntP = h.cntB = 0;
     h.rx = -1;
     for (RoomDot& d : h.dotsW) d = {};
     // hops since the last frozen frame (1 while moving, up to R_ while held): phases and glides
@@ -1329,6 +1559,15 @@ void Spectral::renderBegin(Chan& h) {
     h.rt = t;
 }
 
+// Cost (SSP, Dec 8 2026, N 16384, two dense layers, ~1330 partials and ~12000 bins a frame with
+// Room): ~850 us a frame. It waits for memory, not arithmetic: IPC 0.46, and what it touches comes
+// from RAM at ~150 ns a cache line (a second Room bus: +110 us for ~740 lines). Loading a
+// partial's ~15 values from 15 arrays is ~300 us of it, writing the bins ~430 us. Tried, no
+// faster: pld prefetching ahead, NEON for the bins (4 at a time), NEON for the per-partial math and
+// the phase turns (4 partials at a time, selects for branches), one channel instead of two (half
+// the working set), and each partial's state packed into one 64-byte record instead of 14 arrays
+// (bit-identical, but the misses stayed: they come from the bins and buses and the rest of the
+// hop, not from the partials' state).
 void Spectral::renderFrozen(Chan& h, int lo, int hi, int den) {
     if (lo == 0) renderBegin(h);
     if (h.rx < 0) return;
@@ -1351,8 +1590,10 @@ void Spectral::renderFrozen(Chan& h, int lo, int hi, int den) {
         return 1.0f + depth * L.w2[i];
     };
 
+
     Layer& X = h.layers[x];
     const int x0 = X.nact * lo / den, x1 = X.nact * hi / den;
+    h.cntP += uint32_t(x1 - x0);
     if (t <= 0.0f) {  // one layer as captured
         for (int ai = x0; ai < x1; ++ai) {
             const int i = X.act[ai];
@@ -1395,6 +1636,7 @@ void Spectral::renderFrozen(Chan& h, int lo, int hi, int den) {
         turn(&X.P[2 * i], f * over);
     }
     const int y0 = Y.nact * lo / den, y1 = Y.nact * hi / den;
+    h.cntP += uint32_t(y1 - y0);
     for (int ak = y0; ak < y1; ++ak) {
         const int k = Y.act[ak];
         const int i = h.mYX[k];
@@ -1601,9 +1843,11 @@ void Spectral::inverseJob(Chan& h) {
         if (h.settled <= overlap_) {  // changing: drop what was measured, hold the gain
             h.wetPow = 0.0;
             h.wetCount = 0;
-        } else if (autoLevel_ && h.wetCount >= hop_) {
+        } else if (autoLevel_ && h.wetCount >= hop_ / 2) {
+            // composes are a hop apart on average, not exactly (the schedule places them by the
+            // hop's work): weigh by the output measured since the last update
             const float raw = float(h.wetPow / double(h.wetCount)) / (h.loud * h.loud);
-            const float a = std::min(1.0f, float(hop_) / (0.5f * sr_));  // ~0.5 s
+            const float a = std::min(1.0f, float(h.wetCount) / (0.5f * sr_));  // ~0.5 s
             h.rawAvg = h.rawAvg < 0.0f ? raw : h.rawAvg + a * (raw - h.rawAvg);
             if (h.rawAvg > 1e-12f && h.target > 1e-12f) {
                 const float want = std::clamp(std::sqrt(h.target / h.rawAvg), 0.25f, 4.0f);
@@ -1669,16 +1913,6 @@ void Spectral::mergeBands(Chan& h) {
     ++bandsSeq_;
 }
 
-// This output's frozen frame (rendered during the last hop): inverse FFT, then overlap-add into the
-// frozen stream together with its Hann^2, which the output divides by. Frames every hop or every
-// R_ hops then both come out at the right level, and so does any mix of the two.
-void Spectral::frozenFrame(Chan& h) {
-    const int par = int(hopCount_ & 1);
-    if (h.fPrep != hopCount_) frozenPrep(h, par);
-    frozenSynth(h, par);
-    h.fdue[par] = false;
-}
-
 void Spectral::frozenPrep(Chan& h, int par) {
     h.fPrep = hopCount_;
     const int n = n_, ring = 2 * n;
@@ -1714,57 +1948,130 @@ void Spectral::frozenPrep(Chan& h, int par) {
     for (int j = first; j < n; ++j) nm[j - first] += w2[j];
 }
 
-// This output's frozen frame (rendered during the last hop): inverse FFT, overlap-added into the
-// frozen stream, which the output divides by the frames' Hann^2 (frozenPrep). Frames every hop or
-// every R_ hops then both come out at the right level, and so does any mix of the two.
-void Spectral::frozenSynth(Chan& h, int par) {
-    if (!h.busUsed[par]) return;
-    const int n = n_, ring = 2 * n;
-    const int start = int((jobBase_ + hop_) & int64_t(ring - 1));
-    const int first = std::min(n, ring - start);
-    float* b = h.bus[par];
-    {
-        Prof pf(prof_, Profile::FftInverse);
-        fft_.inverse(b, b);
+namespace {
+// The inverse FFT of a spectrum d in pieces, in place: 0-3 the pre / dif passes, 4-7 the four
+// sub-transforms (Fft's split inverse).
+void inversePass(const Fft& f, float* d, int part) {
+    const int q = f.subSize(), m4 = f.size() / 4;
+    switch (part) {
+        case 0: f.invPre(d, 0, m4 / 2); break;
+        case 1: f.invPre(d, m4 / 2, m4 + 1); break;
+        case 2: f.invDif(d, 0, q / 2); break;
+        case 3: f.invDif(d, q / 2, q); break;
+        default: f.subInverse(d, part - 4); break;
     }
-    Prof po(prof_, Profile::OverlapAdd);
-    float* acc = h.facc;
-    const float* fw = fwin_;
-    for (int j = 0; j < first; ++j) acc[start + j] += b[j] * fw[j];
-    for (int j = first; j < n; ++j) acc[j - first] += b[j] * fw[j];
-    std::memset(b, 0, sizeof(float) * size_t(n));
-    h.busUsed[par] = false;
 }
 
-void Spectral::synthStep(Chan& h) {
-    if (!h.active) return;
-    if (h.fdue[hopCount_ & 1]) frozenFrame(h);
-    if (!h.liveOn) return;
-    h.liveOn = false;
-    const int n = n_;
-    float* o = h.frame;
-    // identity frame: the windowed input is what the inverse FFT would give back (divided by N)
-    const float scale = h.identity ? float(n) * h.liveScale : 1.0f;
-    if (!h.identity) {
-        Prof pf(prof_, Profile::FftInverse);
-        fft_.inverse(o, o);
+// Then the samples in order: sample i = 8m + 2j + e is at d[2qj + 2m + e]. Adds those of m in
+// [m0, m1) (m0, m1 even) to ring[(start + i) & mask] times win[i]; `zero` clears what it read.
+void interleaveAdd(float* d, int q, int m0, int m1, float* ring, int start, int mask, const float* win, bool zero) {
+    float *s0 = d, *s1 = d + 2 * q, *s2 = d + 4 * q, *s3 = d + 6 * q;
+    for (int m = m0; m < m1; m += 2) {
+        const int i = 8 * m, p = (start + i) & mask;
+#if SORA_NEON
+        if (p + 16 <= mask + 1) {
+            const float32x4_t a = vld1q_f32(s0 + 2 * m), b = vld1q_f32(s1 + 2 * m);
+            const float32x4_t c = vld1q_f32(s2 + 2 * m), e = vld1q_f32(s3 + 2 * m);
+            float* r = ring + p;
+            const float* w = win + i;
+            vst1q_f32(r, vmlaq_f32(vld1q_f32(r), vcombine_f32(vget_low_f32(a), vget_low_f32(b)), vld1q_f32(w)));
+            vst1q_f32(r + 4, vmlaq_f32(vld1q_f32(r + 4), vcombine_f32(vget_low_f32(c), vget_low_f32(e)), vld1q_f32(w + 4)));
+            vst1q_f32(r + 8, vmlaq_f32(vld1q_f32(r + 8), vcombine_f32(vget_high_f32(a), vget_high_f32(b)), vld1q_f32(w + 8)));
+            vst1q_f32(r + 12, vmlaq_f32(vld1q_f32(r + 12), vcombine_f32(vget_high_f32(c), vget_high_f32(e)), vld1q_f32(w + 12)));
+            if (zero) {
+                const float32x4_t z = vdupq_n_f32(0.0f);
+                vst1q_f32(s0 + 2 * m, z);
+                vst1q_f32(s1 + 2 * m, z);
+                vst1q_f32(s2 + 2 * m, z);
+                vst1q_f32(s3 + 2 * m, z);
+            }
+            continue;
+        }
+#endif
+        for (int mm = m; mm < m + 2; ++mm)
+            for (int j = 0; j < 4; ++j)
+                for (int e = 0; e < 2; ++e) {
+                    float& v = d[2 * q * j + 2 * mm + e];
+                    const int k = 8 * mm + 2 * j + e;
+                    ring[(start + k) & mask] += v * win[k];
+                    if (zero) v = 0.0f;
+                }
     }
-    h.identity = false;
-    Prof po(prof_, Profile::OverlapAdd);
+}
+}  // namespace
 
-    // The frame ending at T covers output times [T + hop, T + hop + N): see latency().
-    const int ring = 2 * n;
-    const int start = int((jobBase_ + hop_) & int64_t(ring - 1));
-    const int first = std::min(n, ring - start);
-    float* ola = h.ola;
-    const float* syn = synthesis_;
-    if (scale == 1.0f) {
-        for (int j = 0; j < first; ++j) ola[start + j] += o[j] * syn[j];
-        for (int j = first; j < n; ++j) ola[j - first] += o[j] * syn[j];
-    } else {
-        for (int j = 0; j < first; ++j) ola[start + j] += o[j] * (scale * syn[j]);
-        for (int j = first; j < n; ++j) ola[j - first] += o[j] * (scale * syn[j]);
+// This output's frozen frame (rendered during the last hop), in 11 pieces: measurements
+// (frozenPrep), the inverse FFT in 8, overlap-added into the frozen stream in 2, which the output
+// divides by the frames' Hann^2. Frames every hop or every R_ hops then both come out at the
+// right level, and so does any mix of the two.
+void Spectral::frozenPiece(Chan& h, int part) {
+    const int par = int(hopCount_ & 1);
+    if (part == 0) {
+        h.zOn = false;
+        if (!h.active || !h.fdue[par]) return;
+        if (h.fPrep != hopCount_) frozenPrep(h, par);
+        if (!h.busUsed[par]) {
+            h.fdue[par] = false;
+            return;
+        }
+        h.zOn = true;
+        return;
     }
+    if (!h.zOn) return;
+    float* b = h.bus[par];
+    if (part <= 8) {
+        Prof pf(prof_, Profile::FftInverse);
+        inversePass(fft_, b, part - 1);
+        return;
+    }
+    Prof po(prof_, Profile::OverlapAdd);
+    const int q = fft_.subSize(), mask = 2 * n_ - 1;
+    const int m0 = part == 9 ? 0 : q / 2;
+    interleaveAdd(b, q, m0, m0 + q / 2, h.facc, int((jobBase_ + hop_) & int64_t(mask)), mask, fwin_, true);
+    if (part == 10) {
+        h.busUsed[par] = false;
+        h.fdue[par] = false;
+        h.zOn = false;
+    }
+}
+
+void Spectral::synthBegin(Chan& h) {
+    h.synMode = 0;
+    if (!h.active || !h.liveOn) return;
+    h.liveOn = false;
+    h.synMode = h.identity ? 1 : 2;
+    h.identity = false;
+}
+
+// The live part in 10 pieces: inverse FFT of the composed spectrum in h.frame (8), overlap-added
+// (2). The frame ending at T covers output times [T + hop, T + hop + N): see latency(). An
+// identity frame (unshaped) adds the windowed input straight in (h.frame holds the input), a half
+// per overlap-add piece.
+void Spectral::synthPiece(Chan& h, int part) {
+    if (h.synMode == 0) return;
+    float* o = h.frame;
+    const int n = n_, mask = 2 * n - 1;
+    const int start = int((jobBase_ + hop_) & int64_t(mask));
+    if (part < 8) {
+        if (h.synMode == 2) {
+            Prof pf(prof_, Profile::FftInverse);
+            inversePass(fft_, o, part);
+        }
+        return;
+    }
+    Prof po(prof_, Profile::OverlapAdd);
+    if (h.synMode == 2) {
+        const int q = fft_.subSize(), m0 = part == 8 ? 0 : q / 2;
+        interleaveAdd(o, q, m0, m0 + q / 2, h.ola, start, mask, synthesis_, false);
+    } else {
+        // identity: the windowed input is what the inverse FFT would give back (divided by N)
+        const float scale = float(n) * h.liveScale;
+        const float *syn = synthesis_, *win = window_;
+        float* ola = h.ola;
+        const int j0 = part == 8 ? 0 : n / 2, j1 = j0 + n / 2;
+        for (int j = j0; j < j1; ++j) ola[(start + j) & mask] += (o[j] * win[j]) * (scale * syn[j]);
+    }
+    if (part == 9) h.synMode = 0;
 }
 
 }  // namespace sora

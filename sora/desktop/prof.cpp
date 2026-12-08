@@ -2,15 +2,23 @@
 // morphing between two captured layers - and prints each part of the work as a share of one core
 // and its cost per call (thread CPU time; run it on the SSP).
 //   sora-prof [size = 16384] [overlap = 16] [channels = 2] [seconds = 4]
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <vector>
 
 #include "sora/Spectral.h"
 
 using P = sora::Spectral::Profile;
+
+static double threadSeconds() {
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return double(ts.tv_sec) + 1e-9 * double(ts.tv_nsec);
+}
 
 int main(int argc, char** argv) {
     const int size = argc > 1 ? std::atoi(argv[1]) : 16384;
@@ -62,33 +70,69 @@ int main(int argc, char** argv) {
             }
         t += double(block) / sr;
     };
+    // per block: its cost by position in the hop (where the structural peaks are)
+    const int perHop = std::max(1, s.hop() / block);
+    std::vector<double> posSum(static_cast<size_t>(perHop)), posMax(static_cast<size_t>(perHop));
+    std::vector<int> posN(static_cast<size_t>(perHop));
+    long blockNo = 0;
+    std::vector<double> all;  // every block's time, for the spread
+    all.reserve(1 << 16);
     auto run = [&](double secs, double base, int freezeFrom, P* prof) {
-        s.setProfile(prof);
+        // NOPROF: no timing of the parts (it costs a little per piece), only the blocks
+        s.setProfile(std::getenv("NOPROF") ? nullptr : prof);
         const int blocks = int(secs * sr / block);
-        for (int b = 0; b < blocks; ++b) {
+        for (int b = 0; b < blocks; ++b, ++blockNo) {
             fill(base);
             for (int c = 0; c < 4; ++c) s.setFreeze(c, freezeFrom >= 0 && b >= freezeFrom);
             float* io[4] = { buf[0].data(), buf[1].data(), buf[2].data(), buf[3].data() };
+            const double t0 = threadSeconds();
             s.process(io, block);
+            const double dt = threadSeconds() - t0;
+            if (prof) {
+                const size_t k = size_t(blockNo % perHop);
+                posSum[k] += dt;
+                posMax[k] = std::max(posMax[k], dt);
+                ++posN[k];
+                all.push_back(dt);
+            }
         }
         s.setProfile(nullptr);
     };
 
     const char* names[P::kParts] = { "per-sample (rings, mix)", "FFT step total",  "  forward FFT",
                                      "analysis",                "frozen render",   "compose step total",
-                                     "  display bands",         "inverse FFT",     "overlap-add" };
+                                     "  display bands",         "inverse FFT",     "overlap-add",
+                                     "capture",                 "partner tables (match)", "render set-up" };
     auto report = [&](const char* title, const P& p, double secs) {
         std::printf("%s (N %d / %d, %d ch): share of one core, cost per call\n", title, size, overlap, channels);
         double total = 0.0;
         for (int k = 0; k < P::kParts; ++k)
-            if (k != P::FftForward && k != P::Bands && k != P::Render) total += p.seconds[k];
+            if (k != P::FftForward && k != P::Bands && k != P::Render && k < P::Capture) total += p.seconds[k];
         // the FFT step total includes the forward FFT (and render when frozen); compose includes render and bands
         for (int k = 0; k < P::kParts; ++k) {
             if (p.count[k] == 0) continue;
-            std::printf("  %-26s %6.2f %%  %8.1f us x %llu\n", names[k], 100.0 * p.seconds[k] / secs,
-                        1e6 * p.seconds[k] / double(p.count[k]), (unsigned long long)p.count[k]);
+            std::printf("  %-26s %6.2f %%  %8.1f us x %llu  (worst %.0f us)\n", names[k], 100.0 * p.seconds[k] / secs,
+                        1e6 * p.seconds[k] / double(p.count[k]), (unsigned long long)p.count[k], 1e6 * p.worst[k]);
         }
-        std::printf("  %-26s %6.2f %%\n\n", "TOTAL", 100.0 * total / secs);
+        std::printf("  %-26s %6.2f %%\n", "TOTAL", 100.0 * total / secs);
+        const double blockSec = double(block) / sr;
+        std::printf("  per block in the hop, average / worst %% of the block:\n   ");
+        for (int k = 0; k < perHop; ++k) {
+            if (posN[size_t(k)] == 0) continue;
+            std::printf(" %d:%.0f/%.0f", k, 100.0 * posSum[size_t(k)] / posN[size_t(k)] / blockSec,
+                        100.0 * posMax[size_t(k)] / blockSec);
+            posSum[size_t(k)] = posMax[size_t(k)] = 0.0;
+            posN[size_t(k)] = 0;
+        }
+        std::printf("\n");
+        if (!all.empty()) {
+            std::sort(all.begin(), all.end());
+            auto pct = [&](double q) { return 100.0 * all[size_t(q * double(all.size() - 1))] / blockSec; };
+            std::printf("  all blocks, %% of the block: median %.0f  p90 %.0f  p99 %.0f  p99.9 %.0f  max %.0f\n",
+                        pct(0.5), pct(0.9), pct(0.99), pct(0.999), pct(1.0));
+            all.clear();
+        }
+        std::printf("\n");
     };
 
     run(2.0, 220.0, -1, nullptr);  // warm up
@@ -108,5 +152,15 @@ int main(int argc, char** argv) {
     run(seconds, 330.0, 0, &frozen);
     std::printf("partials A %d B %d\n", s.layerPartials(0, 0), s.layerPartials(0, 1));
     report("frozen, morph 0.45, shaping on", frozen, seconds);
+
+    // freeze events: every half second a capture, freezes going on and off, the morph jumping
+    // (captures, partner tables and the first renders are single jobs)
+    P ev;
+    for (int e = 0; e < int(seconds * 2); ++e) {
+        for (int c = 0; c < 4; ++c) s.requestCapture(c, e % 3);
+        s.setMorph(e % 2 ? 0.3f : 1.6f);
+        run(0.5, e % 2 ? 220.0 : 330.0, e % 4 < 2 ? 0 : -1, &ev);
+    }
+    report("freeze events (capture, freeze on / off, morph jumps)", ev, double(int(seconds * 2)) * 0.5);
     return 0;
 }

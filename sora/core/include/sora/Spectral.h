@@ -2,9 +2,11 @@
 // freeze, and four frozen layers (A-D) it can morph through.
 //
 // Timing. Every channel analyses a frame of N samples every hop = N / overlap samples. A frame's
-// work is four steps a quarter hop apart (FFT, analysis, compose, inverse FFT); the active channels'
-// steps are interleaved evenly, so every host block carries about the same work. process() splits
-// host blocks at step times, so the output is the same for any block size.
+// work is FFT, analysis, compose and inverse FFT (+ the frozen stream's render and inverse FFT);
+// the transforms run in pieces (Fft's split transforms), and each hop all active channels' pieces
+// are spread over the hop by their expected cost, so every host block carries about the same work
+// (rebuildSchedule). process() splits host blocks at step times, so the output is the same for any
+// block size.
 //
 // Latency: N + hop samples (all channels share one frame grid). The dry signal for Mix is delayed by the same amount.
 //
@@ -164,13 +166,18 @@ public:
         uint64_t inverseJobs = 0;
         uint64_t captures = 0;
         uint64_t matches = 0;         // partner tables rebuilt (layer pair changed)
+        uint64_t renderFrames = 0;    // frozen frames rendered, and in them:
+        uint64_t renderPartials = 0;  // ... partials visited
+        uint64_t renderBins = 0;      // ... bins written
     };
     const Stats& stats() const { return stats_; }
 
     // Profiling for the bench: thread CPU seconds per part of the work (null = off, the default).
     struct Profile {
-        enum Part { Samples, ForwardTotal, FftForward, Analysis, Render, ComposeTotal, Bands, FftInverse, OverlapAdd, kParts };
+        enum Part { Samples, ForwardTotal, FftForward, Analysis, Render, ComposeTotal, Bands, FftInverse, OverlapAdd,
+                    Capture, Match, RenderSetup, kParts };
         double seconds[kParts] = {};
+        double worst[kParts] = {};  // the slowest single call
         uint64_t count[kParts] = {};
     };
     void setProfile(Profile* p) { prof_ = p; }
@@ -180,27 +187,32 @@ private:
     struct Chan;
     void release();
     void runSamples(float* const* io, int offset, int count);
-    void forwardJob(Chan& c);    // step 0: window + FFT
+    void forwardBegin(Chan& c);           // step 0: analyse this hop or not; window
+    void forwardPiece(Chan& c, int part); // step 7: the FFT in 8 pieces
     void analysisStep(Chan& c);  // step 1: averages, captures, freeze start (or the frozen render)
     void analyse(Chan& c);
     void inverseJob(Chan& c);    // step 2: compose the live part: shaping, loudness loop, display bands
-    void synthStep(Chan& c);     // step 3: live inverse FFT + overlap-add, and this output's frozen frame
+    void synthBegin(Chan& c);    // step 3: what the live part's synthesis does this hop
+    void synthPiece(Chan& c, int part);   // step 8: live inverse FFT + overlap-add in 10 pieces
     void frozenPrep(Chan& c, int par);   // loudness target, bands, normalisation
-    void frozenSynth(Chan& c, int par);
-    void frozenFrame(Chan& c);  // this hop's frozen frame on this output: prep + synth
+    void frozenPiece(Chan& c, int part); // step 9: this output's frozen frame, prep + inverse FFT in 11 pieces
     bool moving(const Chan& c) const;  // frozen sound changing: frozen frames every hop
     void startRender(Chan& c, int parts);
-    void frozenSlot(Chan& c, int step);
+    static constexpr int kRenderParts = 12;
+    void frozenSlot(Chan& c, int step, int part);
     void rebuildSchedule();
-    void capture(Chan& c, int layer);
+    int renderCost(const Chan& h) const;  // this hop's frozen render, us at N 16384
+    static constexpr int kCaptureParts = 7;
+    void captureBegin(Chan& c, int layer);  // in the analysis: the source, then capturePart 0..6
+    void capturePart(Chan& c, int part);    // step 10
+    void captureFinish(Chan& c);            // all parts now (offline, or a second capture)
     void renderBegin(Chan& c);
     void renderFrozen(Chan& c, int lo, int hi, int den);  // the partials [lo, hi) / den of the way
     void match(Chan& c, int x, int y, float t);
     float tLocal(float u, float t) const;
     void turn(float* p, float turns) const;  // rotate a partial's phase
     void renderShifted(const Layer& L, int i, float shift, float weight, float* out) const;
-    template <class Sink>
-    void renderShiftedT(const Layer& L, int i, float shift, float weight, Sink&& sink) const;
+    void renderTo(const Layer& L, int i, float shift, float weight, float* oa, float* ob, float r) const;
     void hopBegin();  // at each hop boundary: freeze amounts, Room's ring and frame schedule
     static bool eligible(const Chan& h);  // fully frozen: no analysis needed
     void emit(Chan& h, const Layer& L, int i, float shift, float gain, float log2f);
@@ -228,9 +240,11 @@ private:
     struct Slot {
         int offset;   // samples after jobBase_
         uint8_t ch;
-        int8_t step;  // 0..3, the frozen render steps 4..6, -1 = the next hop
+        int8_t step;  // 0..3, render start 5, pieces 7..11, 12 nothing (a share of the hop), -1 = the next hop
+        int8_t part;  // the piece (steps 7..11)
     };
-    Slot sched_[7 * kChannels + 1] = {};
+    static constexpr int kSlotsPerChan = 18 + 6 + 18 + 11;  // see rebuildSchedule
+    Slot sched_[kSlotsPerChan * kChannels + 2] = {};
     int nSched_ = 0;
 
     float captureFrames_ = 4.0f;

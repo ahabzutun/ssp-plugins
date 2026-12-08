@@ -901,12 +901,15 @@ void testFrostSource() {
     Spectral* o = make(8192, 8);
     CHECK(o->captureAudio(0, 0, src.data(), len, 8), "frost source: captured again");
     CHECK(o->layerSource(0, 0, src.data(), int(src.size())) == 0, "frost source: an offline capture has none");
-    std::vector<float> a(48000), b(48000);
-    s->renderLayer(1, 2, a.data(), 48000);
-    o->renderLayer(0, 0, b.data(), 48000);
-    const double ra = rms(a, 0, 48000), rb = rms(b, 0, 48000), want = 0.15 * std::sqrt(1.5);
+    std::vector<float> a(96000), b(96000);
+    s->renderLayer(1, 2, a.data(), 96000);
+    o->renderLayer(0, 0, b.data(), 96000);
+    const double ra = rms(a, 0, 48000), want = 0.15 * std::sqrt(1.5);
     CHECK(std::fabs(20.0 * std::log10(ra / want)) < 0.5, "frost render: %.4f vs %.4f", ra, want);
-    CHECK(std::fabs(20.0 * std::log10(rb / ra)) < 0.3, "frost recapture: %.2f dB", 20.0 * std::log10(rb / ra));
+    // the same level once the loudness loop has settled: the recaptured layer starts ~3.5 dB low
+    // and takes ~1 s, along a path that depends on the schedule, so compare the second second
+    const double sa = rms(a, 48000, 96000), sb = rms(b, 48000, 96000);
+    CHECK(std::fabs(20.0 * std::log10(sb / sa)) < 0.3, "frost recapture: %.2f dB", 20.0 * std::log10(sb / sa));
     CHECK(s->layerFilled(1, 2), "frost render keeps the layer");
     delete s;
     delete o;

@@ -83,12 +83,21 @@ Out FL, FR, RL, RR. MIDI notes shift the frozen partials (note − 60 semitones,
 
 ## CPU
 
-Latency N + hop (16384 / 16: 363 ms). The work of a frame is spread over its hop and the channels are
-interleaved, so every host block carries about the same load. A fully frozen channel needs no
-analysis; while its sound holds still it renders a frame only every overlap/4 hops, and its live
-path stops. Several instances spread their step grids over the hop. On the SSP at 16384 / 16
-(share of one core, average): 2 channels frozen about 2 %, 4 live about 12 %, 4 frozen (Drift 0.1)
-about 8 %.
+Latency N + hop (16384 / 16: 363 ms). A fully frozen channel needs no analysis; while its sound
+holds still it renders a frame only every overlap/4 hops, and its live path stops. Several
+instances spread their step grids over the hop. On the SSP at 16384 / 16 (share of one core,
+average): 2 channels frozen about 2 %, 4 live about 12 %, 4 frozen (Drift 0.1) about 8 %.
+
+What the CPU meter's peak shows is the slowest host block, so the work is spread evenly over each
+hop (December 2026): every FFT and inverse FFT runs as 8-11 pieces of 20-70 us (`Fft`'s split
+transforms), a capture as 7 pieces, a frozen frame's render as 12; each hop all pieces are placed
+by their expected cost (the render's from what its last frame did), and a capture or a freeze
+starting mid-hop waits for the next hop (at most one hop) so it is planned for. On the SSP, 2
+channels at 16384 / 16, the slowest block went from 35-48 % to 20-38 % (live, with captures), from
+42-45 % to 13-20 % (frozen and still) and from 72-135 % (freezing, captures, Room) to 35-55 %. A
+frozen sound that moves every hop (strong Drift, Room, between two layers) is ~20-30 % on average
+and its render waits for memory (notes at `renderFrozen`). Equal results: the split transforms
+match pffft to ~1e-7, the engine's output to ~130 dB.
 
 ## Desktop tools
 
@@ -98,7 +107,13 @@ about 8 %.
 - `sora-render` renders a WAV or the test sound with freezes, grabs and morphs on a timeline
 - `sora-frost [--size N] [--overlap O] [--frames K] [--from S] [--seconds S] in.wav out.wav`: a frost
   from any WAV
-- `sora-bench`, `sora-prof`: CPU per setting and per part of the work (also cross-built for the SSP)
+- `sora-bench`, `sora-prof`: CPU per setting and per part of the work (also cross-built for the SSP);
+  `sora-prof` also prints the slowest blocks and a freeze-events section (captures, freezes)
+- `sora-scene [size] [overlap] [morph]`: a played scene (live, four captures, frozen) timed per block,
+  per part and per position in the hop; `MAX=1` is Max's patch of Dec 8 2026, `FLAT=1` dense layers,
+  `OUT=file` writes the output (to compare builds), `PROFILE=1` a sampling profile, and on the SSP
+  the hardware counters
+- `sora-fftsplit [N]`: the split transforms against pffft, and the time of each piece
 - `sora-levels`, `sora-residual`: frozen loudness and the noise floor between partials
 
 ## Building

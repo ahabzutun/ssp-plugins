@@ -34,3 +34,9 @@ target_link_libraries(sora-frost PRIVATE sora_core)
 
 add_executable(sora-fftbench fftbench.c)
 target_link_libraries(sora-fftbench PRIVATE sora_pffft m)
+
+add_executable(sora-fftsplit fftsplit.cpp)
+target_link_libraries(sora-fftsplit PRIVATE sora_core)
+
+add_executable(sora-scene scene.cpp)
+target_link_libraries(sora-scene PRIVATE sora_core)
