@@ -78,7 +78,10 @@ public:
     enum { I_IN1, I_IN2, I_IN3, I_IN4, I_FRZ1, I_FRZ2, I_FRZ3, I_FRZ4, I_CAPTURE, I_MORPH, I_SHIFT, I_MAX };
     enum { O_OUT1, O_OUT2, O_OUT3, O_OUT4, O_MAX };
 
-    static constexpr int kSizes[5] = { 1024, 2048, 4096, 8192, 16384 };
+    // 16384 is gone (Dec 2026): with Sora late in a busy chain it made the host drop audio, while
+    // the meters stayed under 50 %. The choice keeps its five positions (patches store the
+    // position): the last one, once 16384, is 8192 too.
+    static constexpr int kSizes[5] = { 1024, 2048, 4096, 8192, 8192 };
     static constexpr int kOverlaps[3] = { 4, 8, 16 };
 
     struct PluginParams {

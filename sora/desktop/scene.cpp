@@ -4,7 +4,8 @@
 // part of the work (worst call), and what a frozen frame's render costs and does.
 //   sora-scene [size = 16384] [overlap = 16] [morph = 3]
 // Environment: SECS (30), MAX=1 (Max's patch of Dec 8 2026: Drift 0.85, Room, Thin, Tilt, ...),
-// DRIFT, ROOM=1, SET_DRIFT / SET_TILT / SET_SHIFT / SET_FLOW, NOROOM=1, ONECH=1 (one channel),
+// DRIFT, ROOM=1, SET_DRIFT / SET_TILT / SET_SHIFT / SET_FLOW / SET_THIN, MOVE=hops (frames while moving), SET_BLUR / SET_SPREAD / SET_ROTATE, NOW=1 (Max's live
+// Room state at the dropouts), LIVE=1 (never frozen), NOROOM=1, ONECH=1 (one channel),
 // DENSE=1 / FLAT=1 (many partials), THINJUMP=1 (Thin 0.75 -> 0 -> 0.75 at 10 / 12 s),
 // MORPHJUMP=1 (frozen on layer A, at 10 s the morph glides to `morph`), ONSET=1 (profile the second a freeze starts, and what its slow
 // blocks held), OUT=file (channels 0, 1 as raw floats, to compare builds), PROFILE=1 (a sampling
@@ -92,6 +93,16 @@ int main(int argc, char** argv) {
     if (const char* v = std::getenv("SET_TILT")) s.setTilt(float(std::atof(v)));
     if (const char* v = std::getenv("SET_SHIFT")) s.setShift(float(std::atof(v)));
     if (const char* v = std::getenv("SET_FLOW")) s.setFlow(float(std::atof(v)));
+    if (const char* v = std::getenv("SET_THIN")) s.setThin(float(std::atof(v)));
+    if (const char* v = std::getenv("MOVE")) s.setMoveEvery(std::atoi(v));  // hops between frames while moving
+    if (const char* v = std::getenv("SET_BLUR")) s.setBlur(float(std::atof(v)));
+    if (const char* v = std::getenv("SET_SPREAD")) s.setSpread(float(std::atof(v)));
+    if (const char* v = std::getenv("SET_ROTATE")) s.setRotate(float(std::atof(v)));
+    if (std::getenv("NOW")) {  // Max's Sora at the dropouts (Dec 8 2026, state dump): live, Room
+        s.setDrift(0.7f); s.setFront(0.4f); s.setFlow(1.0f); s.setMorphGlide(1.2f); s.setFade(0.01f);
+        s.setCapture(16.0f); s.setBlur(0.05f); s.setThin(0.25f); s.setTilt(0.7f); s.setShift(1.0f);
+        s.setRoom(true); s.setSpread(0.65f); s.setRotate(0.7f);
+    }
     if (std::getenv("NOROOM")) s.setRoom(false);
     if (std::getenv("ROOM")) {
         s.setRoom(true);
@@ -138,7 +149,7 @@ int main(int argc, char** argv) {
         if (sec == 8) at8 = s.stats();
         if (sec >= 1 && sec <= 4)
             for (int c = 0; c < 2; ++c) s.requestCapture(c, sec - 1);
-        const bool frozen = sec >= 6;
+        const bool frozen = sec >= 6 && !std::getenv("LIVE");  // LIVE=1: never frozen
         // THINJUMP=1: Thin 0.75 -> 0 at 10 s and back at 12 s (as when Max turned it in the tour)
         if (std::getenv("THINJUMP") && (sec == 10 || sec == 12)) s.setThin(sec == 10 ? 0.0f : 0.75f);
         // MORPHJUMP=1: frozen at layer A until 10 s, then the target jumps to `morph` (gliding, Max's 1.2 s)
@@ -193,7 +204,14 @@ int main(int argc, char** argv) {
             if (sec >= 8) { cyc.on(); ins.on(); l1.on(); ll.on(); br.on(); gSampling = sampling; }
 #endif
             const double t0 = threadSeconds();
-            s.process(io, block);
+            if (std::getenv("SPLIT")) {  // SPLIT=1: each block in two pieces of random length (as a host may)
+                seed = seed * 1664525u + 1013904223u;
+                const int k = int(seed >> 24) % block;
+                if (k > 0) s.process(io, k);
+                float* io2[4] = { io[0] + k, io[1] + k, io[2] + k, io[3] + k };
+                if (k < block) s.process(io2, block - k);
+            } else
+                s.process(io, block);
             const double dt = threadSeconds() - t0;
 #ifdef SCENE_COUNTERS
             if (sec >= 8) { cyc.off(); ins.off(); l1.off(); ll.off(); br.off(); gSampling = false; }

@@ -621,8 +621,9 @@ int Spectral::renderCost(const Chan& h) const {
     const bool starting = h.active && !h.frozen && h.want;
     if (!starting && (!h.active || !h.frozen || h.rFrame == f)) return 0;
     const int c = int(&h - ch_);
-    const bool every = roomNow_ || moving(h);
-    const bool due = starting || (roomNow_ ? roomDue_ : moving(h) || (f + c) % R_ == 0 || f - h.lastOut >= R_);
+    const int step = moving(h) ? std::min(moveEvery_, R_) : R_;
+    const bool every = (roomNow_ || moving(h)) && moveEvery_ == 1;
+    const bool due = starting || (roomNow_ ? roomDue_ : (f + c) % step == 0 || f - h.lastOut >= step);
     if (!due) return 0;
     float parts, bins;
     if (!starting && hopCount_ - h.lastWorkHop <= 2 * R_ && h.lastP > 0) {
@@ -823,7 +824,8 @@ void Spectral::hopBegin() {
     }
     roomNow_ = room_;
     const int64_t f = hopCount_ + 1;
-    roomDue_ = room_ && (anyMoving || f % R_ == 0 || f - roomLast_ >= R_);
+    const int roomStep = anyMoving ? std::min(moveEvery_, R_) : R_;
+    roomDue_ = room_ && (f % roomStep == 0 || f - roomLast_ >= roomStep);
     rotPhase_ += rotate_ * 0.25f * float(hop_) / sr_;
     rotPhase_ -= float(floorInt(rotPhase_));
     // speakers by angle (turns, clockwise from front): FR 1/8, RR 3/8, RL 5/8, FL 7/8
@@ -854,7 +856,8 @@ void Spectral::startRender(Chan& h, int parts) {
     const int64_t f = hopCount_ + 1;
     if (!h.active || !h.frozen || h.rFrame == f) return;
     const int c = int(&h - ch_);
-    const bool due = roomNow_ ? roomDue_ : moving(h) || (f + c) % R_ == 0 || f - h.lastOut >= R_;
+    const int step = moving(h) ? std::min(moveEvery_, R_) : R_;
+    const bool due = roomNow_ ? roomDue_ : (f + c) % step == 0 || f - h.lastOut >= step;
     if (!due) return;
     h.rFrame = f;
     h.rParts = parts;

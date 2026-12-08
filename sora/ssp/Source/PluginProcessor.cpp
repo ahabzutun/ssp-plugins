@@ -127,7 +127,7 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseFloatParameter>(ID::level, "Output", 0.0f, 2.0f, 1.0f));
     // SETUP
     params.add(std::make_unique<BaseChoiceParameter>(ID::size, "FFT size",
-                                                     StringArray{ "1024", "2048", "4096", "8192", "16384" }, 3));
+                                                     StringArray{ "1024", "2048", "4096", "8192", "8192" }, 3));
     params.add(std::make_unique<BaseChoiceParameter>(ID::overlap, "Overlap", StringArray{ "4", "8", "16" }, 1));
     // buttons: freeze per channel and all (toggles), capture and clear (momentary: the callback
     // catches presses shorter than a block, the housekeeping thread releases them)

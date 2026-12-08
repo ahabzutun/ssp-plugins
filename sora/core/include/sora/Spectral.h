@@ -101,6 +101,10 @@ public:
     void setTilt(float tilt);       // -1..1 = -6..+6 dB per octave around 1 kHz
     void setThin(float thin);       // 0 = all .. 1 = only the strongest (soft 6 dB knee)
     void setBlur(float blur);       // 0..1: each bin's level decays over up to 4 s (live phases)
+    // A frozen sound that moves (strong drift, a morph or shift glide, a fade, Room) gets a new frame
+    // every `hops` hops (1 = every hop; a still one every overlap / 4). 2 halves the render while it
+    // moves; the frozen stream normalises itself, so any spacing plays at the right level.
+    void setMoveEvery(int hops) { moveEvery_ = hops < 1 ? 1 : hops; }
     void setShift(float semitones); // frozen partials, -48..48, glides ~30 ms
     // false: Tilt / Thin / Blur shape only the frozen sound; live channels then pass through with
     // no inverse FFT at all (about half a live channel's work)
@@ -280,6 +284,7 @@ private:
     bool keepLayers_ = false;              // renderLayer: reset() keeps the layers
     float dotScale_ = 0.0f;                // 32 / (3 N^2): a lobe's energy as a sine's power
     int R_ = 1;                            // frozen frames: at most this many hops apart (overlap / 4)
+    int moveEvery_ = 2;                    // ... and this many while the sound moves (setMoveEvery)
     bool roomDue_ = false;                 // Room: the next hop has a frozen frame
     int64_t roomLast_ = -1000;             // Room: the last hop with a frozen frame
     float spread_ = 0.0f, rotate_ = 0.0f, rotPhase_ = 0.0f;

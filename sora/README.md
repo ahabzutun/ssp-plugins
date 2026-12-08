@@ -1,7 +1,7 @@
 # Sora
 
 A quad live spectral freeze and morph for the [Percussa SSP](https://www.percussa.com/). Four
-channels run through a high-resolution STFT (1024 to 16384 points, overlap 4, 8 or 16). Freeze any
+channels run through a high-resolution STFT (1024 to 8192 points, overlap 4, 8 or 16). Freeze any
 channel at any moment: its sound is captured as **partials** (every peak of the averaged spectrum,
 with its exact frequency, its phase and the shape of its bins) and played on, without the input.
 Each channel keeps four frozen **layers** (A–D), and the morph moves through them as a front that
@@ -83,7 +83,21 @@ Out FL, FR, RL, RR. MIDI notes shift the frozen partials (note − 60 semitones,
 
 ## CPU
 
-Latency N + hop (16384 / 16: 363 ms). A fully frozen channel needs no analysis; while its sound
+**8192 is the largest FFT size** (December 2026). At 16384 / 16, with Sora live between Thrum and
+pmix in a full patch, the SSP dropped audio now and then (more often with a screen open), although
+its meter stayed at ~18 % / 42 % peak and ALSA logged no underrun: Sora works on twice the memory
+per frame, the patch's chain has to finish within the host's block, and the meter (CPU time of
+one module) does not show the chain's wall time. At 8192 the same patch had no dropouts (16 % /
+36 % peak). Patches saved at 16384 load at 8192 (the size choice keeps its five positions). The
+figures below are from the 16384 days.
+
+A frozen sound that moves (strong Drift, a glide, a fade, Room) gets a new frame every second hop
+(`Spectral::setMoveEvery`; it was every hop): in the heaviest state (Thin 0, Drift 1, Room, two
+dense layers) 16.8 → 10.1 % average, slowest block ~30 → ~22 % on the bench. Strong drift with a
+frame every hop was ~3 dB quieter than the captured sound (neighbouring frames partly cancel);
+every second hop keeps closer to it, with no wobble measurable.
+
+Latency N + hop (16384 / 16: 363 ms; 8192 / 16: 181 ms). A fully frozen channel needs no analysis; while its sound
 holds still it renders a frame only every overlap/4 hops, and its live path stops. Several
 instances spread their step grids over the hop. On the SSP at 16384 / 16 (share of one core,
 average): 2 channels frozen about 2 %, 4 live about 12 %, 4 frozen (Drift 0.1) about 8 %.
