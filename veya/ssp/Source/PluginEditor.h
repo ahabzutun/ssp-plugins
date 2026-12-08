@@ -21,8 +21,11 @@ using namespace juce;
 //   TUNING  Root     Scale  Source  Glide   (Scale "File": the file loaded in TUNINGS)
 //   CURVE   Point    In     Out     Size    (one hidden page per point; Point picks which)
 //   BEND    Shift    Bend   Pivot   Smooth
-//   ATTACK  Sens     Hold   Fade    Speed
-//   TONE    Focus    Ring   Output
+//   ATTACK  Sens     Hold   Fade    Speed   (Normal / Wide; Tight was dropped for CPU)
+//   SHAPE   Purity   Output                 (Time and Energy were dropped for CPU)
+//   TONE    Focus    Ring
+//   MOD 1   Rate     Shape  Target  Amount
+//   MOD 2   Follow   Target Life    F Time
 // Soft buttons: ADD point, DEL point, CURVES (presets in turn), CH 1-4 (a lane off passes its input).
 class MainView : public ssp::LineParamEditor {
 public:

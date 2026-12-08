@@ -96,9 +96,11 @@ public:
 
     // what MOD 1 (the LFO) and MOD 2 (the follower) can move; at 100 % each moves its control by
     // 100 % (Shift by 12 semitones)
+    // T_TIME, T_ENERGY: Time and Energy are gone; their places stay (patches store the target's
+    // position) and move nothing
     enum ModTarget { T_ATTRACT, T_WARP, T_SHIFT, T_BEND, T_FOCUS, T_PURITY, T_TIME, T_ENERGY, T_EDGE, T_MIX, T_COUNT };
     static StringArray modTargetNames() {
-        return { "Attract", "Warp", "Shift", "Bend", "Focus", "Purity", "Time", "Energy", "Edge", "Mix" };
+        return { "Attract", "Warp", "Shift", "Bend", "Focus", "Purity", "-", "-", "Edge", "Mix" };
     }
     static float modRateHz(float v) { return 0.02f * std::pow(1000.0f, v / 100.0f); }  // 0..100 -> 0.02..20 Hz
     static float followSec(float v) { return 0.005f * std::pow(200.0f, v / 100.0f); }  // 0..100 -> 5 ms..1 s

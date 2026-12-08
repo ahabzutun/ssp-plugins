@@ -27,9 +27,6 @@ PluginMiniEditor::PluginMiniEditor(PluginProcessor& p) : base_type(&p), processo
     view->addParam(std::make_shared<pcontrol_type>(pr.source, 1.0f, 1.0f));
     view->addParam(std::make_shared<pcontrol_type>(pr.glide, 5.0f, 1.0f));
     view->addParam(std::make_shared<pcontrol_type>(pr.purity, 5.0f, 1.0f));
-    view->addParam(std::make_shared<pcontrol_type>(pr.time, 5.0f, 1.0f));
-    view->addParam(std::make_shared<pcontrol_type>(pr.energy, 5.0f, 1.0f));
-    view->addParam(std::make_shared<pcontrol_type>(pr.shapeCv, 1.0f, 1.0f));
     view->addParam(std::make_shared<pcontrol_type>(pr.modRate, 2.0f, 0.5f));
     view->addParam(std::make_shared<pcontrol_type>(pr.modShape, 1.0f, 1.0f));
     view->addParam(std::make_shared<pcontrol_type>(pr.modTarget, 1.0f, 1.0f));

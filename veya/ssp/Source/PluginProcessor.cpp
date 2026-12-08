@@ -143,8 +143,10 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     params.add(std::make_unique<BaseFloatParameter>(ID::attraction, "Attract %", 0.0f, 200.0f, 100.0f, 1.0f));
     params.add(std::make_unique<BaseChoiceParameter>(ID::root, "Root", roots, 9));  // A
     params.add(std::make_unique<BaseChoiceParameter>(ID::scale, "Scale", scaleNames(), 4));  // Pent. minor
+    // Tight (5 ms) is gone (CPU: a frame every 64 samples); the choice keeps its three positions so
+    // stored patches keep their meaning, and an old Tight plays as Normal
     params.add(std::make_unique<BaseChoiceParameter>(ID::speed, "Speed",
-                                                     StringArray{ "Tight 5ms", "Normal 7ms", "Wide 11ms" }, 1));
+                                                     StringArray{ "Normal 7ms", "Normal 7ms", "Wide 11ms" }, 1));
     params.add(std::make_unique<BaseFloatParameter>(ID::mix, "Mix", 0.0f, 1.0f, 1.0f, 0.01f));
     params.add(std::make_unique<BaseFloatParameter>(ID::output, "Output dB", -24.0f, 12.0f, 0.0f, 0.5f));
     // Focus: share of the pulled sound that plays as pure tones on the notes; Ring: how long they sound
@@ -205,10 +207,13 @@ AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLa
     F(ID::glide, "Glide", 0.0f, 200.0f, 0.0f, 1.0f, [](float v) { return String(int(std::lround(v))) + " ms"; });
     // ---- milestone 5: shaping ----
     F(ID::purity, "Purity", -100.0f, 100.0f, 0.0f, 1.0f, signedPct);
-    F(ID::time, "Time", -100.0f, 100.0f, 0.0f, 1.0f, signedPct);
-    F(ID::energy, "Energy", -100.0f, 100.0f, 0.0f, 1.0f, signedPct);
-    params.add(std::make_unique<BaseChoiceParameter>(ID::shapecv, "Shape CV",
-                                                     StringArray{ "Purity", "Time", "Energy" }, 0));
+    // Time and Energy are gone (CPU: a pass over the whole spectrum each, every frame of every lane;
+    // a spectral sustain / transient keeper and a tilt + squeeze are other modules' work). Their
+    // parameters stay, unused, so the parameters after them keep their positions (MIDI mappings).
+    F(ID::time, "Unused 1", -100.0f, 100.0f, 0.0f, 1.0f, signedPct);
+    F(ID::energy, "Unused 2", -100.0f, 100.0f, 0.0f, 1.0f, signedPct);
+    params.add(std::make_unique<BaseChoiceParameter>(ID::shapecv, "Unused 3",
+                                                     StringArray{ "Purity", "-", "-" }, 0));
     // ---- milestone 6: modulation ----
     F(ID::modrate, "Rate", 0.0f, 100.0f, 57.0f, 0.5f, [](float v) {
         const float hz = modRateHz(v);
@@ -560,8 +565,7 @@ void PluginProcessor::writeDebugState() {
       << " ms  fade " << val(params_.fade) << " ms\n";
     t << "tuning file " << tuningFile() << "  source " << int(val(params_.source)) << "  glide " << val(params_.glide)
       << " ms  chord " << chordText() << "\n";
-    t << "purity " << val(params_.purity) << " %  time " << val(params_.time) << " %  energy " << val(params_.energy)
-      << " %  shape cv -> " << int(val(params_.shapeCv)) << "\n";
+    t << "purity " << val(params_.purity) << " %\n";
     t << "mod: lfo " << String(mods_.lfo(), 2) << " at " << String(mods_.rate(), 2) << " Hz (shape "
       << int(val(params_.modShape)) << ", " << val(params_.modAmount) << " % -> " << int(val(params_.modTarget))
       << ")  follower " << String(mods_.follower(), 2) << " (" << val(params_.folAmount) << " % -> "
@@ -642,7 +646,7 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     s.attraction = jlimit(0.0f, 2.0f, (val(params_.attraction) + cv(I_ATTRACT) * 100.0f) / 100.0f + mod[T_ATTRACT]);
     s.root = jlimit(0, 11, int(val(params_.root) + 0.5f));
     s.scale = jlimit(0, veya::builtinCount() - 1, int(val(params_.scale) + 0.5f));
-    s.speed = veya::Speed(jlimit(0, 2, int(val(params_.speed) + 0.5f)));
+    s.speed = veya::Speed(jlimit(int(veya::kNormal), 2, int(val(params_.speed) + 0.5f)));  // no Tight
     s.mix = jlimit(0.0f, 1.0f, val(params_.mix) + mod[T_MIX]);
     s.focus = jlimit(0.0f, 1.0f, val(params_.focus) / 100.0f + mod[T_FOCUS]);
     s.ring = val(params_.ring);
@@ -659,15 +663,11 @@ void PluginProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midiMe
     s.tuning = &tuning_;
     s.tuningId = tuningId_;
     s.glide = val(params_.glide) / 1000.0f;
-    // shaping; the Shape CV (+-5 V = +-100 %, in 0.5 % steps) adds to the one it is set to
-    float shape[3] = { val(params_.purity) / 100.0f, val(params_.time) / 100.0f, val(params_.energy) / 100.0f };
-    if (isInputEnabled(I_SHAPE)) {
-        float& v = shape[jlimit(0, 2, int(val(params_.shapeCv) + 0.5f))];
-        v = jlimit(-1.0f, 1.0f, std::round((v + cv(I_SHAPE)) * 200.0f) / 200.0f);
-    }
-    s.purity = jlimit(-1.0f, 1.0f, shape[0] + mod[T_PURITY]);
-    s.time = jlimit(-1.0f, 1.0f, shape[1] + mod[T_TIME]);
-    s.energy = jlimit(-1.0f, 1.0f, shape[2] + mod[T_ENERGY]);
+    // Purity; the Shape CV (+-5 V = +-100 %, in 0.5 % steps) adds to it. Time and Energy are gone
+    // (s.time, s.energy stay 0: the engine skips its shaping pass)
+    float purity = val(params_.purity) / 100.0f;
+    if (isInputEnabled(I_SHAPE)) purity = jlimit(-1.0f, 1.0f, std::round((purity + cv(I_SHAPE)) * 200.0f) / 200.0f);
+    s.purity = jlimit(-1.0f, 1.0f, purity + mod[T_PURITY]);
     s.viewLane = std::max(view, 0);
     engine_.set(s);
     latencyMs_.store(1000.0f * float(engine_.latency()) / sampleRate_, std::memory_order_relaxed);

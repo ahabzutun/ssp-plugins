@@ -71,9 +71,8 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
                  c(pr.smooth, 5.0f, 1.0f));
     addParamPage(c(pr.sensitivity, 5.0f, 1.0f), c(pr.hold, 1.0f, 0.5f), c(pr.fade, 5.0f, 1.0f),
                  c(pr.speed, 1.0f, 1.0f));
-    addParamPage(c(pr.purity, 5.0f, 1.0f), c(pr.time, 5.0f, 1.0f), c(pr.energy, 5.0f, 1.0f),
-                 c(pr.output, 1.0f, 0.5f));
-    addParamPage(c(pr.focus, 5.0f, 1.0f), c(pr.ring, 0.05f, 0.01f), c(pr.shapeCv, 1.0f, 1.0f), nullptr);
+    addParamPage(c(pr.purity, 5.0f, 1.0f), c(pr.output, 1.0f, 0.5f), nullptr, nullptr);
+    addParamPage(c(pr.focus, 5.0f, 1.0f), c(pr.ring, 0.05f, 0.01f), nullptr, nullptr);
     addParamPage(c(pr.modRate, 2.0f, 0.5f), c(pr.modShape, 1.0f, 1.0f), c(pr.modTarget, 1.0f, 1.0f),
                  c(pr.modAmount, 5.0f, 1.0f));
     addParamPage(c(pr.folAmount, 5.0f, 1.0f), c(pr.folTarget, 1.0f, 1.0f), c(pr.life, 5.0f, 1.0f),

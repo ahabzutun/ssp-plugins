@@ -18,7 +18,7 @@ struct Settings {
     float ring = 0.2f;        // seconds
     int scale = 0;            // built-in tuning index
     int root = 0;             // 0 = C .. 11 = B
-    Speed speed = kNormal;
+    Speed speed = kNormal;      // the SSP plugin offers Normal and Wide only (Tight costs ~20 % more)
     int overlap = 4;            // 4, or 2 = half the CPU
     float peakFloorDb = 70.0f;  // peaks are looked for down to this far under the loudest bin
     float edge = 1.0f;          // attack pass 0..1
@@ -32,7 +32,8 @@ struct Settings {
     const Tuning* tuning = nullptr;
     uint32_t tuningId = 0;
     float glide = 0.0f;         // seconds
-    float purity = 0.0f, time = 0.0f, energy = 0.0f;  // shaping, -1 .. +1
+    float purity = 0.0f, time = 0.0f, energy = 0.0f;  // shaping, -1 .. +1 (the SSP plugin keeps time and
+                                                      // energy at 0: together ~17 % of its CPU)
 };
 
 class Engine {
