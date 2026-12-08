@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FramePatch.h"
 #include "FrondGL.h"
 #include "KitBrowser.h"
 #include "MakeView.h"
@@ -19,8 +20,17 @@ public:
     explicit MainView(PluginProcessor& p);
     void drawView(Graphics& g) override;
     void drawGL(int width, int height);  // the host's OpenGL pass (UI thread, after drawView)
+    // the status column, ~10 times a second, drawn into the host's frame; while this runs the
+    // software paint leaves it out, and the GPU geometry is built in drawGL instead of in the paint
+    // (so it keeps its pace when the paint gets rare). FramePatch.h, Dec 2026.
+    void overlay(unsigned char* buffer, int width, int height);
+    bool overlayActive() const { return overlay_.active(); }
+    bool takeRepaint() { return overlay_.takeRepaint(); }
 
 private:
+    void build(const PluginProcessor::UiState& u, bool gpu, double t0);  // geo_ from the engine's state
+    sspkit::OverlayState overlay_;
+    sspkit::FramePatch statusPatch_;
     void buildBar(const PluginProcessor::UiState& u, int n);   // into geo_
     void buildRoom(const PluginProcessor::UiState& u, int n);  // into geo_
     void paintGeometry(Graphics& g);                           // software fallback
@@ -89,8 +99,18 @@ public:
     ~PluginEditor() override = default;
     void drawGL(int width, int height) override;
     void reportRender(float ms) override { processor_.reportRender(ms); }
-    // repaint gate: repaint as soon as a parameter (encoder, MIDI, CV, recall) or the view changed
-    bool changedSinceLastPaint() override { return watch_.changed(processor_, double(view_)); }
+    // repaint gate: repaint as soon as a parameter (encoder, MIDI, CV, recall) or the view changed,
+    // otherwise every 100 ms; while the main view's overlay draws the status (Dec 2026), every 250 ms
+    bool changedSinceLastPaint() override {
+        const bool handOver = view_ == V_MAIN && main_->takeRepaint();
+        return watch_.changed(processor_, double(view_)) || handOver;
+    }
+    double minFrameMs() override {
+        return view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle() ? 250.0 : 100.0;
+    }
+    void overlay(unsigned char* buffer, int width, int height) override {
+        if (view_ == V_MAIN) main_->overlay(buffer, width, height);
+    }
 
 protected:
     using base_type = ssp::BaseViewEditor;

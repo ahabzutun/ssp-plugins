@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <map>
 
+#include "FramePatch.h"
 #include "GateClient.h"
 #include "ListBrowser.h"
 #include "ShiftKeys.h"
@@ -20,15 +22,29 @@ class MainView : public ssp::LineParamEditor {
 public:
     explicit MainView(PluginProcessor& p);
     void drawView(Graphics& g) override;
+    // the grid and the room, ~10 times a second as before, drawn into the host's frame; while this
+    // runs the software paint leaves them out and draws only the status column and parameters
+    // (FramePatch.h, Dec 2026)
+    void overlay(unsigned char* buffer, int width, int height);
+    bool overlayActive() const { return overlay_.active(); }
+    bool takeRepaint() { return overlay_.takeRepaint(); }
 
 private:
     void drawGrid(Graphics& g);
-    void drawRoom(Graphics& g);
+    void drawRoom(Graphics& g);  // = still + moving
+    void drawRoomStill(Graphics& g);
+    void drawRoomMoving(Graphics& g);
     void drawStatus(Graphics& g);
     void drawFilter(Graphics& g, Rectangle<float> r);
     PluginProcessor& processor_;
     uint32_t lastBlocks_ = 0;
     double lastBlocksChange_ = 0;  // ms; audio counts as stopped after 500 ms without a block
+    sspkit::OverlayState overlay_;
+    sspkit::FramePatch gridPatch_, roomPatch_;
+    // the cells' names laid out once per pack (drawFittedText laid out all 16 on every paint)
+    std::array<GlyphArrangement, trip::kSlots> nameGlyphs_;
+    std::array<String, trip::kSlots> nameText_;
+    std::array<bool, trip::kSlots> nameLaid_{};
 };
 
 // Pack chooser (common/sspkit/ListBrowser): the folders under PluginProcessor::packsRoot() with a
@@ -124,6 +140,20 @@ class PluginEditor : public ssp::BaseViewEditor, public sspkit::GateClient {
 public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
+    // repaint gate (Dec 2026): the main view's grid and room are drawn by overlay(), so the software
+    // paint (35 ms with them) runs when a parameter or the view changed, when the overlay takes over
+    // or hands back, and every 250 ms (status, CPU meter). Until the overlay runs and on the other
+    // views: every 100 ms or on a change, as before.
+    double minFrameMs() override {
+        return view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle() ? 250.0 : 100.0;
+    }
+    bool changedSinceLastPaint() override {
+        const bool handOver = view_ == V_MAIN && main_->takeRepaint();
+        return watch_.changed(processor_, double(view_)) || handOver;
+    }
+    void overlay(unsigned char* buffer, int width, int height) override {
+        if (view_ == V_MAIN) main_->overlay(buffer, width, height);
+    }
 
 protected:
     using base_type = ssp::BaseViewEditor;
@@ -145,5 +175,6 @@ private:
     std::shared_ptr<AboutView> about_;
     std::shared_ptr<MakeView> make_;
     sspkit::ShiftKeys shift_;  // both together open the host's MIDI learn screen: act on a lone release
+    sspkit::ParamWatch watch_;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };

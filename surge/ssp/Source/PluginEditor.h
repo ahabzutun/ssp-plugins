@@ -1,6 +1,9 @@
 #pragma once
 
+#include <utility>
+
 #include "BoxView.h"
+#include "FramePatch.h"
 #include "KitBrowser.h"
 #include "MakeView.h"
 #include "PatternBrowser.h"
@@ -20,6 +23,14 @@ public:
     explicit MainView(PluginProcessor& p);
     void drawView(Graphics& g) override;
     std::function<void(int)> onPlayChanged;  // play state changed (0 stopped, 1 playing, 2 starting)
+    // the live panel (clock line, steps, cells, pattern line) on every frame, drawn into the host's
+    // frame; while this runs the software paint leaves it out (FramePatch.h, Dec 2026)
+    void overlay(unsigned char* buffer, int width, int height);
+    bool overlayActive() const { return overlay_.active(); }
+    bool takeRepaint() {
+        const bool handOver = overlay_.takeRepaint(), label = std::exchange(labelChanged_, false);
+        return handOver || label;
+    }
 
 protected:
     // The bar editor stacks every page in a column, and only 5 fit on the screen:
@@ -28,7 +39,17 @@ protected:
 
 private:
     void layoutPages();
+    void drawLive(Graphics& g);  // the live panel under the title
     static constexpr int kVisiblePages = 5;
+    sspkit::OverlayState overlay_;
+    sspkit::FramePatch livePatch_;
+    bool labelChanged_ = false;  // PLAY / STOP changed in the overlay: the button needs a paint
+    uint64_t liveSig_ = 0;       // what the live panel showed when last drawn
+    double liveAt_ = 0.0;        // and when (ms)
+    // the cells' sample names laid out once (drawFittedText laid out all 8 on every paint)
+    GlyphArrangement nameGlyphs_[kette::kBoxes];
+    String nameText_[kette::kBoxes];
+    bool nameLaid_[kette::kBoxes] = {};
     int firstPage_ = 0;
     int playLabel_ = -1;
     uint32_t startSeq_ = UINT32_MAX;     // the processor's start count when last seen
@@ -47,8 +68,15 @@ public:
     explicit PluginEditor(PluginProcessor&);
     ~PluginEditor() override = default;
     // repaint gate: paint on a parameter / view / step change and while a hit flash is lit,
-    // otherwise every 100 ms (kit loading text, CPU meter)
+    // otherwise every 100 ms (kit loading text, CPU meter). While the main view's overlay draws the
+    // live panel (Dec 2026): on a parameter / view change, a hand-over, or every 250 ms.
     bool changedSinceLastPaint() override;
+    double minFrameMs() override {
+        return view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle() ? 250.0 : 100.0;
+    }
+    void overlay(unsigned char* buffer, int width, int height) override {
+        if (view_ == V_MAIN) main_->overlay(buffer, width, height);
+    }
 
 protected:
     using base_type = ssp::BaseViewEditor;

@@ -16,6 +16,7 @@ const char* kLayerNames[] = { "A", "B", "C", "D" };
 // drawing area: under the SSP's title line, above the parameter row (y 379), left of the
 // SSP's menu column (x 1530). The screen is 1600 x 480.
 constexpr int kFx = 14, kFy = 40, kFw = 1500, kFh = 334;
+constexpr int kMovingH = kFh - 40;  // header, channel rows and room: down to the status line
 
 const Colour kColour(0xff9fc8ff);  // keep in step with the descriptor colour in SSPApi.cpp
 const Colour kAccent(0xffff9a1f);
@@ -61,6 +62,41 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
 
 void MainView::drawView(Graphics& g) {
     ssp::LineParamEditor::drawView(g);
+    if (!overlay_.active()) drawMoving(g);  // otherwise overlay() draws it on every frame
+
+    // status line
+    g.setFont(mono(26.0f));
+    g.setColour(kText);
+    const int page = std::min(int(paramPage_), kPages - 1);
+    g.drawText(String(kPageNames[page]) + " " + String(page + 1) + "/" + String(kPages), kFx, kFy + kFh - 40, 400,
+               30, Justification::left);
+    g.setColour(kDim.brighter(0.6f));
+    g.drawText("R-SHIFT GRAB   R-ARROW FROSTS   L-ARROW BYPASS", kFx + kFw - 900, kFy + kFh - 40, 900, 30,
+               Justification::right);
+
+    // the SSP only runs modules that are patched: say so instead of looking broken
+    const uint32_t blocks = processor_.audioBlocks();
+    const double now = Time::getMillisecondCounterHiRes();
+    if (blocks != lastBlocks_) {
+        lastBlocks_ = blocks;
+        lastBlocksChange_ = now;
+    }
+    if (now - lastBlocksChange_ > 500.0) {
+        g.setColour(kAccent);
+        g.setFont(mono(34.0f));
+        g.drawText("not running - patch the outputs", kFx, kFy + 120, kFw, 40, Justification::centred);
+    }
+}
+
+// Every frame the host asks for, after the gate's image (the last paint, which leaves this block
+// empty while the overlay runs) is in its buffer: header, channel rows and room, drawn into it.
+void MainView::overlay(unsigned char* buffer, int width, int height) {
+    if (!overlay_.frame(processor_.cpuMeter().idle())) return;
+    patch_.draw(buffer, width, height, { kFx, kFy, kFw, kMovingH }, [&](Graphics& g) { drawMoving(g); });
+}
+
+// the header, the four channel rows and the room: everything on the main view that moves
+void MainView::drawMoving(Graphics& g) {
     auto& pr = processor_.params_;
     auto val = [](RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); };
 
@@ -140,29 +176,6 @@ void MainView::drawView(Graphics& g) {
     }
 
     drawRoom(g, kFx + kFw - 140, rowY + 2 * rowH - 12, 100);
-
-    // status line
-    g.setFont(mono(26.0f));
-    g.setColour(kText);
-    const int page = std::min(int(paramPage_), kPages - 1);
-    g.drawText(String(kPageNames[page]) + " " + String(page + 1) + "/" + String(kPages), kFx, kFy + kFh - 40, 400,
-               30, Justification::left);
-    g.setColour(kDim.brighter(0.6f));
-    g.drawText("R-SHIFT GRAB   R-ARROW FROSTS   L-ARROW BYPASS", kFx + kFw - 900, kFy + kFh - 40, 900, 30,
-               Justification::right);
-
-    // the SSP only runs modules that are patched: say so instead of looking broken
-    const uint32_t blocks = processor_.audioBlocks();
-    const double now = Time::getMillisecondCounterHiRes();
-    if (blocks != lastBlocks_) {
-        lastBlocks_ = blocks;
-        lastBlocksChange_ = now;
-    }
-    if (now - lastBlocksChange_ > 500.0) {
-        g.setColour(kAccent);
-        g.setFont(mono(34.0f));
-        g.drawText("not running - patch the outputs", kFx, kFy + 120, kFw, 40, Justification::centred);
-    }
 }
 
 // The room seen from above, front up: the four outputs at the corners, every frozen partial a dot at

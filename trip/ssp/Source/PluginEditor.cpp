@@ -107,9 +107,18 @@ void MainView::drawGrid(Graphics& g) {
                    Justification::topLeft);
         g.setFont(sans(19.0f));
         g.setColour(level > 0.6f ? Colours::black : kText);
-        g.drawFittedText(info.slotNames[size_t(k)],
-                         Rectangle<float>(r.getX() + 8.0f, r.getY() + 22.0f, r.getWidth() - 16.0f, 36.0f).toNearestInt(),
-                         Justification::topLeft, 2, 0.8f);
+        // as g.drawFittedText(name, area, topLeft, 2, 0.8), with the layout kept until the name changes
+        const auto& name = info.slotNames[size_t(k)];
+        if (!nameLaid_[size_t(k)] || name != nameText_[size_t(k)]) {
+            const auto a = Rectangle<float>(r.getX() + 8.0f, r.getY() + 22.0f, r.getWidth() - 16.0f, 36.0f).toNearestInt();
+            nameGlyphs_[size_t(k)].clear();
+            if (name.isNotEmpty())
+                nameGlyphs_[size_t(k)].addFittedText(sans(19.0f), name, float(a.getX()), float(a.getY()), float(a.getWidth()),
+                                                     float(a.getHeight()), Justification::topLeft, 2, 0.8f);
+            nameText_[size_t(k)] = name;
+            nameLaid_[size_t(k)] = true;
+        }
+        nameGlyphs_[size_t(k)].draw(g);
     }
 
     // the cursor (cell centres at 0, 1/3, 2/3, 1) and the square SPREAD reaches: the morph's
@@ -140,14 +149,24 @@ void MainView::drawGrid(Graphics& g) {
     }
 }
 
-void MainView::drawRoom(Graphics& g) {
-    const auto& e = processor_.engine();
-    const float pi = MathConstants<float>::pi;
-    auto at = [&](float deg, float radius) {
-        const float a = deg * pi / 180.0f;
-        return Point<float>(kRoomCx + std::sin(a) * radius, kRoomCy - std::cos(a) * radius);
-    };
+namespace {
+Point<float> roomAt(float deg, float radius) {
+    const float a = deg * MathConstants<float>::pi / 180.0f;
+    return Point<float>(kRoomCx + std::sin(a) * radius, kRoomCy - std::cos(a) * radius);
+}
+// the room's area on screen: the circle, the speaker names around it
+const Rectangle<int> kRoomArea(int(kRoomCx - kRoomR) - 50, kFy, int(2.0f * kRoomR) + 100, 330);
+const Rectangle<int> kGridArea(int(kGx) - 2, int(kGy) - 2, int(kGridW) + 4, int(kGridH) + 4);
+}  // namespace
 
+void MainView::drawRoom(Graphics& g) {
+    drawRoomStill(g);
+    drawRoomMoving(g);
+}
+
+// what doesn't move: the circles, the speakers
+void MainView::drawRoomStill(Graphics& g) {
+    auto at = roomAt;
     g.setColour(kDim.withAlpha(0.8f));
     g.drawEllipse(kRoomCx - kRoomR, kRoomCy - kRoomR, 2.0f * kRoomR, 2.0f * kRoomR, 1.5f);
     g.setColour(kDim.withAlpha(0.35f));
@@ -164,7 +183,12 @@ void MainView::drawRoom(Graphics& g) {
         const auto q = at(sa[i], kRoomR);
         g.fillRect(q.x - 4.0f, q.y - 4.0f, 8.0f, 8.0f);
     }
+}
 
+// the rotation mark, the sources, the listener
+void MainView::drawRoomMoving(Graphics& g) {
+    const auto& e = processor_.engine();
+    auto at = roomAt;
     // the room's rotation: a mark where "front" has turned to
     const float rot = e.rotation();
     {
@@ -302,8 +326,10 @@ void MainView::drawStatus(Graphics& g) {
 
 void MainView::drawView(Graphics& g) {
     ssp::LineParamEditor::drawView(g);
-    drawGrid(g);
-    drawRoom(g);
+    if (!overlay_.active()) {  // otherwise overlay() draws them
+        drawGrid(g);
+        drawRoom(g);
+    }
     drawStatus(g);
 
     // the SSP only runs modules that are patched: say so instead of looking broken
@@ -320,6 +346,18 @@ void MainView::drawView(Graphics& g) {
         g.setFont(mono(34.0f));
         g.drawText("not running - patch an output", kFx, kFy + 135, kFw, 40, Justification::centred);
     }
+}
+
+// Every frame the host asks for, after the gate's image (the last paint, which leaves the grid and
+// the room out while this runs) is in its buffer. Both move at about the pace they had (the gate
+// painted ~7.4 times a second): drawn on every 2nd frame of the host's ~16, in between the last
+// result is shown again. The room's circles and speakers are kept.
+void MainView::overlay(unsigned char* buffer, int width, int height) {
+    if (!overlay_.frame(processor_.cpuMeter().idle())) return;
+    gridPatch_.drawCached(buffer, width, height, kGridArea, 0.0, [](Graphics&) {},
+                          [&](Graphics& g) { drawGrid(g); }, 110.0);
+    roomPatch_.drawCached(buffer, width, height, kRoomArea, 0.0, [&](Graphics& g) { drawRoomStill(g); },
+                          [&](Graphics& g) { drawRoomMoving(g); }, 110.0);
 }
 
 // ================================================================ pack browser

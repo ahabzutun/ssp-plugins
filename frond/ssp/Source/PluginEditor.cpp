@@ -121,30 +121,12 @@ void MainView::drawView(Graphics& g) {
     // by the GPU in the host's draw() pass (drawGL). Once that pass has been seen it is relied on
     // for good (a gap in it only skips a frame); before it, or with /tmp/frond-nogl on the SSP,
     // the same geometry is painted here in software.
+    // (While the overlay runs and the GPU draws, drawGL builds instead: the paint is rare then.)
     const bool gpu = glSeen_ && !gl_.failed() && !processor_.cpuDrawing();
-    if (t0 - lastBuild_ >= 45.0 || gpu != builtForGpu_) {
-        const int n = processor_.copyUiHits(hits_.data(), kDrawHits);
-        buildNow_ = now();
-        engineAt_ = u.seconds;
-        // the playhead's speed, for the shader to carry it on between builds
-        const float dt = buildNow_ - lastPosT_;
-        if (!u.running) {
-            stepsPerSecond_ = 0.0f;
-        } else if (dt > 0.02f && dt < 0.5f && u.pos > lastPos_ && u.pos - lastPos_ < 8.0) {
-            const float measured = float((u.pos - lastPos_) / double(dt));
-            stepsPerSecond_ = stepsPerSecond_ <= 0.0f ? measured : stepsPerSecond_ * 0.8f + measured * 0.2f;
-        }
-        lastPos_ = u.pos;
-        lastPosT_ = buildNow_;
-        geo_.clear();
-        buildBar(u, n);
-        buildRoom(u, n);
-        lastBuild_ = t0;
-        builtForGpu_ = gpu;
-    }
+    if (!(gpu && overlay_.active()) && (t0 - lastBuild_ >= 45.0 || gpu != builtForGpu_)) build(u, gpu, t0);
     if (!gpu) paintGeometry(g);
     drawLabels(g);
-    drawStatus(g, u);
+    if (!overlay_.active()) drawStatus(g, u);  // otherwise overlay() draws it
 
     // page
     g.setFont(mono(24.0f));
@@ -169,9 +151,47 @@ void MainView::drawView(Graphics& g) {
     processor_.reportDrawing(gpu, float(Time::getMillisecondCounterHiRes() - t0));
 }
 
+void MainView::build(const PluginProcessor::UiState& u, bool gpu, double t0) {
+    const int n = processor_.copyUiHits(hits_.data(), kDrawHits);
+    buildNow_ = now();
+    engineAt_ = u.seconds;
+    // the playhead's speed, for the shader to carry it on between builds
+    const float dt = buildNow_ - lastPosT_;
+    if (!u.running) {
+        stepsPerSecond_ = 0.0f;
+    } else if (dt > 0.02f && dt < 0.5f && u.pos > lastPos_ && u.pos - lastPos_ < 8.0) {
+        const float measured = float((u.pos - lastPos_) / double(dt));
+        stepsPerSecond_ = stepsPerSecond_ <= 0.0f ? measured : stepsPerSecond_ * 0.8f + measured * 0.2f;
+    }
+    lastPos_ = u.pos;
+    lastPosT_ = buildNow_;
+    geo_.clear();
+    buildBar(u, n);
+    buildRoom(u, n);
+    lastBuild_ = t0;
+    builtForGpu_ = gpu;
+}
+
+namespace {
+// the status column, right of the bar view (RUN / bar.step down to the phrase line)
+const Rectangle<int> kStatusArea(kBarX + kBarW + 30, kFy + 4, kFx + kFw - (kBarX + kBarW + 30), 246);
+}  // namespace
+
+// Every frame the host asks for, after the gate's image (the last paint, which leaves the status
+// column out while this runs) is in its buffer; the status changes at most every 100 ms (as it did
+// with the gate's pace), in between the last result is shown again.
+void MainView::overlay(unsigned char* buffer, int width, int height) {
+    if (!overlay_.frame(processor_.cpuMeter().idle())) return;
+    statusPatch_.drawCached(buffer, width, height, kStatusArea, 0.0, [](Graphics&) {},
+                            [&](Graphics& g) { drawStatus(g, processor_.uiState()); }, 100.0);
+}
+
 void MainView::drawGL(int width, int height) {
     lastGL_ = Time::getMillisecondCounterHiRes();
     glSeen_ = true;
+    // while the overlay runs the paint is rare: build here, at about the pace the paint had
+    if (overlay_.active() && !gl_.failed() && !processor_.cpuDrawing() && (lastGL_ - lastBuild_ >= 100.0 || !builtForGpu_))
+        build(processor_.uiState(), true, lastGL_);
     // the editor is 1600 x 480; draw between the title line and the parameter row, left of the
     // SSP's menu column
     static const int clip[4] = { 0, 38, 1528, 376 - 38 };

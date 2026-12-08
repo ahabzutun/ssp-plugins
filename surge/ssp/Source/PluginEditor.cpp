@@ -88,9 +88,8 @@ void MainView::drawView(Graphics& g) {
 
     const int x0 = 910;
     const auto info = processor_.kitInfo();
-    const double now = Time::getMillisecondCounterHiRes();
 
-    // kit + clock
+    // kit
     g.setColour(Colours::orange);
     g.setFont(Font(FontOptions(30, Font::bold)));
     g.drawText("SURGE", x0, 8, 140, 40, Justification::left);
@@ -99,6 +98,43 @@ void MainView::drawView(Graphics& g) {
     // ends before the SSP's version number at x 1505
     g.drawText(info.loading ? info.status : info.name, x0 + 140, 8, 440, 40, Justification::left, true);
 
+    if (!overlay_.active()) drawLive(g);  // otherwise overlay() draws it on every frame
+}
+
+namespace {
+const Rectangle<int> kLiveArea(910, 48, 596, 330);  // clock line down to the pattern line (y 376)
+}
+
+// Every frame the host asks for, after the gate's image (the last paint, which leaves the live
+// panel out while this runs) is in its buffer.
+// The panel is drawn again only when what it shows changed (step, hits, play state, pause, bar, the
+// clock's tempo), while a hit flash is lit, and at least every 250 ms (take and pattern text); on the
+// other frames the last drawing is shown again (it cost ~10 ms, mostly text, on every frame).
+void MainView::overlay(unsigned char* buffer, int width, int height) {
+    if (!overlay_.frame(processor_.cpuMeter().idle())) return;
+    const double now = Time::getMillisecondCounterHiRes();
+    uint64_t sig = uint64_t(processor_.uiStep()) * 7919u + uint64_t(processor_.uiPlay() + 3) * 104729u +
+                   uint64_t(processor_.uiPause() + 7) * 1299709u + uint64_t(processor_.uiBar()) * 15485863u +
+                   uint64_t(processor_.startSeq()) * 179424673u + uint64_t(processor_.uiMidiBpm() * 10.0f) * 2038074743u;
+    for (int b = 0; b < kette::kBoxes; ++b) sig += uint64_t(processor_.hitCount(b)) * uint64_t(b * 2 + 3) * 2654435761u;
+    double flashEnd = 0.0;
+    for (int b = 0; b < kette::kBoxes; ++b) flashEnd = std::max(flashEnd, flashUntil_[b]);
+    const bool flashing = now < flashEnd + 40.0;  // lit, and the frame that turns it off
+    if (sig == liveSig_ && !flashing && now - liveAt_ < 250.0 &&
+        livePatch_.showLast(buffer, width, height, kLiveArea, 0.0))
+        return;
+    liveSig_ = sig;
+    liveAt_ = now;
+    livePatch_.drawCached(buffer, width, height, kLiveArea, 0.0, [](Graphics&) {}, [&](Graphics& g) { drawLive(g); });
+}
+
+// clock line, steps, one cell per box, pattern line
+void MainView::drawLive(Graphics& g) {
+    const int x0 = 910;
+    const auto info = processor_.kitInfo();
+    const double now = Time::getMillisecondCounterHiRes();
+
+    // clock
     const auto clock = processor_.activeClock();
     const auto& bpm = processor_.params_.io.bpm;
     String clockText = String(drumio::kModeNames[std::clamp(drumio::Params::ival(processor_.params_.io.mode), 0, 2)])
@@ -128,6 +164,7 @@ void MainView::drawView(Graphics& g) {
     if (playLabel_ != play) {
         playLabel_ = play;
         if (onPlayChanged) onPlayChanged(play);
+        labelChanged_ = true;  // the PLAY / STOP button is in the software paint
     }
     const int pause = processor_.uiPause();
     if (pause >= 0) {
@@ -169,8 +206,17 @@ void MainView::drawView(Graphics& g) {
         g.setColour(lit ? Colours::black : Colours::white);
         String sample = info.sampleNames[b];
         if (sample == "-") sample = "test sound";
-        g.drawFittedText(sample.upToLastOccurrenceOf(".", false, true), x + 8, y + 40, cw - 16, ch - 46,
-                         Justification::topLeft, 3);
+        sample = sample.upToLastOccurrenceOf(".", false, true);
+        // as g.drawFittedText(sample, x + 8, y + 40, cw - 16, ch - 46, topLeft, 3), laid out once per name
+        if (!nameLaid_[b] || sample != nameText_[b]) {
+            nameGlyphs_[b].clear();
+            if (sample.isNotEmpty())
+                nameGlyphs_[b].addFittedText(g.getCurrentFont(), sample, float(x + 8), float(y + 40), float(cw - 16),
+                                             float(ch - 46), Justification::topLeft, 3);
+            nameText_[b] = sample;
+            nameLaid_[b] = true;
+        }
+        nameGlyphs_[b].draw(g);
     }
 
     // pattern and take, under the cells (the soft buttons start at y 379)
@@ -256,6 +302,11 @@ void PluginEditor::onLeftShiftButton(bool v) {
 }
 
 bool PluginEditor::changedSinceLastPaint() {
+    if (view_ == V_MAIN && main_->overlayActive()) {  // the live panel is the overlay's
+        const bool handOver = main_->takeRepaint();
+        return watch_.changed(processor_, double(view_)) || handOver;
+    }
+    const bool handBack = view_ == V_MAIN && main_->takeRepaint();  // the overlay stopped (not running)
     uint64_t hits = 0;
     for (int b = 0; b < kette::kBoxes; ++b) hits += uint64_t(processor_.hitCount(b)) * uint64_t(b + 3);
     const double now = Time::getMillisecondCounterHiRes();
@@ -265,5 +316,5 @@ bool PluginEditor::changedSinceLastPaint() {
     }
     const bool flashing = now - hitAt_ < 150.0;  // a flash lasts 90 ms: paint it on and off
     const bool moved = watch_.changed(processor_, double(view_) + 101.0 * double(processor_.uiStep()));
-    return moved || flashing;
+    return moved || flashing || handBack;
 }
