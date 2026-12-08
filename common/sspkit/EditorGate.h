@@ -135,7 +135,13 @@ public:
     }
 
     juce::Component* editorComponent() override { return inner_->editorComponent(); }
-    void poke() { force_ = true; }  // a button or encoder: paint the next frame
+    void poke() { force_ = true; }  // paint the next frame
+    // a button or encoder: paint the next frame, unless the client's overlay shows the change
+    void input(GateClient::Input kind, int n) {
+        if (auto* client = dynamic_cast<GateClient*>(inner_->editorComponent()))
+            if (!client->repaintOnInput(kind, n)) return;
+        force_ = true;
+    }
 
 private:
     UiProfiler uiProf_;
@@ -211,15 +217,15 @@ public:
     ~GatedPluginInterface() override { delete gate_; }  // the base deletes the inner one
     void buttonPressed(int n, bool val) override {
         SSP_PluginInterface::buttonPressed(n, val);
-        if (gate_) gate_->poke();
+        if (gate_) gate_->input(GateClient::Input::Button, n);
     }
     void encoderPressed(int n, bool val) override {
         SSP_PluginInterface::encoderPressed(n, val);
-        if (gate_) gate_->poke();
+        if (gate_) gate_->input(GateClient::Input::EncoderPressed, n);
     }
     void encoderTurned(int n, int val) override {
         SSP_PluginInterface::encoderTurned(n, val);
-        if (gate_) gate_->poke();
+        if (gate_) gate_->input(GateClient::Input::EncoderTurned, n);
     }
     Percussa::SSP::PluginEditorInterface* getEditor() override {
         if (!gate_) gate_ = new EditorGate(SSP_PluginInterface::getEditor(), opt_);

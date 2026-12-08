@@ -22,6 +22,15 @@ struct GateClient {
     // Asked on every frame: true = something on screen changed, paint this frame.
     virtual bool changedSinceLastPaint() { return false; }
 
+    // A button (0-7: the soft buttons, then the others) or an encoder (turned or pressed): paint the
+    // next frame? A view whose overlay shows what these change (parameter values, button states) can
+    // say no (Hypha, Dec 2026: a Touch button played by hand repainted the whole view ~8 times a second).
+    enum class Input { Button, EncoderPressed, EncoderTurned };
+    virtual bool repaintOnInput(Input kind, int n) {
+        (void)kind, (void)n;
+        return true;
+    }
+
     // After the frame's image is in the host's buffer, painted or copied: per-frame pixels written
     // straight into it (B G R A), e.g. Thrum's meters. Keep it well under a millisecond.
     virtual void overlay(unsigned char* buffer, int width, int height) {

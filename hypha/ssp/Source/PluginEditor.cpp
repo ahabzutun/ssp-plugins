@@ -82,8 +82,90 @@ MainView::MainView(PluginProcessor& p) : ssp::LineParamEditor(&p), processor_(p)
 void MainView::drawView(Graphics& g) {
     ssp::LineParamEditor::drawView(g);
     processor_.uiSnapshot(snap_);
+    lastSnap_ = Time::getMillisecondCounterHiRes();
     drawField(g);
-    drawStatus(g);
+    if (!overlay_.active()) drawStatus(g);  // otherwise overlay() draws it
+}
+
+namespace {
+// the status' three parts on screen (drawStatus' positions; text shade 1 px right and down)
+const Rectangle<int> kStatusTL(kFx + 22, kFy + 12, 600, 74);
+const Rectangle<int> kStatusTR(kFx + kFw - 22 - 400, kFy + 12, 400, 56);
+const Rectangle<int> kStatusB(kFx + 22, kFy + kFh - 34 - 22, kFw - 44, 46);
+}  // namespace
+
+void MainView::overlay(unsigned char* buffer, int width, int height) {
+    // only with the cloud on the GPU: drawn as pixels it lies under the status and moves every frame
+    // (that paint runs every frame anyway); the overlay then goes inactive and the paint draws it all
+    if (!builtForGpu_) return;
+    if (!overlay_.frame(processor_.cpuMeter().idle())) return;
+    const double now = Time::getMillisecondCounterHiRes();
+    bool fresh = false;
+    auto snap = [&] {  // one snapshot for the frame's three parts, if any of them draws
+        if (fresh || now - lastSnap_ < 100.0) return;
+        processor_.uiSnapshot(snap_);
+        lastSnap_ = now;
+        fresh = true;
+    };
+    auto none = [](Graphics&) {};
+    topLeftPatch_.drawCached(buffer, width, height, kStatusTL, 0.0, none,
+                             [&](Graphics& g) { snap(); drawStatusTopLeft(g); }, 110.0);
+    topRightPatch_.drawCached(buffer, width, height, kStatusTR, 0.0, none,
+                              [&](Graphics& g) { snap(); drawStatusTopRight(g); }, 110.0);
+    bottomPatch_.drawCached(buffer, width, height, kStatusB, 0.0, none,
+                            [&](Graphics& g) { snap(); drawStatusBottom(g); }, 110.0);
+    overlayControls(buffer, width, height);
+}
+
+namespace {
+// the framework's parameter row (LineParamEditor: 4 controls from y 384, 900 wide) and soft buttons
+// (BaseEditor: from x 900, y 379, 100 x 50 each); the row's background is the UI's 0x111111
+const Rectangle<int> kParamArea(0, 379, 900, 101);
+const Rectangle<int> kButtonArea(900, 379, 700, 101);
+const Colour kUiBg(0xff111111);
+
+// a child component painted into the overlay at its place on the view
+void paintChild(Graphics& g, Component& c, Point<int> viewPos) {
+    Graphics::ScopedSaveState s(g);
+    const auto p = viewPos + c.getPosition();
+    g.setOrigin(p);
+    g.reduceClipRegion(c.getLocalBounds());
+    c.paintEntireComponent(g, false);
+}
+}  // namespace
+
+double MainView::shownValues() {
+    double key = double(paramPage_) * 7919.0;
+    int i = 1;
+    for (auto* prm : processor_.getParameters()) key += double(prm->getValue()) * double(i++ * 31 + 7);
+    return key;
+}
+
+void MainView::overlayControls(unsigned char* buffer, int width, int height) {
+    const double key = shownValues();
+    const double still = double(paramPage_);  // the still part (the background) per page
+    if (key != paramKey_ || !paramPatch_.showLast(buffer, width, height, kParamArea, still)) {
+        paramPatch_.drawCached(buffer, width, height, kParamArea, still,
+                               [](Graphics& g) {
+                                   g.setColour(kUiBg);
+                                   g.fillRect(kParamArea);
+                               },
+                               [&](Graphics& g) {
+                                   if (paramPage_ < controlPages_.size())
+                                       for (auto& c : controlPages_[paramPage_].control_)
+                                           if (c && c->isVisible()) paintChild(g, *c, getPosition());
+                               });
+    }
+    // the buttons fill their own rectangles: drawn over the last paint's
+    if (key != buttonKey_ || !buttonPatch_.showLast(buffer, width, height, kButtonArea, still)) {
+        buttonPatch_.drawCached(buffer, width, height, kButtonArea, still, [](Graphics&) {},
+                                [&](Graphics& g) {
+                                    for (auto& page : buttonPages_)
+                                        for (auto& b : page.control_)
+                                            if (b && b->isVisible()) paintChild(g, *b, getPosition());
+                                });
+    }
+    paramKey_ = buttonKey_ = key;
 }
 
 schwarm::CloudView MainView::cloudView() const {
@@ -163,10 +245,14 @@ void MainView::drawGL(int width, int height) {
 
 // MYCEL-style status in the panel's corners
 void MainView::drawStatus(Graphics& g) {
+    drawStatusTopLeft(g);
+    drawStatusTopRight(g);
+    drawStatusBottom(g);
+}
+
+void MainView::drawStatusTopLeft(Graphics& g) {
     const auto& s = snap_;
-    const auto info = processor_.packInfo();
-    const int x0 = kFx + 22, x1 = kFx + kFw - 22, top = kFy + 12, bottom = kFy + kFh - 34;
-    auto& pr = processor_.params_;
+    const int x0 = kFx + 22, top = kFy + 12;
 
     // top left: state (and HOLD), pattern
     g.setFont(mono(20));
@@ -179,12 +265,24 @@ void MainView::drawStatus(Graphics& g) {
     label(g, pat, x0, top + 26, 600, 22, Justification::centredLeft, kTextDim);
     label(g, "MODE " + String(schwarm::modeName(s.mode)).toUpperCase(), x0, top + 50, 600, 22,
           Justification::centredLeft, kTextDim);
+}
+
+void MainView::drawStatusTopRight(Graphics& g) {
+    const auto& s = snap_;
+    const int x1 = kFx + kFw - 22, top = kFy + 12;
 
     // top right: what the voices do right now
     g.setFont(mono(22));
     label(g, "STRETCH " + String(s.stretchNow, 1) + "x", x1 - 400, top, 400, 26, Justification::centredRight, kText);
     label(g, "MIX " + String(int(100.0f * s.mixNow + 0.5f)) + "%", x1 - 400, top + 28, 400, 26,
           Justification::centredRight, kText);
+}
+
+void MainView::drawStatusBottom(Graphics& g) {
+    const auto& s = snap_;
+    const auto info = processor_.packInfo();
+    const int x0 = kFx + 22, x1 = kFx + kFw - 22, bottom = kFy + kFh - 34;
+    auto& pr = processor_.params_;
 
     // bottom left: pack, particles, page
     g.setFont(mono(16));
@@ -275,6 +373,15 @@ void PluginEditor::onLeftShiftButton(bool v) {
 void PluginEditor::onLeftButton(bool v) {
     ssp::BaseEditor::onLeftButton(v);  // button highlight only
     if (!v && view_ == V_MAIN) processor_.stop();
+}
+
+// the main view's status (MainView::overlay) and, while that runs, the CPU meter (its paint leaves it out)
+void PluginEditor::overlay(unsigned char* buffer, int width, int height) {
+    if (view_ != V_MAIN) return;
+    main_->overlay(buffer, width, height);
+    if (main_->overlayActive())
+        cpuPatch_.drawCached(buffer, width, height, { 1490 - 330, 6, 330, 30 }, 0.0, [](Graphics&) {},
+                             [&](Graphics& g) { drawCpuMeter(g, processor_.cpuMeter()); }, 250.0);
 }
 
 void PluginEditor::drawGL(int width, int height) {
