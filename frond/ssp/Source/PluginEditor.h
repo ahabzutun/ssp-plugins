@@ -106,16 +106,21 @@ public:
         return watch_.changed(processor_, double(view_)) || handOver;
     }
     double minFrameMs() override {
-        return view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle() ? 250.0 : 100.0;
+        // the CPU meter is the overlay's: a paint a second is a safety net
+        return view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle() ? 1000.0 : 100.0;
     }
     void overlay(unsigned char* buffer, int width, int height) override {
-        if (view_ == V_MAIN) main_->overlay(buffer, width, height);
+        if (view_ != V_MAIN) return;
+        main_->overlay(buffer, width, height);
+        if (main_->overlayActive()) cpuPatch_.draw(buffer, width, height, processor_.cpuMeter());  // (FramePatch.h)
     }
 
 protected:
     using base_type = ssp::BaseViewEditor;
     // the CPU meter in the title line, over every view
-    void paintOverChildren(Graphics& g) override { drawCpuMeter(g, processor_.cpuMeter()); }
+    void paintOverChildren(Graphics& g) override {  // while the overlay runs it draws the meter
+        if (!(view_ == V_MAIN && main_->overlayActive())) drawCpuMeter(g, processor_.cpuMeter());
+    }
     // BaseViewEditor::drawView draws the current view, and JUCE paints it again as a visible child:
     // every view was drawn twice per frame. Here only the child paint draws it.
     void drawView(Graphics& g) override { ssp::BaseEditor::drawView(g); }
@@ -128,6 +133,7 @@ protected:
 private:
     enum { V_MAIN, V_SETUP, V_KITS, V_MAKE, V_SOUND };
     sspkit::ParamWatch watch_;  // parameters + view at the last software paint
+    sspkit::CpuMeterPatch cpuPatch_;  // the CPU meter while the main view's overlay runs
     PluginProcessor& processor_;
     std::shared_ptr<MainView> main_;
     std::shared_ptr<SetupView> setup_;

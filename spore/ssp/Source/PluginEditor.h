@@ -67,6 +67,9 @@ public:
     // frame, so its software paint waits for a change or 100 ms like the other views; until the
     // overlay runs it paints every frame (not while the module isn't running: nothing moves then)
     double minFrameMs() override {
+        // while the overlay runs, the paint keeps the live numbers (limiter, cutoff, CPU) fresh every
+        // 250 ms (was 100: 9 full paints a second, Dec 2026)
+        if (view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle()) return 250.0;
         return view_ == V_MAIN && !main_->overlayActive() && !processor_.cpuMeter().idle() ? 0.0 : 100.0;
     }
     // repaint as soon as a parameter (encoder, MIDI, CV, recall) or the view changed, and once when

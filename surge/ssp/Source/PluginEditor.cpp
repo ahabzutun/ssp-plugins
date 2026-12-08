@@ -304,7 +304,12 @@ void PluginEditor::onLeftShiftButton(bool v) {
 bool PluginEditor::changedSinceLastPaint() {
     if (view_ == V_MAIN && main_->overlayActive()) {  // the live panel is the overlay's
         const bool handOver = main_->takeRepaint();
-        return watch_.changed(processor_, double(view_)) || handOver;
+        // the kit line (name, loading status) changes on its own while a kit loads
+        const auto info = processor_.kitInfo();
+        const int64 key = (info.name + "|" + info.status + "|" + String(int(info.loading))).hashCode64();
+        const bool kit = key != kitKey_;
+        kitKey_ = key;
+        return watch_.changed(processor_, double(view_)) || handOver || kit;
     }
     const bool handBack = view_ == V_MAIN && main_->takeRepaint();  // the overlay stopped (not running)
     uint64_t hits = 0;

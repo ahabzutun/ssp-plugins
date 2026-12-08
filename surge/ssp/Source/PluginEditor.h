@@ -72,10 +72,14 @@ public:
     // live panel (Dec 2026): on a parameter / view change, a hand-over, or every 250 ms.
     bool changedSinceLastPaint() override;
     double minFrameMs() override {
-        return view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle() ? 250.0 : 100.0;
+        // the CPU meter is the overlay's, the kit line repaints on its own changes: a paint a second
+        // is a safety net
+        return view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle() ? 1000.0 : 100.0;
     }
     void overlay(unsigned char* buffer, int width, int height) override {
-        if (view_ == V_MAIN) main_->overlay(buffer, width, height);
+        if (view_ != V_MAIN) return;
+        main_->overlay(buffer, width, height);
+        if (main_->overlayActive()) cpuPatch_.draw(buffer, width, height, processor_.cpuMeter(), 890);  // (FramePatch.h)
     }
 
 protected:
@@ -86,7 +90,9 @@ protected:
     // the CPU meter in the title line, over every view. Main view: left of the SURGE title;
     // elsewhere where the other modules have it (the WIRES / BOX titles start at x 730, under the
     // main view's spot)
-    void paintOverChildren(Graphics& g) override { drawCpuMeter(g, processor_.cpuMeter(), view_ == V_MAIN ? 890 : 1490); }
+    void paintOverChildren(Graphics& g) override {  // while the main view's overlay runs it draws the meter
+        if (!(view_ == V_MAIN && main_->overlayActive())) drawCpuMeter(g, processor_.cpuMeter(), view_ == V_MAIN ? 890 : 1490);
+    }
     void setView(unsigned newView) override;
     void onRightShiftButton(bool v) override;
     void onLeftShiftButton(bool v) override;
@@ -104,6 +110,8 @@ private:
     std::shared_ptr<BoxView> box_;
     std::shared_ptr<PatternBrowser> patterns_;
     sspkit::ParamWatch watch_;  // parameters + view at the last software paint
+    sspkit::CpuMeterPatch cpuPatch_;  // the CPU meter while the main view's overlay runs
+    int64 kitKey_ = 0;               // the kit line at the last check
     uint64_t seenHits_ = 0;      // sum of the boxes' hit counters at the last check
     double hitAt_ = -1.0e9;     // when they last changed (ms)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)

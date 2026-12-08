@@ -22,6 +22,7 @@
 
 #include <juce_graphics/juce_graphics.h>
 
+#include "CpuMeter.h"
 #include "GateClient.h"
 
 namespace sspkit {
@@ -148,6 +149,23 @@ private:
     juce::Rectangle<int> cacheArea_;
     double key_ = 0.0, lastMoving_ = -1e9;
     uint32_t painted_ = 0xffffffffu;
+};
+
+// The title line's CPU meter (CpuMeter.h, drawCpuMeter) drawn into the host's frame, so that a
+// view's software paint need not run every 250 ms only to keep the meter fresh (Dec 2026: most
+// modules repainted their whole view 4 times a second for it). While a view draws it here, its
+// paint leaves it out:
+//   paintOverChildren:  if (!overlayRunning) drawCpuMeter(g, meter);
+//   overlay():          if (overlayRunning) cpuPatch_.draw(buffer, width, height, meter);
+class CpuMeterPatch {
+public:
+    void draw(unsigned char* buffer, int width, int height, const CpuMeter& m, int right = 1490) {
+        patch_.drawCached(buffer, width, height, { right - 330, 6, 330, 30 }, double(right), [](juce::Graphics&) {},
+                          [&](juce::Graphics& g) { drawCpuMeter(g, m, right); }, 250.0);
+    }
+
+private:
+    FramePatch patch_;
 };
 
 // When a view's overlay is running, and the repaints that hand the moving parts over and back.

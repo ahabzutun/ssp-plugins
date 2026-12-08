@@ -145,14 +145,24 @@ public:
     // or hands back, and every 250 ms (status, CPU meter). Until the overlay runs and on the other
     // views: every 100 ms or on a change, as before.
     double minFrameMs() override {
-        return view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle() ? 250.0 : 100.0;
+        // the CPU meter is the overlay's, the status line repaints on its own changes (statusKey):
+        // a paint a second is a safety net
+        return view_ == V_MAIN && main_->overlayActive() && !processor_.cpuMeter().idle() ? 1000.0 : 100.0;
     }
     bool changedSinceLastPaint() override {
         const bool handOver = view_ == V_MAIN && main_->takeRepaint();
-        return watch_.changed(processor_, double(view_)) || handOver;
+        // the status line also shows the pack's loading / status and the underruns
+        const auto info = processor_.packInfo();
+        const int64 key = (info.name + "|" + info.status + "|" + String(int(info.loading)) + "|" + String(info.loops)).hashCode64() +
+                          int64(processor_.engine().underruns());
+        const bool status = key != statusKey_;
+        statusKey_ = key;
+        return watch_.changed(processor_, double(view_)) || handOver || status;
     }
     void overlay(unsigned char* buffer, int width, int height) override {
-        if (view_ == V_MAIN) main_->overlay(buffer, width, height);
+        if (view_ != V_MAIN) return;
+        main_->overlay(buffer, width, height);
+        if (main_->overlayActive()) cpuPatch_.draw(buffer, width, height, processor_.cpuMeter());  // (FramePatch.h)
     }
 
 protected:
@@ -162,7 +172,9 @@ protected:
     void onLeftShiftButton(bool v) override;
     void onLeftButton(bool) override {}
     void onRightButton(bool) override {}
-    void paintOverChildren(Graphics& g) override { drawCpuMeter(g, processor_.cpuMeter()); }
+    void paintOverChildren(Graphics& g) override {  // while the overlay runs it draws the meter
+        if (!(view_ == V_MAIN && main_->overlayActive())) drawCpuMeter(g, processor_.cpuMeter());
+    }
     // BaseViewEditor::drawView draws the current view, and JUCE paints it again as a visible child:
     // draw it once
     void drawView(Graphics& g) override { ssp::BaseEditor::drawView(g); }
@@ -176,5 +188,7 @@ private:
     std::shared_ptr<MakeView> make_;
     sspkit::ShiftKeys shift_;  // both together open the host's MIDI learn screen: act on a lone release
     sspkit::ParamWatch watch_;
+    sspkit::CpuMeterPatch cpuPatch_;
+    int64 statusKey_ = 0;  // the pack's status and the underruns at the last check  // the CPU meter while the main view's overlay runs
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };

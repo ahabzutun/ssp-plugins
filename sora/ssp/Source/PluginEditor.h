@@ -61,19 +61,23 @@ public:
     double minFrameMs() override {
         if (view_ != V_MAIN) return 100.0;
         if (processor_.cpuMeter().idle()) return 250.0;  // not running: nothing moves
-        return main_->overlayActive() ? 250.0 : 0.0;
+        return main_->overlayActive() ? 1000.0 : 0.0;  // the CPU meter is the overlay's (a paint a second: safety)
     }
     bool changedSinceLastPaint() override {
         const bool handOver = view_ == V_MAIN && main_->takeRepaint();
         return watch_.changed(processor_, double(view_)) || handOver;
     }
     void overlay(unsigned char* buffer, int width, int height) override {
-        if (view_ == V_MAIN) main_->overlay(buffer, width, height);
+        if (view_ != V_MAIN) return;
+        main_->overlay(buffer, width, height);
+        if (main_->overlayActive()) cpuPatch_.draw(buffer, width, height, processor_.cpuMeter());  // (FramePatch.h)
     }
 
 protected:
     using base_type = ssp::BaseViewEditor;
-    void paintOverChildren(Graphics& g) override { drawCpuMeter(g, processor_.cpuMeter()); }
+    void paintOverChildren(Graphics& g) override {  // while the overlay runs it draws the meter
+        if (!(view_ == V_MAIN && main_->overlayActive())) drawCpuMeter(g, processor_.cpuMeter());
+    }
     // BaseViewEditor::drawView draws the current view, and JUCE paints it again as a visible child:
     // the view was drawn twice per frame. Here only the child paint draws it (as Veya, Spore).
     void drawView(Graphics& g) override { ssp::BaseEditor::drawView(g); }
@@ -91,5 +95,6 @@ private:
     std::shared_ptr<FrostBrowser> frosts_;
     sspkit::ShiftKeys shift_;
     sspkit::ParamWatch watch_;
+    sspkit::CpuMeterPatch cpuPatch_;  // the CPU meter while the main view's overlay runs
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginEditor)
 };
