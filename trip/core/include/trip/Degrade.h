@@ -51,6 +51,9 @@ public:
     static constexpr int kChannels = 4;  // FL FR RL RR; pairs (0,1) and (2,3)
 
     Degrade();
+    ~Degrade();
+    Degrade(const Degrade&) = delete;
+    Degrade& operator=(const Degrade&) = delete;
     void prepare(float sampleRate, uint32_t seed = 1);
     void set(const DegradeSettings& s) { settings_ = s; }
     // In place on four channels of n samples.
@@ -68,7 +71,7 @@ private:
     void water(cfloat* spec, float amount);         // the splishing
     void scramble(cfloat* spec, const cfloat* from, float gain);  // concealment: magnitudes, new phases
     void maybeGlitch(float loss);                   // at a hop: start a stutter or a freeze?
-    void fft(cfloat* x, bool inverse);
+    void fft(cfloat* x, bool inverse);              // in place on work_ (pffft, complex, kN points)
 
     float sampleRate_ = 48000.0f;
     DegradeSettings settings_;
@@ -76,13 +79,13 @@ private:
 
     // STFT
     std::vector<float> window_;                     // sine, analysis and synthesis
-    std::vector<cfloat> twiddle_;
-    std::vector<int> bitrev_;
+    void* fftSetup_ = nullptr;                      // PFFFT_Setup
+    float* fftScratch_ = nullptr;                   // pffft's work buffer, 2 kN floats, aligned
     std::array<int, kBands + 1> bandEdge_{};        // in bins
     std::array<std::vector<float>, kChannels> in_, acc_, ready_;  // input history, overlap-add, output hop
     std::array<std::vector<float>, kChannels> dry_;  // delay line for the dry signal (kN samples)
     int fill_ = 0, dryPos_ = 0;
-    std::vector<cfloat> work_;                      // one FFT buffer
+    cfloat* work_ = nullptr;                        // one FFT buffer, kN, 16-byte aligned (pffft)
     std::array<std::array<std::vector<cfloat>, 2>, 2> spec_, last_;  // [pair][mid, side], last good frame
 
     // loss

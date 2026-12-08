@@ -32,7 +32,7 @@ cd surge && scripts/build-ssp.sh     # -> surge/build-ssp/surge.so
 cd hypha && scripts/build-ssp.sh     # -> hypha/build-ssp/hypha.so (uses ../surge's core)
 cd spore && scripts/build-ssp.sh     # -> spore/build-ssp/spore.so (uses ../surge's core)
 cd frond && scripts/build-ssp.sh     # -> frond/build-ssp/frond.so (uses ../surge's core)
-cd trip && scripts/build-ssp.sh      # -> trip/build-ssp/trip.so (uses ../surge's core)
+cd trip && scripts/build-ssp.sh      # -> trip/build-ssp/trip.so (uses ../surge's core and ../sora's pffft)
 cd thrum && scripts/build-ssp.sh     # -> thrum/build-ssp/thrum.so (uses ../surge's core)
 cd sora && scripts/build-ssp.sh      # -> sora/build-ssp/sora.so (uses ../surge's core)
 cd veya && scripts/build-ssp.sh      # -> veya/build-ssp/veya.so (uses ../surge's core and ../sora's pffft)

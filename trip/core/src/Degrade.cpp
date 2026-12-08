@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "pffft.h"
+
 namespace trip {
 
 namespace {
@@ -20,25 +22,16 @@ constexpr int kConcealFrames = 8;                     // a lost burst goes silen
 Degrade::Degrade() {
     window_.resize(kN);
     for (int k = 0; k < kN; ++k) window_[size_t(k)] = std::sin(kPiF * (float(k) + 0.5f) / float(kN));
-    twiddle_.resize(kN / 2);
-    for (int k = 0; k < kN / 2; ++k)
-        twiddle_[size_t(k)] = std::polar(1.0f, -2.0f * kPiF * float(k) / float(kN));
-    bitrev_.resize(kN);
-    int bits = 0;
-    while ((1 << bits) < kN) ++bits;
-    for (int k = 0; k < kN; ++k) {
-        int r = 0;
-        for (int b = 0; b < bits; ++b)
-            if (k & (1 << b)) r |= 1 << (bits - 1 - b);
-        bitrev_[size_t(k)] = r;
-    }
+    fftSetup_ = pffft_new_setup(kN, PFFFT_COMPLEX);
+    fftScratch_ = static_cast<float*>(pffft_aligned_malloc(sizeof(float) * 2 * kN));
+    work_ = static_cast<cfloat*>(pffft_aligned_malloc(sizeof(cfloat) * kN));
+    std::fill(work_, work_ + kN, cfloat());
     for (int c = 0; c < kChannels; ++c) {
         in_[size_t(c)].assign(kN, 0.0f);
         acc_[size_t(c)].assign(kN, 0.0f);
         ready_[size_t(c)].assign(kHop, 0.0f);
         dry_[size_t(c)].assign(kN, 0.0f);
     }
-    work_.assign(kN, cfloat());
     phasors_.resize(256);
     for (int k = 0; k < 256; ++k) phasors_[size_t(k)] = std::polar(1.0f, 2.0f * kPiF * float(k) / 256.0f);
     for (auto& h : hist_) h.assign(kHist, 0.0f);
@@ -47,6 +40,12 @@ Degrade::Degrade() {
     for (auto& pair : last_)
         for (auto& v : pair) v.assign(kBins, cfloat());
     prepare(48000.0f);
+}
+
+Degrade::~Degrade() {
+    pffft_destroy_setup(static_cast<PFFFT_Setup*>(fftSetup_));
+    pffft_aligned_free(fftScratch_);
+    pffft_aligned_free(work_);
 }
 
 void Degrade::prepare(float sampleRate, uint32_t seed) {
@@ -61,26 +60,16 @@ void Degrade::prepare(float sampleRate, uint32_t seed) {
     bandEdge_[kBands] = kBins;
 }
 
-// ---------------------------------------------------------------- FFT (radix 2, in place)
+// ---------------------------------------------------------------- FFT (pffft, in place)
 
+// x is work_ (16-byte aligned). Forward: X[k] = sum x[n] e^(-2 pi i k n / N); inverse scaled by 1/N.
 void Degrade::fft(cfloat* x, bool inverse) {
-    for (int k = 0; k < kN; ++k)
-        if (k < bitrev_[size_t(k)]) std::swap(x[k], x[bitrev_[size_t(k)]]);
-    for (int len = 2; len <= kN; len <<= 1) {
-        const int half = len / 2, step = kN / len;
-        for (int i = 0; i < kN; i += len) {
-            for (int j = 0; j < half; ++j) {
-                cfloat w = twiddle_[size_t(j * step)];
-                if (inverse) w = std::conj(w);
-                const cfloat a = x[i + j], b = x[i + j + half] * w;
-                x[i + j] = a + b;
-                x[i + j + half] = a - b;
-            }
-        }
-    }
+    float* d = reinterpret_cast<float*>(x);
+    pffft_transform_ordered(static_cast<PFFFT_Setup*>(fftSetup_), d, d, fftScratch_,
+                            inverse ? PFFFT_BACKWARD : PFFFT_FORWARD);
     if (inverse) {
         const float s = 1.0f / float(kN);
-        for (int k = 0; k < kN; ++k) x[k] *= s;
+        for (int k = 0; k < 2 * kN; ++k) d[k] *= s;
     }
 }
 
@@ -203,13 +192,13 @@ void Degrade::frame() {
         const float* R = in_[size_t(2 * p + 1)].data();
         for (int k = 0; k < kN; ++k) {
             const float w = window_[size_t(k)] * 0.5f;
-            work_[size_t(k)] = cfloat((L[k] + R[k]) * w, (L[k] - R[k]) * w);
+            work_[k] = cfloat((L[k] + R[k]) * w, (L[k] - R[k]) * w);
         }
-        fft(work_.data(), false);
+        fft(work_, false);
         cfloat* M = spec_[size_t(p)][0].data();
         cfloat* S = spec_[size_t(p)][1].data();
         for (int k = 0; k < kBins; ++k) {
-            const cfloat z = work_[size_t(k)], zn = std::conj(work_[size_t((kN - k) % kN)]);
+            const cfloat z = work_[k], zn = std::conj(work_[(kN - k) % kN]);
             M[k] = (z + zn) * 0.5f;
             S[k] = (z - zn) * cfloat(0.0f, -0.5f);
         }
@@ -281,14 +270,14 @@ void Degrade::frame() {
         const cfloat* M = (useLast ? last_ : spec_)[size_t(p)][0].data();
         const cfloat* S = (useLast ? last_ : spec_)[size_t(p)][1].data();
         const cfloat j(0.0f, 1.0f);
-        for (int k = 0; k < kBins; ++k) work_[size_t(k)] = (M[k] + j * S[k]) * gain;
-        for (int k = 1; k < kN / 2; ++k) work_[size_t(kN - k)] = (std::conj(M[k]) + j * std::conj(S[k])) * gain;
-        fft(work_.data(), true);
+        for (int k = 0; k < kBins; ++k) work_[k] = (M[k] + j * S[k]) * gain;
+        for (int k = 1; k < kN / 2; ++k) work_[kN - k] = (std::conj(M[k]) + j * std::conj(S[k])) * gain;
+        fft(work_, true);
         float* accL = acc_[size_t(2 * p)].data();
         float* accR = acc_[size_t(2 * p + 1)].data();
         for (int k = 0; k < kN; ++k) {
             const float w = window_[size_t(k)];
-            const float mid = work_[size_t(k)].real(), side = work_[size_t(k)].imag();
+            const float mid = work_[k].real(), side = work_[k].imag();
             accL[k] += (mid + side) * w;
             accR[k] += (mid - side) * w;
         }

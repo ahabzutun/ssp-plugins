@@ -5,6 +5,7 @@
 //   ssh root@ssp-wifi /tmp/trip-bench
 // Loops come from memory (synthetic), so this measures the audio thread only; the card has its
 // own number in /tmp/trip-state.txt.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -82,14 +83,30 @@ int main() {
             e.collect();
         }
         double audio = 0.0;
+        std::vector<double> all;
+        double pos[4] = {}, posMax[4] = {};
+        int posN[4] = {};
         for (int i = 0; i < seconds * 48000 / block; ++i) {
             const double t0 = threadSeconds();
             e.render(p, block);
-            audio += threadSeconds() - t0;
+            const double dt = threadSeconds() - t0;
+            audio += dt;
+            all.push_back(dt);
+            pos[i % 4] += dt;  // Degrade's hop is 512 samples: 4 blocks
+            posMax[i % 4] = std::max(posMax[i % 4], dt);
+            ++posN[i % 4];
             e.service();  // not timed: the worker thread's job
             e.collect();
         }
         std::printf("  %-46s %5.1f %% of a core  (underruns %u)\n", c.name, 100.0 * audio / seconds, e.underruns());
+        // the slowest blocks are what the meter's peak shows
+        std::sort(all.begin(), all.end());
+        const double bs = double(block) / 48000.0;
+        auto pc = [&](double q) { return 100.0 * all[size_t(q * double(all.size() - 1))] / bs; };
+        std::printf("      blocks: median %.0f %%  p90 %.0f %%  p99 %.0f %%  max %.0f %%   by position in 4 (avg / worst):",
+                    pc(0.5), pc(0.9), pc(0.99), pc(1.0));
+        for (int k = 0; k < 4; ++k) std::printf(" %.0f/%.0f", 100.0 * pos[k] / posN[k] / bs, 100.0 * posMax[k] / bs);
+        std::printf("\n");
     }
     return 0;
 }
