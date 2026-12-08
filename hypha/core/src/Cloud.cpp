@@ -2,6 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace schwarm {
 
@@ -12,6 +16,7 @@ constexpr int kHSlices = 72;  // dense horizontal contour slices
 constexpr int kVSlices = 0;   // sparse upright ones (MYCEL's look: none)
 constexpr size_t kMaxSegs = 26000;
 constexpr float kIso = 0.28f;
+const int32_t kIsoBits = [] { int32_t b; std::memcpy(&b, &kIso, 4); return b; }();
 // kernel reach over surface radius for a lone particle: (1 - d^2/R^2)^2 = kIso
 const float kReach = 1.0f / std::sqrt(1.0f - std::sqrt(kIso));
 
@@ -215,11 +220,15 @@ void Cloud::splat(const Snapshot& s) {
                 const float dz = (z0_ + float(iz) * cell_ - mz_) * ez, dyz = dy * dy + dz * dz;
                 if (dyz >= 1.0f) continue;
                 const size_t row = (size_t(iy) * size_t(gz_) + size_t(iz)) * size_t(gx_);
-                for (int ix = 0; ix < gx_; ++ix) {
-                    const float dx = (x0_ + float(ix) * cell_ - mx_) * ex, r2 = dx * dx + dyz;
-                    if (r2 >= 1.0f) continue;
-                    const float q = 1.0f - r2;
-                    field_[row + size_t(ix)] += amp * q * q;
+                // only the cells the ellipsoid reaches in this row (one more each side; outside,
+                // q is clamped to 0 and adds nothing): no compare per cell
+                const float hw = std::sqrt(1.0f - dyz) / ex;
+                const int xs = std::max(0, int((mx_ - hw - x0_) / cell_)), xe = std::min(gx_ - 1, int((mx_ + hw - x0_) / cell_) + 1);
+                float* fr = &field_[row];
+                for (int ix = xs; ix <= xe; ++ix) {
+                    const float dx = (x0_ + float(ix) * cell_ - mx_) * ex;
+                    const float q = std::max(0.0f, 1.0f - (dx * dx + dyz));
+                    fr[ix] += amp * q * q;
                 }
             }
         }
@@ -239,53 +248,54 @@ void Cloud::splat(const Snapshot& s) {
                 const float dz = z0_ + float(iz) * cell_ - Z, dyz = dy * dy + dz * dz;
                 if (dyz >= R2) continue;
                 const size_t row = (size_t(iy) * size_t(gz_) + size_t(iz)) * size_t(gx_);
-                for (int ix = ix0; ix <= ix1; ++ix) {
+                // only the cells this row of the sphere reaches (one more each side for rounding;
+                // outside, q is clamped to 0 and adds nothing): no compare per cell
+                const float hw = std::sqrt(R2 - dyz);
+                const int xs = std::max(ix0, int((X - hw - x0_) / cell_)), xe = std::min(ix1, int((X + hw - x0_) / cell_) + 1);
+                float* fr = &field_[row];
+                float* ar = &act_[row];
+                for (int ix = xs; ix <= xe; ++ix) {
                     const float dx = x0_ + float(ix) * cell_ - X, d2 = dx * dx + dyz;
-                    if (d2 >= R2) continue;
-                    const float q = 1.0f - d2 * inv, k = q * q;
-                    field_[row + size_t(ix)] += k;
-                    act_[row + size_t(ix)] += k * a;
+                    const float q = std::max(0.0f, 1.0f - d2 * inv), k = q * q;
+                    fr[ix] += k;
+                    ar[ix] += k * a;
                 }
             }
         }
     }
 }
 
-float Cloud::sample(const std::vector<float>& g, float X, float Y, float Z) const {
-    const float fx = std::clamp((X - x0_) / cell_, 0.0f, float(gx_ - 1) - 0.001f);
-    const float fy = std::clamp((Y - y0_) / cell_, 0.0f, float(gy_ - 1) - 0.001f);
-    const float fz = std::clamp((Z - z0_) / cell_, 0.0f, float(gz_ - 1) - 0.001f);
-    const int ix = int(fx), iy = int(fy), iz = int(fz);
-    const float tx = fx - float(ix), ty = fy - float(iy), tz = fz - float(iz);
-    auto at = [&](int x, int y, int z) { return g[(size_t(y) * size_t(gz_) + size_t(z)) * size_t(gx_) + size_t(x)]; };
-    const float c00 = at(ix, iy, iz) + (at(ix + 1, iy, iz) - at(ix, iy, iz)) * tx;
-    const float c10 = at(ix, iy + 1, iz) + (at(ix + 1, iy + 1, iz) - at(ix, iy + 1, iz)) * tx;
-    const float c01 = at(ix, iy, iz + 1) + (at(ix + 1, iy, iz + 1) - at(ix, iy, iz + 1)) * tx;
-    const float c11 = at(ix, iy + 1, iz + 1) + (at(ix + 1, iy + 1, iz + 1) - at(ix, iy + 1, iz + 1)) * tx;
-    const float c0 = c00 + (c10 - c00) * ty, c1 = c01 + (c11 - c01) * ty;
-    return c0 + (c1 - c0) * tz;
-}
-
-void Cloud::addSeg(float X0, float Y0, float Z0, float X1, float Y1, float Z1) {
+// act: how much of the field at the segment's middle is sounding (0..1)
+void Cloud::addSeg(float X0, float Y0, float Z0, float X1, float Y1, float Z1, float act) {
     if (segs_.size() >= kMaxSegs) return;
     Seg sg;
     projectWorld(X0, Y0, Z0, sg.x0, sg.y0, sg.d0);
     projectWorld(X1, Y1, Z1, sg.x1, sg.y1, sg.d1);
-    const float mx = 0.5f * (X0 + X1), my = 0.5f * (Y0 + Y1), mz = 0.5f * (Z0 + Z1);
-    sg.act = std::clamp(sample(act_, mx, my, mz) / std::max(kIso, sample(field_, mx, my, mz)), 0.0f, 1.0f);
+    sg.act = act;
     segs_.push_back(sg);
 }
 
 // Marching squares on slices through the field: horizontal (constant y) and upright (constant x).
 void Cloud::contours() {
-    std::vector<float> sl;  // a slice, a x b values
+    std::vector<float> sl, sla;  // a slice, a x b values: the field, and its sounding part
+    std::vector<uint8_t>& in = inside_;  // per slice value: at or above the level
+    // v >= kIso as an integer compare of the bits: the same for every float but NaN (a negative
+    // one has a negative pattern), and no float compare, whose flag transfer stalls the A17
+    auto flags = [&](size_t n) {
+        in.resize(n);
+        const int32_t* bits = reinterpret_cast<const int32_t*>(sl.data());
+        for (size_t i = 0; i < n; ++i) in[i] = uint8_t(bits[i] >= kIsoBits);
+    };
     auto march = [&](int na, int nb, auto&& toWorld) {
-        for (int b = 0; b + 1 < nb; ++b)
+        flags(size_t(na) * size_t(nb));
+        for (int b = 0; b + 1 < nb; ++b) {
+            const uint8_t* f0 = &in[size_t(b) * size_t(na)];
+            const uint8_t* f1 = f0 + na;
             for (int a = 0; a + 1 < na; ++a) {
+                const int c = f0[a] | (f0[a + 1] << 1) | (f1[a + 1] << 2) | (f1[a] << 3);
+                if (c == 0 || c == 15) continue;
                 const float v0 = sl[size_t(b) * size_t(na) + size_t(a)], v1 = sl[size_t(b) * size_t(na) + size_t(a + 1)];
                 const float v2 = sl[size_t(b + 1) * size_t(na) + size_t(a + 1)], v3 = sl[size_t(b + 1) * size_t(na) + size_t(a)];
-                const int c = (v0 >= kIso) | ((v1 >= kIso) << 1) | ((v2 >= kIso) << 2) | ((v3 >= kIso) << 3);
-                if (c == 0 || c == 15) continue;
                 // crossing points on the 4 edges: 0 bottom (v0-v1), 1 right (v1-v2), 2 top (v3-v2), 3 left (v0-v3)
                 float pa[4], pb[4];
                 auto t = [](float p, float q) { return (kIso - p) / (q - p); };
@@ -293,11 +303,19 @@ void Cloud::contours() {
                 pa[1] = float(a + 1), pb[1] = float(b) + t(v1, v2);
                 pa[2] = float(a) + t(v3, v2), pb[2] = float(b + 1);
                 pa[3] = float(a), pb[3] = float(b) + t(v0, v3);
+                // the sounding share at the segment's middle: bilinear in this cell of the slice
+                // (the same as sampling the 3D grids there: the slice is their interpolation)
+                const size_t i0 = size_t(b) * size_t(na) + size_t(a), i1 = i0 + size_t(na);
+                const float w0 = sla[i0], w1 = sla[i0 + 1], w2 = sla[i1 + 1], w3 = sla[i1];
                 auto seg = [&](int e0, int e1) {
                     float X0, Y0, Z0, X1, Y1, Z1;
                     toWorld(pa[e0], pb[e0], X0, Y0, Z0);
                     toWorld(pa[e1], pb[e1], X1, Y1, Z1);
-                    addSeg(X0, Y0, Z0, X1, Y1, Z1);
+                    const float u = 0.5f * (pa[e0] + pa[e1]) - float(a), v = 0.5f * (pb[e0] + pb[e1]) - float(b);
+                    const float fb = v0 + (v1 - v0) * u, ft = v3 + (v2 - v3) * u;
+                    const float ab = w0 + (w1 - w0) * u, at = w3 + (w2 - w3) * u;
+                    const float f = fb + (ft - fb) * v, ac = ab + (at - ab) * v;
+                    addSeg(X0, Y0, Z0, X1, Y1, Z1, std::clamp(ac / std::max(kIso, f), 0.0f, 1.0f));
                 };
                 const bool centreIn = 0.25f * (v0 + v1 + v2 + v3) >= kIso;
                 switch (c) {
@@ -316,6 +334,7 @@ void Cloud::contours() {
                     default: break;
                 }
             }
+        }
     };
     auto at = [&](int x, int y, int z) { return field_[(size_t(y) * size_t(gz_) + size_t(z)) * size_t(gx_) + size_t(x)]; };
 
@@ -325,8 +344,9 @@ void Cloud::contours() {
     for (int y = 0; y < gy_; ++y)
         for (int z = 0; z < gz_; ++z) {
             const float* row = &field_[(size_t(y) * size_t(gz_) + size_t(z)) * size_t(gx_)];
+            const int32_t* bits = reinterpret_cast<const int32_t*>(row);
             for (int x = 0; x < gx_; ++x)
-                if (row[x] >= kIso) {
+                if (bits[x] >= kIsoBits) {
                     bx0[size_t(y)] = std::min(bx0[size_t(y)], x), bx1[size_t(y)] = std::max(bx1[size_t(y)], x);
                     bz0[size_t(y)] = std::min(bz0[size_t(y)], z), bz1[size_t(y)] = std::max(bz1[size_t(y)], z);
                 }
@@ -344,11 +364,17 @@ void Cloud::contours() {
         if (xb <= xa || zb <= za) continue;
         const int na = xb - xa + 1, nb = zb - za + 1;
         sl.resize(size_t(na) * size_t(nb));
+        sla.resize(sl.size());
         for (int z = za; z <= zb; ++z) {
-            const float* r0 = &field_[(size_t(iy) * size_t(gz_) + size_t(z)) * size_t(gx_)];
-            const float* r1 = &field_[(size_t(iy + 1) * size_t(gz_) + size_t(z)) * size_t(gx_)];
+            const size_t o0 = (size_t(iy) * size_t(gz_) + size_t(z)) * size_t(gx_);
+            const size_t o1 = (size_t(iy + 1) * size_t(gz_) + size_t(z)) * size_t(gx_);
+            const float *r0 = &field_[o0], *r1 = &field_[o1], *q0 = &act_[o0], *q1 = &act_[o1];
             float* out = &sl[size_t(z - za) * size_t(na)];
-            for (int x = xa; x <= xb; ++x) out[x - xa] = r0[x] + (r1[x] - r0[x]) * ty;
+            float* outA = &sla[size_t(z - za) * size_t(na)];
+            for (int x = xa; x <= xb; ++x) {
+                out[x - xa] = r0[x] + (r1[x] - r0[x]) * ty;
+                outA[x - xa] = q0[x] + (q1[x] - q0[x]) * ty;
+            }
         }
         march(na, nb, [&](float a, float b, float& X, float& Yw, float& Z) {
             X = x0_ + (a + float(xa)) * cell_;
@@ -358,6 +384,7 @@ void Cloud::contours() {
     }
     // upright: a = z, b = y
     sl.resize(size_t(gz_) * size_t(gy_));
+    sla.resize(sl.size());
     for (int k = 0; k < kVSlices; ++k) {
         const float X = -0.5f * ax_ + ax_ * (float(k) + 0.5f) / float(kVSlices);
         const float fx = (X - x0_) / cell_;
@@ -368,6 +395,8 @@ void Cloud::contours() {
             for (int z = 0; z < gz_; ++z) {
                 const float v = at(ix, y, z) + (at(ix + 1, y, z) - at(ix, y, z)) * tx;
                 sl[size_t(y) * size_t(gz_) + size_t(z)] = v;
+                const size_t i = (size_t(y) * size_t(gz_) + size_t(z)) * size_t(gx_) + size_t(ix);
+                sla[size_t(y) * size_t(gz_) + size_t(z)] = act_[i] + (act_[i + 1] - act_[i]) * tx;
                 any |= v >= kIso;
             }
         if (!any) continue;
@@ -394,23 +423,72 @@ void Cloud::depthBuffer(const Snapshot& s) {
         const float cx = sx / 3.0f, cy = sy / 3.0f;
         const int x0 = std::max(0, int(cx - rs)), x1 = std::min(dbW_ - 1, int(cx + rs) + 1);
         const int y0 = std::max(0, int(cy - rs)), y1 = std::min(dbH_ - 1, int(cy + rs) + 1);
-        for (int y = y0; y <= y1; ++y)
-            for (int x = x0; x <= x1; ++x) {
-                const float dx = (float(x) + 0.5f - cx) / rs, dy = (float(y) + 0.5f - cy) / rs, q = dx * dx + dy * dy;
-                if (q >= 1.0f) continue;
-                float& b = db_[size_t(y) * size_t(dbW_) + size_t(x)];
-                b = std::min(b, d - r * std::sqrt(1.0f - q));
+        const float inv = 1.0f / rs;
+        for (int y = y0; y <= y1; ++y) {
+            const float dy = (float(y) + 0.5f - cy) * inv, dy2 = dy * dy;
+            if (!(dy2 < 1.0f)) continue;
+            // the cells of this row inside the circle (one more each side; the mask below is exact)
+            const float hw = rs * std::sqrt(1.0f - dy2);
+            const int xs = std::max(x0, int(cx - hw - 0.5f)), xe = std::min(x1, int(cx + hw - 0.5f) + 1);
+            float* row = &db_[size_t(y) * size_t(dbW_)];
+            int x = xs;
+#if defined(__ARM_NEON)
+            // four cells at a time: the sphere's front at each, kept where it is nearer and inside
+            // the circle (a mask instead of a compare and branch per cell, which stall the A17)
+            const float32x4_t vInv = vdupq_n_f32(inv), vDy2 = vdupq_n_f32(dy2), vOne = vdupq_n_f32(1.0f);
+            const float32x4_t vD = vdupq_n_f32(d), vR = vdupq_n_f32(r), vTiny = vdupq_n_f32(1e-20f);
+            const float lane[4] = { 0.5f, 1.5f, 2.5f, 3.5f };
+            const float32x4_t vLane = vld1q_f32(lane);
+            for (; x + 3 <= xe; x += 4) {
+                const float32x4_t dx = vmulq_f32(vsubq_f32(vaddq_f32(vdupq_n_f32(float(x)), vLane), vdupq_n_f32(cx)), vInv);
+                const float32x4_t q = vmlaq_f32(vDy2, dx, dx);
+                const uint32x4_t in = vcltq_f32(q, vOne);
+                const float32x4_t t = vmaxq_f32(vsubq_f32(vOne, q), vTiny);
+                float32x4_t e = vrsqrteq_f32(t);  // 1/sqrt(t), two Newton steps
+                e = vmulq_f32(e, vrsqrtsq_f32(vmulq_f32(t, e), e));
+                e = vmulq_f32(e, vrsqrtsq_f32(vmulq_f32(t, e), e));
+                const float32x4_t front = vmlsq_f32(vD, vR, vmulq_f32(t, e));  // d - r sqrt(t)
+                const float32x4_t b = vld1q_f32(row + x);
+                vst1q_f32(row + x, vbslq_f32(in, vminq_f32(b, front), b));
             }
-    }
-    for (const auto& sg : segs_) {
-        const int n = std::max(1, int(std::max(std::fabs(sg.x1 - sg.x0), std::fabs(sg.y1 - sg.y0)) / 3.0f) + 1);
-        for (int k = 0; k <= n; ++k) {
-            const float t = float(k) / float(n);
-            const int x = int((sg.x0 + (sg.x1 - sg.x0) * t) / 3.0f), y = int((sg.y0 + (sg.y1 - sg.y0) * t) / 3.0f);
-            if (x < 0 || y < 0 || x >= dbW_ || y >= dbH_) continue;
-            float& b = db_[size_t(y) * size_t(dbW_) + size_t(x)];
-            b = std::min(b, sg.d0 + (sg.d1 - sg.d0) * t);
+#endif
+            for (; x <= xe; ++x) {
+                const float dx = (float(x) + 0.5f - cx) * inv, q = dx * dx + dy2;
+                if (q >= 1.0f) continue;
+                row[x] = std::min(row[x], d - r * std::sqrt(1.0f - q));
+            }
         }
+    }
+    // the lines: n + 1 points along each, in buffer cells. Stepped in 16.16 fixed point, with the
+    // depth kept and compared in a NEON register: no float compare or float-to-int move per point
+    // (both stall the A17; a line has 2-4 points and there are up to ~10000 lines)
+    const unsigned W = unsigned(dbW_), H = unsigned(dbH_);
+    for (const auto& sg : segs_) {
+        const float ax = sg.x0 * (1.0f / 3.0f), ay = sg.y0 * (1.0f / 3.0f);
+        const float ex = sg.x1 * (1.0f / 3.0f) - ax, ey = sg.y1 * (1.0f / 3.0f) - ay;
+        const int n = std::max(1, int(std::max(std::fabs(ex), std::fabs(ey))) + 1);
+        const float inv = 1.0f / float(n);
+        int xf = int(ax * 65536.0f), yf = int(ay * 65536.0f);
+        const int dxf = int(ex * inv * 65536.0f), dyf = int(ey * inv * 65536.0f);
+#if defined(__ARM_NEON)
+        float32x2_t dc = vdup_n_f32(sg.d0);
+        const float32x2_t dd = vdup_n_f32((sg.d1 - sg.d0) * inv);
+        for (int k = 0; k <= n; ++k, xf += dxf, yf += dyf, dc = vadd_f32(dc, dd)) {
+            const unsigned x = unsigned(xf >> 16), y = unsigned(yf >> 16);
+            if (x >= W || y >= H) continue;
+            float* b = &db_[size_t(y) * W + x];
+            vst1_lane_f32(b, vmin_f32(vld1_dup_f32(b), dc), 0);
+        }
+#else
+        float dc = sg.d0;
+        const float dd = (sg.d1 - sg.d0) * inv;
+        for (int k = 0; k <= n; ++k, xf += dxf, yf += dyf, dc += dd) {
+            const unsigned x = unsigned(xf >> 16), y = unsigned(yf >> 16);
+            if (x >= W || y >= H) continue;
+            float& b = db_[size_t(y) * W + x];
+            b = std::min(b, dc);
+        }
+#endif
     }
 }
 

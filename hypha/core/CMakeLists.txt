@@ -13,4 +13,6 @@ if (NOT MSVC)
     # -fno-math-errno: std::sqrt becomes the bare instruction, without a compare and branch after it
     # for errno (same results; on the SSP the compare stalls the pipeline)
     target_compile_options(schwarm_core PRIVATE -Wall -Wextra -fno-math-errno)
+    # the cloud is drawing only: fast-math lets clang drop float traps and vectorise its loops
+    set_source_files_properties(src/Cloud.cpp PROPERTIES COMPILE_OPTIONS "-ffast-math")
 endif ()

@@ -55,8 +55,7 @@ private:
     void projectWorld(float X, float Y, float Z, float& sx, float& sy, float& d) const;
     void splat(const Snapshot& s);
     void contours();
-    void addSeg(float X0, float Y0, float Z0, float X1, float Y1, float Z1);
-    float sample(const std::vector<float>& g, float X, float Y, float Z) const;
+    void addSeg(float X0, float Y0, float Z0, float X1, float Y1, float Z1, float act);
     void depthBuffer(const Snapshot& s);
     void drawSegs();
     void overlay(const Snapshot& s);
@@ -93,6 +92,7 @@ private:
     std::vector<float> field_, act_;
 
     std::vector<Seg> segs_;
+    std::vector<uint8_t> inside_;  // contours(): per slice value, at or above the level
     int dbW_ = 0, dbH_ = 0;
     std::vector<float> db_;  // nearest surface depth per 3x3 pixels
 };
