@@ -1,5 +1,7 @@
 #include "PluginEditor.h"
 
+#include <map>
+
 #include <cmath>
 
 #include "ssp/controls/ParamButton.h"
@@ -26,8 +28,14 @@ const Colour kCut(0xffff6b6b);
 const Colour kText(0xfffafbfb);
 const Colour kDim(0xff60656a);
 
+// Fonts are kept per size: built fresh for every text, the typeface lookup by name was ~5 % of the
+// screen's time on the SSP (UiProfiler, Dec 2026)
 Font mono(float size) {
-    return Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain));
+    thread_local std::map<float, Font> fonts;
+    auto it = fonts.find(size);
+    if (it == fonts.end())
+        it = fonts.emplace(size, Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain))).first;
+    return it->second;
 }
 
 String hzText(float hz) {
@@ -166,6 +174,7 @@ void MainView::overlay(unsigned char* buffer, int width, int height) {
     // lines) or which lanes are patched changes (FramePatch::drawCached)
     double tk = double(t.rootHz) + 0.37 * double(t.period) + 1000.0 * double(t.count);
     for (int d = 0; d < t.count; ++d) tk += double(t.degrees[d]) * double(d + 3) * 0.001;
+    tk += double(titleText().hashCode64() & 0xffffffffffffLL) * 1e-3;  // the title line is in the still part
     int lanes = 0;
     for (int l = 0; l < veya::kLanes; ++l) lanes |= processor_.laneActive(l) ? 1 << l : 0;
     spectrumPatch_.drawCached(buffer, width, height, { kSx, kFy, kSw, kSy + kSh - kFy }, tk,
@@ -265,8 +274,34 @@ void MainView::drawSpectrum(Graphics& g, const veya::Tuning& t) {
     drawSpectrumMoving(g, t);
 }
 
-// what doesn't move: the panel, the tuning's notes, the grid
+// the title line above the panel: page, tuning, delay, chord (in the cached still part: overlay()'s
+// key holds titleText(), so it is drawn again only when it changes)
+String MainView::titleText() const {
+    const int page = visiblePage();
+    return String(kPageNames[page]) + " " + String(page + 1) + "/" + String(kVisible) + "|" +
+           processor_.tuningName().toUpperCase() + "|delay " + String(processor_.latencyMs(), 1) + " ms|" +
+           processor_.chordText();
+}
+
+void MainView::drawTitle(Graphics& g) {
+    const StringArray f = StringArray::fromTokens(titleText(), "|", "");
+    g.setFont(mono(26.0f));
+    g.setColour(kText);
+    g.drawText(f[0], kSx, kFy, 260, 34, Justification::left);
+    g.setFont(mono(30.0f));
+    g.drawText(f[1], kSx + 250, kFy, 330, 34, Justification::left);
+    g.setFont(mono(22.0f));
+    g.setColour(kDim.brighter(0.8f));
+    g.drawText(f[2], kSx + kSw - 200, kFy + 4, 200, 30, Justification::right);
+    if (f[3].isNotEmpty()) {
+        g.setColour(kAccent);
+        g.drawText(f[3], kSx + 590, kFy + 4, kSw - 800, 30, Justification::left);
+    }
+}
+
+// what doesn't move: the title line, the panel, the tuning's notes, the grid
 void MainView::drawSpectrumStill(Graphics& g, const veya::Tuning& t) {
+    drawTitle(g);
     const float x0 = float(kSx), y0 = float(kSy), W = float(kSw), H = float(kSh);
     g.setColour(kDim.withAlpha(0.12f));
     g.fillRect(x0, y0, W, H);
@@ -280,24 +315,6 @@ void MainView::drawSpectrumStill(Graphics& g, const veya::Tuning& t) {
 
 // the title line above the panel, the bars, the input outline, the moved peaks
 void MainView::drawSpectrumMoving(Graphics& g, const veya::Tuning&) {
-    // title line: page, tuning, delay
-    const int page = visiblePage();
-    g.setFont(mono(26.0f));
-    g.setColour(kText);
-    g.drawText(String(kPageNames[page]) + " " + String(page + 1) + "/" + String(kVisible), kSx, kFy, 260, 34,
-               Justification::left);
-    g.setFont(mono(30.0f));
-    g.drawText(processor_.tuningName().toUpperCase(), kSx + 250, kFy, 330, 34, Justification::left);
-    g.setFont(mono(22.0f));
-    g.setColour(kDim.brighter(0.8f));
-    g.drawText("delay " + String(processor_.latencyMs(), 1) + " ms", kSx + kSw - 200, kFy + 4, 200, 30,
-               Justification::right);
-    const String chord = processor_.chordText();
-    if (chord.isNotEmpty()) {
-        g.setColour(kAccent);
-        g.drawText(chord, kSx + 590, kFy + 4, kSw - 800, 30, Justification::left);
-    }
-
     const float x0 = float(kSx), y0 = float(kSy), W = float(kSw), H = float(kSh);
     const int l = processor_.viewLane();
     const auto& lane = processor_.lane(l);
@@ -307,19 +324,22 @@ void MainView::drawSpectrumMoving(Graphics& g, const veya::Tuning&) {
     auto level = [](float m) { return jlimit(0.0f, 1.0f, (20.0f * std::log10(m / 512.0f + 1e-9f) + 72.0f) / 72.0f); };
     const float bw = W / float(B);
     Path in;
+    RectangleList<float> bars;  // filled in one call (one edge table instead of 160)
+    bars.ensureStorageAllocated(B);
     for (int b = 0; b < B; ++b) {
         // fall slowly so hits stay visible between frames
         shownIn_[b] = std::max(level(lane.viewIn(b)), shownIn_[b] - 0.06f);
         shownOut_[b] = std::max(level(lane.viewOut(b)), shownOut_[b] - 0.06f);
-        g.setColour(kColour.withAlpha(0.75f));
         const float h = H * shownOut_[b];
-        g.fillRect(x0 + float(b) * bw, y0 + H - h, std::max(1.0f, bw - 1.0f), h);
+        if (h > 0.0f) bars.addWithoutMerging({ x0 + float(b) * bw, y0 + H - h, std::max(1.0f, bw - 1.0f), h });
         const float py = y0 + H - H * shownIn_[b];
         if (b == 0)
             in.startNewSubPath(x0, py);
         else
             in.lineTo(x0 + float(b) * bw + 0.5f * bw, py);
     }
+    g.setColour(kColour.withAlpha(0.75f));
+    g.fillRectList(bars);
     g.setColour(kText.withAlpha(0.7f));
     g.strokePath(in, PathStrokeType(1.5f));
     // moved peaks: a tick along the top, dot where they went

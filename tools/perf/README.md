@@ -29,4 +29,32 @@ recorder runs at a time; never stop it with `pkill -f cpurec.sh` inside an ssh c
 matches the ssh shell, the recorder survives and later removes `/tmp/ssp-perf` under the next
 recording).
 
+## chain.py: the patch's chain in real time
+
+```
+tools/perf/chain.py [host = ssp-wifi]
+```
+
+Every instance of our modules records 10 s of its blocks' start and end on the shared steady clock
+(`touch /tmp/ssp-chain`, `CpuMeter` / `PerfDump.h`); the script fetches the traces into
+`tools/perf/chain-<date>/`, finds the host's block boundaries and prints when our **last** module
+finished in each block (median ... max, and how many blocks went past 100 %), each module's place
+in the block, and the worst blocks as a timeline. A module's meter shows its own blocks only; this
+shows the chain, which is what makes the host drop audio (Dec 8 2026: Sora at 16384). GRID, pmix,
+mmx4 and the host's mixing are not measured: ours are a lower bound. `--dir` analyses fetched
+traces again.
+
+## uiprof.py: where a screen's time goes
+
+```
+tools/perf/uiprof.py <module> [host = ssp-wifi]
+```
+
+Samples the thread that draws the module's screen for 20 s, inside the running plugin
+(`touch /tmp/<module>-uiprof`, `common/sspkit/UiProfiler.h`; show the screen meanwhile), then
+prints the screen thread's CPU and the functions it was in: the module's own `.so` through its
+symbols (`<module>/build-ssp/<module>.so`), system libraries (libc's `memcpy`, ...) through their
+exported symbols, fetched once into `tools/perf/libs/`. Much of a screen's time is the host's own
+handling of the image (copies), which every module screen pays.
+
 What we learned and measured with it: the project docs (performance on the SSP, next steps).

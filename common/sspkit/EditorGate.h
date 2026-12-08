@@ -15,10 +15,13 @@
 // Diagnostics: touch /tmp/<name>-snap on the SSP -> the next frame (overlay included) is written to
 // /tmp/<name>-screen.raw (width x height, B G R A) and the trigger is removed. Convert with PIL:
 // Image.frombytes('RGBA', (1600, 480), data, 'raw', 'BGRA').
+// touch /tmp/<name>-uiprof: a sampling profile of the screen's thread (UiProfiler.h).
 #pragma once
 
 #include "GateClient.h"
+#include "UiProfiler.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -54,6 +57,7 @@ public:
     }
 
     void renderToImage(unsigned char* buffer, int width, int height) override {
+        uiProf_.frame(opt_.name);  // touch /tmp/<name>-uiprof: sample this thread (UiProfiler.h)
         auto& st = frameStats();
         st.calls.fetch_add(1, std::memory_order_relaxed);
         const double now = juce::Time::getMillisecondCounterHiRes();
@@ -62,8 +66,11 @@ public:
         const bool same = width == lastW_ && height == lastH_ && last_.size() == bytes;
         const bool changed = client && client->changedSinceLastPaint();  // asked every frame
         st.totalFrames.fetch_add(1, std::memory_order_relaxed);
+        bool skipped = false;
         if (client && buffer && !force_ && same && !changed && now - lastRender_ < client->minFrameMs()) {
-            std::memcpy(buffer, last_.data(), bytes);  // the last image, ~1 ms
+            // the last image, ~1 ms; without the areas the overlay rewrote last frame (it will again)
+            copyExcept(buffer, width, height, covered_, nCovered_);
+            skipped = nCovered_ > 0;
             st.copyUs.fetch_add(micros(now), std::memory_order_relaxed);
         } else {
             if (force_) st.forced.fetch_add(1, std::memory_order_relaxed);
@@ -86,9 +93,21 @@ public:
         if (client && buffer) {
             const double t0 = shown_;
             if (last_.size() == bytes) frameBase() = { last_.data(), width, height };  // = what is in buffer now
+            auto& cover = frameCover();
+            cover.n = 0;
             client->overlay(buffer, width, height);
             frameBase() = {};
+            // left out of the copy but not redrawn (the overlay went idle): the last image there too
+            if (skipped && last_.size() == bytes)
+                for (int i = 0; i < nCovered_; ++i)
+                    if (!cover.has(covered_[i])) copyRect(buffer, width, covered_[i]);
+            nCovered_ = 0;
+            for (int i = 0; i < cover.n; ++i)
+                if (cover.rects[i].getRight() <= width && cover.rects[i].getBottom() <= height)
+                    covered_[nCovered_++] = cover.rects[i];
             st.overlayUs.fetch_add(micros(t0), std::memory_order_relaxed);
+        } else {
+            nCovered_ = 0;
         }
         snapshot(buffer, width, height);
     }
@@ -119,6 +138,44 @@ public:
     void poke() { force_ = true; }  // a button or encoder: paint the next frame
 
 private:
+    UiProfiler uiProf_;
+    juce::Rectangle<int> covered_[FrameCover::kMax];  // what the overlay wrote last frame
+    int nCovered_ = 0;
+
+    // last_ into the buffer, row by row, leaving out the given areas
+    void copyExcept(unsigned char* buffer, int width, int height, const juce::Rectangle<int>* skip, int n) {
+        if (n == 0) {
+            std::memcpy(buffer, last_.data(), size_t(width) * size_t(height) * 4);
+            return;
+        }
+        int xs[2 * FrameCover::kMax + 2];
+        for (int y = 0; y < height; ++y) {
+            int m = 0;  // the skipped spans of this row, sorted by start
+            for (int i = 0; i < n; ++i)
+                if (y >= skip[i].getY() && y < skip[i].getBottom()) {
+                    int k = m;
+                    while (k > 0 && xs[2 * (k - 1)] > skip[i].getX()) {
+                        xs[2 * k] = xs[2 * (k - 1)], xs[2 * k + 1] = xs[2 * (k - 1) + 1];
+                        --k;
+                    }
+                    xs[2 * k] = skip[i].getX(), xs[2 * k + 1] = skip[i].getRight();
+                    ++m;
+                }
+            const size_t row = size_t(y) * size_t(width) * 4;
+            int x = 0;
+            for (int k = 0; k < m; ++k) {
+                if (xs[2 * k] > x) std::memcpy(buffer + row + size_t(x) * 4, last_.data() + row + size_t(x) * 4, size_t(xs[2 * k] - x) * 4);
+                x = std::max(x, xs[2 * k + 1]);
+            }
+            if (x < width) std::memcpy(buffer + row + size_t(x) * 4, last_.data() + row + size_t(x) * 4, size_t(width - x) * 4);
+        }
+    }
+    void copyRect(unsigned char* buffer, int width, juce::Rectangle<int> r) {
+        for (int y = r.getY(); y < r.getBottom(); ++y) {
+            const size_t o = (size_t(y) * size_t(width) + size_t(r.getX())) * 4;
+            std::memcpy(buffer + o, last_.data() + o, size_t(r.getWidth()) * 4);
+        }
+    }
     static uint64_t micros(double sinceMs) {  // µs from a getMillisecondCounterHiRes() reading to now
         const double d = juce::Time::getMillisecondCounterHiRes() - sinceMs;
         return d > 0.0 ? uint64_t(d * 1000.0) : 0;

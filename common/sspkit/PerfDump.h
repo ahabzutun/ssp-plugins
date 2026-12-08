@@ -15,6 +15,13 @@
 // per .so, so two instances of one module report the same ones; frames only rise while that
 // module's screen is shown. Call writePerf() from the housekeeping thread (it rate-limits itself
 // to one write a second and only looks for /tmp/ssp-perf once a second).
+//
+//   touch /tmp/ssp-chain    every instance records 10 s of its blocks' start and end times (the
+//                           steady clock, shared by all modules) and writes them to
+//                           /tmp/chain-<name>-<id>.txt; tools/perf/chain.py puts the patch's
+//                           blocks back together: when our last module finished in each host
+//                           block, and which modules were on the way (the chain's real time, which
+//                           no single module's meter shows). Removing the trigger re-arms it.
 #pragma once
 
 #include <cstdint>
@@ -36,10 +43,11 @@ public:
         path_ = std::string("/tmp/perf-") + name + "-" + id + ".txt";
     }
 
-    void write(const CpuMeter& m) {
+    void write(CpuMeter& m) {
         const double now = juce::Time::getMillisecondCounterHiRes();
         if (now - last_ < 1000.0) return;
         last_ = now;
+        chain(m, now);
         if (std::FILE* f = std::fopen("/tmp/ssp-perf", "r")) std::fclose(f);
         else return;
         const auto& st = frameStats();
@@ -60,6 +68,44 @@ public:
     }
 
 private:
+    static bool exists(const char* path) {
+        if (std::FILE* f = std::fopen(path, "r")) {
+            std::fclose(f);
+            return true;
+        }
+        return false;
+    }
+
+    // /tmp/ssp-chain: off -> tracing (10 s) -> stopped (a second for the audio thread to finish its
+    // last record) -> written; back to off once the trigger is gone
+    void chain(CpuMeter& m, double now) {
+        const bool asked = exists("/tmp/ssp-chain");
+        if (chainState_ == 0 && asked) {
+            m.startTrace();
+            chainState_ = 1;
+            chainT0_ = now;
+        } else if (chainState_ == 1 && (!asked || now - chainT0_ >= 10000.0)) {
+            m.stopTrace();
+            chainState_ = 2;
+        } else if (chainState_ == 2) {
+            const std::string path = std::string("/tmp/chain-") + name_ + "-" + id_ + ".txt";
+            const std::string tmp = path + ".part";
+            if (std::FILE* f = std::fopen(tmp.c_str(), "w")) {
+                const int n = m.traced();
+                std::fprintf(f, "chain %s %s %d\n", name_.c_str(), id_.c_str(), n);
+                for (int i = 0; i < n; ++i)
+                    std::fprintf(f, "%lld %lld\n", (long long)m.traceStart(i), (long long)m.traceEnd(i));
+                std::fclose(f);
+                std::rename(tmp.c_str(), path.c_str());
+            }
+            chainState_ = 3;
+        } else if (chainState_ == 3 && !asked) {
+            chainState_ = 0;
+        }
+    }
+
+    int chainState_ = 0;
+    double chainT0_ = 0.0;
     std::string name_, id_, path_;
     double last_ = -1e9;
 };

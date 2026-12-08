@@ -1,5 +1,7 @@
 #include "PluginEditor.h"
 
+#include <map>
+
 #include "ssp/controls/ParamButton.h"
 #include "ssp/controls/ParamControl.h"
 
@@ -26,7 +28,13 @@ const Colour kShade(0x40000000);
 float val(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
 
 Font mono(float size) {
-    return Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain));
+    // kept per size: a font built fresh for every text costs a typeface lookup by name (~5 % of a
+    // screen's time on the SSP, UiProfiler, Dec 2026)
+    thread_local std::map<float, Font> fonts;
+    auto it = fonts.find(size);
+    if (it == fonts.end())
+        it = fonts.emplace(size, Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain))).first;
+    return it->second;
 }
 
 // text with a faint shade under it, so it reads on the light panel

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 
 #include <juce_graphics/juce_graphics.h>
 
@@ -25,7 +26,11 @@ public:
     // times one processBlock (audio thread)
     struct Scope {
         Scope(CpuMeter& m, int samples) : m_(m), samples_(samples), t0_(Clock::now()) {}
-        ~Scope() { m_.add(std::chrono::duration<double>(Clock::now() - t0_).count(), samples_); }
+        ~Scope() {
+            const auto t1 = Clock::now();
+            m_.add(std::chrono::duration<double>(t1 - t0_).count(), samples_);
+            if (m_.tracing_.load(std::memory_order_acquire)) m_.record(t0_, t1);
+        }
         CpuMeter& m_;
         int samples_;
         Clock::time_point t0_;
@@ -44,6 +49,20 @@ public:
     // (PerfDump.h: the difference between two readings is the exact load in between)
     uint64_t busyNanos() const { return busyNs_.load(std::memory_order_relaxed); }
     uint64_t audioNanos() const { return audioNs_.load(std::memory_order_relaxed); }
+
+    // Chain trace (PerfDump.h, touch /tmp/ssp-chain): while on, every block's start and end on the
+    // steady clock (ns, the same clock in every module), the first kTrace blocks (~21 s at 128).
+    // Start / stop from a housekeeping thread; read only a while after stopTrace().
+    static constexpr int kTrace = 8192;
+    void startTrace() {
+        if (!trace_) trace_.reset(new int64_t[2 * kTrace]);  // kept: the audio thread may still hold it
+        traceN_.store(0, std::memory_order_relaxed);
+        tracing_.store(true, std::memory_order_release);
+    }
+    void stopTrace() { tracing_.store(false, std::memory_order_release); }
+    int traced() const { return std::min(traceN_.load(std::memory_order_acquire), kTrace); }
+    int64_t traceStart(int i) const { return trace_[2 * i]; }
+    int64_t traceEnd(int i) const { return trace_[2 * i + 1]; }
 
 private:
     static constexpr int kAvgSlots = 4, kPeakSlots = 8;  // quarter seconds: 1 s average, 2 s peak
@@ -72,7 +91,18 @@ private:
         blockPeak_ = 0.0f;
     }
 
+    void record(Clock::time_point t0, Clock::time_point t1) {  // audio thread
+        const int i = traceN_.load(std::memory_order_relaxed);
+        if (i >= kTrace) return;
+        trace_[2 * i] = std::chrono::duration_cast<std::chrono::nanoseconds>(t0.time_since_epoch()).count();
+        trace_[2 * i + 1] = std::chrono::duration_cast<std::chrono::nanoseconds>(t1.time_since_epoch()).count();
+        traceN_.store(i + 1, std::memory_order_release);
+    }
+
     double sampleRate_ = 48000.0;
+    std::unique_ptr<int64_t[]> trace_;
+    std::atomic<bool> tracing_{ false };
+    std::atomic<int> traceN_{ 0 };
     double busy_ = 0.0, span_ = 0.0;  // audio thread only
     float blockPeak_ = 0.0f;
     float avgSlot_[kAvgSlots] = {}, peakSlot_[kPeakSlots] = {};

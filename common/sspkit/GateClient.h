@@ -79,4 +79,25 @@ inline FrameBase& frameBase() {
     return b;
 }
 
+// The areas an overlay wrote completely this frame (FramePatch registers each copy-out). The gate
+// leaves those areas out of its copy of the last image on the next frame (the overlay writes them
+// anyway: half of Veya's frame), and copies any it was not redrawn after the overlay ran.
+struct FrameCover {
+    static constexpr int kMax = 8;
+    juce::Rectangle<int> rects[kMax];
+    int n = 0;
+    void add(juce::Rectangle<int> r) {
+        if (n < kMax && !r.isEmpty()) rects[n++] = r;
+    }
+    bool has(juce::Rectangle<int> r) const {
+        for (int i = 0; i < n; ++i)
+            if (rects[i] == r) return true;
+        return false;
+    }
+};
+inline FrameCover& frameCover() {
+    static FrameCover c;
+    return c;
+}
+
 }  // namespace sspkit

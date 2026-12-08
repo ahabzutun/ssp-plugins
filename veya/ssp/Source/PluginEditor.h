@@ -40,6 +40,8 @@ public:
     bool takeRepaint() { return overlay_.takeRepaint(); }
 
 private:
+    String titleText() const;
+    void drawTitle(Graphics& g);
     enum { P_MAIN, P_TUNING, P_CURVE, P_BEND = P_CURVE + veya::kMaxPoints, P_ATTACK, P_SHAPE, P_TONE, P_MOD1, P_MOD2, P_COUNT };
     static constexpr int kVisible = 9;  // pages as the player sees them (the curve pages count once)
     int visiblePage() const;

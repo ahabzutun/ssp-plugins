@@ -63,6 +63,7 @@ public:
             const juce::Image::BitmapData bd(img_, juce::Image::BitmapData::readOnly);
             for (int y = 0; y < area.getHeight(); ++y) std::memcpy(at(buffer, y), bd.getLinePointer(y), rowBytes);
         }
+        frameCover().add(area);  // written completely: the gate may leave it out next frame
         lap(st.patchOutUs);
     }
 
@@ -138,6 +139,7 @@ private:
                 std::memcpy(buffer + (size_t(area.getY() + y) * size_t(width) + size_t(area.getX())) * 4,
                             bd.getLinePointer(y), rowBytes);
         }
+        frameCover().add(area);  // written completely: the gate may leave it out next frame
         const double now = juce::Time::getMillisecondCounterHiRes();
         frameStats().patchOutUs.fetch_add(now > t ? uint64_t((now - t) * 1000.0) : 0, std::memory_order_relaxed);
     }
