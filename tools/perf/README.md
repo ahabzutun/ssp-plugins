@@ -51,7 +51,9 @@ tools/perf/uiprof.py <module> [host = ssp-wifi]
 ```
 
 Samples the thread that draws the module's screen for 20 s, inside the running plugin
-(`touch /tmp/<module>-uiprof`, `common/sspkit/UiProfiler.h`; show the screen meanwhile), then
+(`touch /tmp/<module>-uiprof`, `common/sspkit/UiProfiler.h`: a perf event on that thread's task
+clock, a sample per ms of its CPU into a ring buffer; no signals - a first version with SIGPROF
+coincided with two host restarts; show the screen meanwhile), then
 prints the screen thread's CPU and the functions it was in: the module's own `.so` through its
 symbols (`<module>/build-ssp/<module>.so`), system libraries (libc's `memcpy`, ...) through their
 exported symbols, fetched once into `tools/perf/libs/`. Much of a screen's time is the host's own

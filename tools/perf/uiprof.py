@@ -92,6 +92,8 @@ def main():
             f = line.split()
             lo, hi = (int(x, 16) for x in f[1].split('-'))
             maps.append((lo, hi, int(f[3], 16), f[6] if len(f) > 6 else '?'))
+        elif line.startswith('#'):
+            print(line.strip())  # e.g. '# lost n': records the ring dropped
         elif line.strip():
             pcs.append(int(line, 16))
     syms = symbols(so) if os.path.exists(so) else []
@@ -130,8 +132,7 @@ def main():
         else:
             funcs['[' + lib + ']'] += 1
     n = max(1, len(pcs))
-    # the kernel fires CPU timers once per tick (~100 a second), so samples are spaced by ticks;
-    # the profiler counts the timer's expiries (1 ms each) for the thread's real CPU time
+    # cpu: the perf event's own count, the thread's CPU time while profiling
     load = ('%.0f %% of a core' % (100.0 * cpu / max(1.0, ms))) if cpu else 'CPU time not recorded'
     print('%d samples over %.1f s; the screen thread used %s' % (len(pcs), ms / 1000.0, load))
     print('by library:')

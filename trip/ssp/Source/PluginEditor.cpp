@@ -1,5 +1,7 @@
 #include "PluginEditor.h"
 
+#include <map>
+
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -34,10 +36,19 @@ const Colour kDim(0xff60656a);
 const Colour kQuiet(0xff9aa0a6);
 
 Font mono(float size) {
-    return Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain));
+    // kept per size: a font built fresh for every text costs a typeface lookup by name (~5 % of the
+    // screen's time on the SSP, UiProfiler, Dec 2026)
+    thread_local std::map<float, Font> fonts;
+    auto it = fonts.find(size);
+    if (it == fonts.end())
+        it = fonts.emplace(size, Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain))).first;
+    return it->second;
 }
 Font sans(float size, bool bold = false) {
-    return Font(FontOptions(size, bold ? Font::bold : Font::plain));
+    thread_local std::map<std::pair<float, bool>, Font> fonts;  // kept, as mono()
+    auto it = fonts.find({ size, bold });
+    if (it == fonts.end()) it = fonts.emplace(std::make_pair(size, bold), Font(FontOptions(size, bold ? Font::bold : Font::plain))).first;
+    return it->second;
 }
 
 float plain(RangedAudioParameter& p) { return p.convertFrom0to1(p.getValue()); }
